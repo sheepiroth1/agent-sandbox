@@ -1,0 +1,36 @@
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+COPY ../packages/sing-box_1.14.4_linux_amd64.deb /tmp/sing-box.deb
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    netbase \
+    nftables \
+    iproute2 \
+    wireguard-tools \
+    python3 \
+    python3-minimal \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN dpkg --unpack /tmp/sing-box.deb \
+    && rm -f /var/lib/dpkg/info/sing-box.postinst \
+    && dpkg --configure sing-box \
+    && rm -f /tmp/sing-box.deb
+
+RUN pip3 install --no-cache-dir --break-system-packages watchdog
+
+RUN sing-box version
+
+COPY ../packages/boringtun-cli /usr/local/bin/boringtun-cli
+RUN chmod +x /usr/local/bin/boringtun-cli
+
+COPY egress/scripts/ /opt/gateway/scripts/
+RUN chmod +x /opt/gateway/scripts/*.sh
+
+WORKDIR /opt/gateway
+
+ENTRYPOINT ["/opt/gateway/scripts/entrypoint.sh"]

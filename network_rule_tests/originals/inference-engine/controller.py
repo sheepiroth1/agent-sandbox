@@ -1,0 +1,816 @@
+#!/usr/bin/env python3
+
+import ipaddress
+import json
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from pathlib import Path
+
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+
+
+AGENTS_FILE = Path(os.getenv("AGENTS_FILE", "/etc/egress/agents.json"))
+BASELINE_DIR = Path(os.getenv("BASELINE_DIR", "/etc/egress/baseline-allowlist"))
+PROJECT_DIR = Path(os.getenv("PROJECT_DIR", "/etc/egress/project-allowlist"))
+MERGED_DIR = Path(os.getenv("MERGED_DIR", "/etc/egress/merged"))
+RUNTIME_DIR = Path(os.getenv("RUNTIME_DIR", "/var/lib/egress"))
+WG_KEYS_DIR = Path(os.getenv("WG_KEYS_DIR", "/etc/egress/wg-keys"))
+RULE_DIR = RUNTIME_DIR / "rules"
+CONFIG_FILE = RUNTIME_DIR / "config.json"
+
+WG_LISTEN_PORT = int(os.getenv("WG_LISTEN_PORT", "51820"))
+WG_GATEWAY_IP = os.getenv("WG_GATEWAY_IP", "10.100.0.1")
+WG_SUBNET = os.getenv("WG_SUBNET", "10.100.0.0/24")
+WG6_GATEWAY_IP = os.getenv("WG6_GATEWAY_IP", "fd10:100::1")
+WG6_SUBNET = os.getenv("WG6_SUBNET", "fd10:100::/64")
+SINGBOX_DNS_SERVER = os.getenv("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
+AGENT_NET_PREFIX = os.getenv("AGENT_NET_PREFIX", "10.90")
+# The container shares the host kernel, so this reflects whether the host has IPv6.
+HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
+
+DEBOUNCE_SECONDS = 0.5
+AGENT_POLL_SECONDS = 2.0
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+
+log = logging.getLogger("egress-controller")
+
+running = True
+singbox_process = None
+boringtun_process = None
+
+
+def stop_handler(signum, frame):
+    global running
+    running = False
+
+
+signal.signal(signal.SIGTERM, stop_handler)
+signal.signal(signal.SIGINT, stop_handler)
+
+
+def atomic_write(path: Path, content: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def atomic_json(path: Path, data):
+    atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def write_watched_json(path: Path, data):
+    """Rewrites a file that sing-box watches, in place.
+
+    sing-box (1.14.4) inotify-watches the directory, but in testing it never
+    reloaded a rule set that was replaced by rename; an in-place write is picked
+    up within ~1 s. One write() keeps the window for a partial read small.
+    """
+    content = (json.dumps(data, indent=2) + "\n").encode()
+    if not path.exists():
+        atomic_write(path, content.decode())
+        return
+    with open(path, "r+b") as handle:
+        handle.write(content)
+        handle.truncate()
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def read_lines(path: Path):
+    if not path.exists():
+        return []
+    values = []
+    for line_number, raw in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1,
+    ):
+        value = raw.strip()
+        if not value or value.startswith("#"):
+            continue
+        values.append((line_number, value))
+    return values
+
+
+def normalize_domain(value: str):
+    value = value.strip().lower().rstrip(".")
+    wildcard = value.startswith("*.")
+    if "*" in value and not wildcard:
+        raise ValueError(f"Unsupported wildcard syntax: {value}")
+    domain = value[2:] if wildcard else value
+    if not domain:
+        raise ValueError("Empty domain")
+    try:
+        domain = domain.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise ValueError(f"Invalid internationalized domain: {value}")
+    if len(domain) > 253:
+        raise ValueError(f"Domain too long: {value}")
+    labels = domain.split(".")
+    for label in labels:
+        if (
+            not label
+            or len(label) > 63
+            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+        ):
+            raise ValueError(f"Invalid domain: {value}")
+    return ("suffix" if wildcard else "exact", domain)
+
+
+def parse_port_spec(spec: str):
+    ports = []
+    for part in spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            low_str, high_str = part.split("-", 1)
+            low, high = int(low_str.strip()), int(high_str.strip())
+            if not (1 <= low <= 65535 and 1 <= high <= 65535 and low <= high):
+                raise ValueError(f"Invalid port range: {part}")
+            ports.extend(range(low, high + 1))
+        else:
+            port = int(part)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"Port out of range: {port}")
+            ports.append(port)
+    return sorted(set(ports))
+
+
+def parse_ip_port_entry(value: str):
+    if value.startswith("["):
+        bracket_end = value.find("]")
+        if bracket_end == -1:
+            raise ValueError(f"Unclosed bracket in: {value}")
+        addr_str = value[1:bracket_end]
+        rest = value[bracket_end + 1:]
+        if rest.startswith(":"):
+            ports = parse_port_spec(rest[1:])
+        elif rest == "":
+            ports = None
+        else:
+            raise ValueError(f"Invalid format after bracket: {value}")
+    else:
+        colon_count = value.count(":")
+        if colon_count > 1:
+            try:
+                addr = ipaddress.ip_address(value)
+                return str(addr), None
+            except ValueError:
+                pass
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+                return str(network), None
+            except ValueError:
+                raise ValueError(f"Cannot parse IPv6 entry: {value}")
+        if colon_count == 0:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+                return str(network), None
+            except ValueError:
+                raise ValueError(f"Cannot parse IP entry: {value}")
+        last_colon = value.rfind(":")
+        addr_str = value[:last_colon]
+        port_spec = value[last_colon + 1:]
+        try:
+            int(port_spec.replace(",", "").replace("-", ""))
+        except ValueError:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+                return str(network), None
+            except ValueError:
+                raise ValueError(f"Cannot parse entry: {value}")
+        ports = parse_port_spec(port_spec)
+    try:
+        network = ipaddress.ip_network(addr_str, strict=False)
+    except ValueError:
+        raise ValueError(f"Invalid IP/CIDR: {addr_str}")
+    return str(network), ports
+
+
+def merge_ports(a, b):
+    """Union of two port sets; None means all ports and wins."""
+    return None if a is None or b is None else a | b
+
+
+def parse_domain_entry(value: str):
+    """'example.com' (all ports), 'example.com:8443', 'example.com:9000-9005,9100' -> (kind, domain, ports)."""
+    name, sep, port_spec = value.partition(":")
+    ports = frozenset(parse_port_spec(port_spec)) if sep else None
+    kind, domain = normalize_domain(name)
+    return kind, domain, ports
+
+
+def load_domain_set(path: Path):
+    """Returns two dicts, exact and suffix, each mapping domain -> port set (None = all ports)."""
+    exact, suffix = {}, {}
+    for line_number, value in read_lines(path):
+        try:
+            kind, domain, ports = parse_domain_entry(value)
+            target = exact if kind == "exact" else suffix
+            target[domain] = merge_ports(target[domain], ports) if domain in target else ports
+        except ValueError as exc:
+            raise ValueError(f"{path}:{line_number}: {exc}") from exc
+    return exact, suffix
+
+
+def load_ip_port_map(path: Path):
+    entries = {}
+    for line_number, value in read_lines(path):
+        try:
+            network, ports = parse_ip_port_entry(value)
+            ports = frozenset(ports) if ports else None
+            # Several lines for one network add up; "all ports" (None) wins.
+            if network in entries:
+                old = entries[network]
+                ports = None if old is None or ports is None else old | ports
+            entries[network] = ports
+        except ValueError as exc:
+            raise ValueError(f"{path}:{line_number}: {exc}") from exc
+    return entries
+
+
+def merge_domain_sets(base_exact, base_suffix, proj_exact, proj_suffix):
+    def union(a, b):
+        merged = dict(a)
+        for d, p in b.items():
+            merged[d] = merge_ports(merged[d], p) if d in merged else p
+        return merged
+    return union(base_exact, proj_exact), union(base_suffix, proj_suffix)
+
+
+def merge_ip_port_maps(baseline: dict, project: dict):
+    merged = dict(baseline)
+    for network, p_ports in project.items():
+        if network in merged:
+            b_ports = merged[network]
+            merged[network] = None if (b_ports is None or p_ports is None) else b_ports | p_ports
+        else:
+            merged[network] = p_ports
+    return merged
+
+
+def detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix,
+                     base_ips, proj_ips):
+    warnings = []
+    # Dict iteration yields domain names, so the checks below work on both forms.
+    for exact in base_exact:
+        for sfx in proj_suffix:
+            if exact.endswith("." + sfx) or exact == sfx:
+                warnings.append(f"baseline exact '{exact}' covered by project wildcard '*.{sfx}'")
+    for exact in proj_exact:
+        for sfx in base_suffix:
+            if exact.endswith("." + sfx) or exact == sfx:
+                warnings.append(f"project exact '{exact}' covered by baseline wildcard '*.{sfx}'")
+    for network in set(base_ips) & set(proj_ips):
+        if base_ips[network] != proj_ips[network]:
+            warnings.append(f"IP {network}: different port sets; merging with union")
+    b_nets = [ipaddress.ip_network(n) for n in base_ips]
+    p_nets = [ipaddress.ip_network(n) for n in proj_ips]
+    for bn in b_nets:
+        for pn in p_nets:
+            if str(bn) != str(pn) and bn.overlaps(pn):
+                warnings.append(f"overlapping CIDRs: baseline {bn} / project {pn}")
+    return warnings
+
+
+def format_port_spec(ports):
+    if ports is None:
+        return ""
+    sorted_ports = sorted(ports)
+    if not sorted_ports:
+        return ""
+    ranges, start, end = [], sorted_ports[0], sorted_ports[0]
+    for p in sorted_ports[1:]:
+        if p == end + 1:
+            end = p
+        else:
+            ranges.append((start, end))
+            start = end = p
+    ranges.append((start, end))
+    return ",".join(str(s) if s == e else f"{s}-{e}" for s, e in ranges)
+
+
+def write_merged_output(agent_id, exact_domains, suffix_domains, ip_entries):
+    out_dir = MERGED_DIR / agent_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    domain_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
+    for prefix, domains in (("", exact_domains), ("*.", suffix_domains)):
+        for d in sorted(domains):
+            ps = format_port_spec(domains[d])
+            domain_lines.append(f"{prefix}{d}:{ps}\n" if ps else f"{prefix}{d}\n")
+    atomic_write(out_dir / "allowed_domains.txt", "".join(domain_lines))
+    ip_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
+    for network, ports in sorted(ip_entries.items()):
+        addr = ipaddress.ip_network(network)
+        ps = format_port_spec(ports)
+        if addr.version == 6:
+            ip_lines.append(f"[{network}]:{ps}\n" if ps else f"{network}\n")
+        else:
+            ip_lines.append(f"{network}:{ps}\n" if ps else f"{network}\n")
+    atomic_write(out_dir / "allowed_ips.txt", "".join(ip_lines))
+
+
+def load_agents():
+    if not AGENTS_FILE.exists():
+        return []
+    data = json.loads(AGENTS_FILE.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("agents.json must contain an array")
+    agents, seen_ids, seen_addrs = [], set(), set()
+    for item in data:
+        if "wg_address" not in item or "wg_public_key" not in item:
+            logging.warning("Skipping agents.json entry without wg_address/wg_public_key: %s", item.get("id", "<unknown>"))
+            continue
+        agent_id = item["id"]
+        wg_address = item["wg_address"]
+        wg_public_key = item["wg_public_key"]
+        wg6_address = item.get("wg6_address")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", agent_id):
+            raise ValueError(f"Invalid agent ID: {agent_id}")
+        if agent_id in seen_ids:
+            raise ValueError(f"Duplicate agent ID: {agent_id}")
+        if wg_address in seen_addrs:
+            raise ValueError(f"Duplicate WireGuard address: {wg_address}")
+        try:
+            ipaddress.ip_address(wg_address)
+        except ValueError:
+            raise ValueError(f"Invalid WireGuard address for {agent_id}: {wg_address}")
+        if wg6_address:
+            if wg6_address in seen_addrs:
+                raise ValueError(f"Duplicate WireGuard IPv6 address: {wg6_address}")
+            try:
+                ipaddress.ip_address(wg6_address)
+            except ValueError:
+                raise ValueError(f"Invalid WireGuard IPv6 for {agent_id}: {wg6_address}")
+            seen_addrs.add(wg6_address)
+        if not wg_public_key:
+            raise ValueError(f"Missing WireGuard public key for {agent_id}")
+        seen_ids.add(agent_id)
+        seen_addrs.add(wg_address)
+        agents.append({
+            "id": agent_id,
+            "wg_address": wg_address,
+            "wg_public_key": wg_public_key,
+            "wg6_address": wg6_address,
+        })
+    return agents
+
+
+def compile_agent_policy(agent_id):
+    base_exact, base_suffix = load_domain_set(BASELINE_DIR / "allowed_domains.txt")
+    base_ips = load_ip_port_map(BASELINE_DIR / "allowed_ips.txt")
+    proj_dir = PROJECT_DIR / agent_id
+    proj_exact, proj_suffix = load_domain_set(proj_dir / "allowed_domains.txt")
+    proj_ips = load_ip_port_map(proj_dir / "allowed_ips.txt")
+    for w in detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix, base_ips, proj_ips):
+        log.warning("Agent %s: %s", agent_id, w)
+    merged_exact, merged_suffix = merge_domain_sets(base_exact, base_suffix, proj_exact, proj_suffix)
+    merged_ips = merge_ip_port_maps(base_ips, proj_ips)
+    write_merged_output(agent_id, merged_exact, merged_suffix, merged_ips)
+    return {
+        "exact_domains": merged_exact,
+        "domain_suffixes": merged_suffix,
+        "ip_port_entries": [
+            (net, sorted(ports) if ports else None)
+            for net, ports in sorted(merged_ips.items())
+        ],
+    }
+
+
+def compile_policies(agents):
+    return {agent["id"]: compile_agent_policy(agent["id"]) for agent in agents}
+
+
+def agent_source_cidrs(agent):
+    cidrs = [f"{agent['wg_address']}/32"]
+    if agent.get("wg6_address"):
+        cidrs.append(f"{agent['wg6_address']}/128")
+    return cidrs
+
+
+def write_combined_rule_set(agents, policies):
+    all_rules = []
+    for agent in agents:
+        policy = policies[agent["id"]]
+        source = agent_source_cidrs(agent)
+        # One rule per distinct port set, so each domain only gets its own ports.
+        # The empty tuple stands for "all ports" (no port condition in the rule).
+        domain_groups = {}
+        for d, ports in policy["exact_domains"].items():
+            domain_groups.setdefault(tuple(sorted(ports or ())), ([], []))[0].append(d)
+        for d, ports in policy["domain_suffixes"].items():
+            domain_groups.setdefault(tuple(sorted(ports or ())), ([], []))[1].append("." + d)
+        for ports, (exact, suffixes) in sorted(domain_groups.items()):
+            rule = {"source_ip_cidr": source}
+            if ports:
+                rule["port"] = list(ports)
+            if exact:
+                rule["domain"] = sorted(exact)
+            if suffixes:
+                rule["domain_suffix"] = sorted(suffixes)
+            all_rules.append(rule)
+        port_groups = {}
+        for network, ports in policy["ip_port_entries"]:
+            key = tuple(ports) if ports else ()
+            port_groups.setdefault(key, []).append(network)
+        for port_key, networks in port_groups.items():
+            rule = {"source_ip_cidr": source, "ip_cidr": sorted(networks)}
+            if port_key:
+                rule["port"] = list(port_key)
+            all_rules.append(rule)
+    write_watched_json(RULE_DIR / "agent-allow.json", {"version": 3, "rules": all_rules})
+
+
+def dns_server_config(spec):
+    """Turn 'tls://1.1.1.1', 'udp://10.88.0.1:53', '1.1.1.1' etc. into a sing-box 1.12+ server object."""
+    scheme, sep, rest = spec.partition("://")
+    if not sep:
+        scheme, rest = "udp", spec
+    if scheme not in ("udp", "tcp", "tls", "https", "quic", "h3"):
+        raise ValueError(f"Unsupported SINGBOX_DNS_SERVER scheme: {spec}")
+    hostport, _, path = rest.partition("/")
+    server = {"type": scheme, "tag": "default-dns"}
+    if hostport.startswith("["):
+        host, _, port = hostport[1:].partition("]")
+        port = port.lstrip(":")
+    elif hostport.count(":") == 1:
+        host, port = hostport.split(":")
+    else:
+        host, port = hostport, ""
+    server["server"] = host
+    if port:
+        server["server_port"] = int(port)
+    if path and scheme in ("https", "h3"):
+        server["path"] = "/" + path
+    return server
+
+
+def generate_static_config():
+    tun_addresses = ["172.19.0.1/30"]
+    if HAS_IPV6:
+        tun_addresses.append("fd19::1/126")
+    exclude = [f"{AGENT_NET_PREFIX}.0.0/16", WG_SUBNET]
+    if HAS_IPV6:
+        exclude.append(WG6_SUBNET)
+    return {
+        "log": {"level": "info", "timestamp": True},
+        "dns": {"servers": [dns_server_config(SINGBOX_DNS_SERVER)]},
+        "inbounds": [{
+            "type": "tun",
+            "tag": "tun-in",
+            "interface_name": "tun0",
+            "address": tun_addresses,
+            "auto_route": True,
+            "strict_route": True,
+            # Replies to agents (WG_SUBNET via wg0) and boringtun's UDP to the
+            # agent networks must use the main table, not loop back into the TUN.
+            "route_exclude_address": exclude,
+        }],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {
+            "auto_detect_interface": True,
+            "default_domain_resolver": "default-dns",
+            "rule_set": [{
+                "type": "local", "tag": "agent-allow",
+                "format": "source", "path": str(RULE_DIR / "agent-allow.json"),
+            }],
+            "rules": [
+                {"action": "sniff"},
+                {"protocol": "dns", "action": "hijack-dns"},
+                {"rule_set": ["agent-allow"], "action": "route", "outbound": "direct"},
+                {"action": "reject"},
+            ],
+        },
+    }
+
+
+# ── WireGuard setup (userspace via boringtun) ──────────────────────────
+
+def setup_wireguard(agents):
+    global boringtun_process
+
+    boringtun_log = Path("/var/log/egress/boringtun.log")
+    # --foreground keeps boringtun as our child so we can supervise it; its
+    # output goes to the log file because an unread pipe would eventually block it.
+    with boringtun_log.open("ab") as log_fh:
+        boringtun_process = subprocess.Popen(
+            ["boringtun-cli", "wg0", "--foreground", "--disable-drop-privileges"],
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+        )
+
+    for _ in range(50):
+        if boringtun_process.poll() is not None:
+            tail = boringtun_log.read_text(errors="replace")[-2000:]
+            raise RuntimeError(f"boringtun exited (rc={boringtun_process.returncode}). Log tail:\n{tail}")
+        if Path("/sys/class/net/wg0").exists():
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("wg0 interface did not appear after boringtun start")
+
+    subprocess.run(["ip", "addr", "add", f"{WG_GATEWAY_IP}/24", "dev", "wg0"], check=True)
+    if HAS_IPV6:
+        subprocess.run(["ip", "-6", "addr", "add", f"{WG6_GATEWAY_IP}/64", "dev", "wg0"], check=True)
+    else:
+        log.info("IPv6 is not enabled on the host; gateway runs IPv4 only")
+
+    gateway_private_key = (WG_KEYS_DIR / "gateway.key").read_text().strip()
+    if not gateway_private_key:
+        raise RuntimeError(f"{WG_KEYS_DIR / 'gateway.key'} is empty; delete it and run image-build/egress/build.sh to generate a new key")
+    wg_conf_lines = [
+        "[Interface]",
+        f"PrivateKey = {gateway_private_key}",
+        f"ListenPort = {WG_LISTEN_PORT}",
+        "",
+    ]
+    for agent in agents:
+        allowed = agent["wg_address"] + "/32"
+        if agent.get("wg6_address") and HAS_IPV6:
+            allowed += ", " + agent["wg6_address"] + "/128"
+        wg_conf_lines.extend([
+            "[Peer]",
+            f"PublicKey = {agent['wg_public_key']}",
+            f"AllowedIPs = {allowed}",
+            "",
+        ])
+
+    conf_path = Path("/tmp/wg0.conf")
+    conf_path.write_text("\n".join(wg_conf_lines) + "\n")
+    subprocess.run(["wg", "setconf", "wg0", str(conf_path)], check=True)
+    subprocess.run(["ip", "link", "set", "wg0", "up"], check=True)
+
+    # /proc/sys is read-only in the container; start-gateway.py sets these via --sysctl.
+    knobs = ["/proc/sys/net/ipv4/ip_forward"]
+    if HAS_IPV6:
+        knobs.append("/proc/sys/net/ipv6/conf/all/forwarding")
+    for knob in knobs:
+        if Path(knob).read_text().strip() != "1":
+            raise RuntimeError(f"{knob} is not 1; start the gateway with start-gateway.py (sets --sysctl)")
+
+    conf_path.unlink()
+    log.info("WireGuard interface wg0 (boringtun) configured with %d peer(s)", len(agents))
+
+
+def add_wg_peer(agent):
+    allowed = agent["wg_address"] + "/32"
+    if agent.get("wg6_address") and HAS_IPV6:
+        allowed += "," + agent["wg6_address"] + "/128"
+    subprocess.run(
+        ["wg", "set", "wg0", "peer", agent["wg_public_key"], "allowed-ips", allowed],
+        check=True,
+    )
+    log.info("Added WireGuard peer %s (%s)", agent["id"], agent["wg_address"])
+
+
+def remove_wg_peer(agent):
+    subprocess.run(
+        ["wg", "set", "wg0", "peer", agent["wg_public_key"], "remove"],
+        check=True,
+    )
+    log.info("Removed WireGuard peer %s", agent["id"])
+
+
+def sync_wg_peers(old_agents, new_agents):
+    old_map = {a["id"]: a for a in old_agents}
+    new_map = {a["id"]: a for a in new_agents}
+    for aid in set(old_map) - set(new_map):
+        remove_wg_peer(old_map[aid])
+    for aid in set(new_map) - set(old_map):
+        add_wg_peer(new_map[aid])
+    for aid in set(old_map) & set(new_map):
+        old, new = old_map[aid], new_map[aid]
+        if (old["wg_public_key"] != new["wg_public_key"]
+                or old["wg_address"] != new["wg_address"]
+                or old.get("wg6_address") != new.get("wg6_address")):
+            remove_wg_peer(old)
+            add_wg_peer(new)
+
+
+# ── nftables (simplified — agent isolation is structural) ──────────────
+
+def apply_nftables():
+    rules = f"""
+table inet egress_gateway {{
+    chain input {{
+        type filter hook input priority 0;
+        policy drop;
+
+        iifname "lo" accept
+        ct state established,related accept
+
+        iifname "wg0" accept
+        # sing-box's TUN stack re-injects agent connections via tun0 to its local listener.
+        iifname "tun0" accept
+        udp dport {WG_LISTEN_PORT} accept
+
+        ip protocol icmp accept
+        ip6 nexthdr icmpv6 accept
+    }}
+
+    chain forward {{
+        type filter hook forward priority 0;
+        policy drop;
+
+        # Agent traffic may only pass between wg0 and sing-box's tun0. Anything
+        # else (wg0 -> wg0, wg0 -> agent networks, wg0 -> host network) would
+        # let one agent reach another agent or bypass sing-box.
+        iifname "wg0" oifname "tun0" accept
+        iifname "tun0" oifname "wg0" accept
+    }}
+
+    chain output {{
+        type filter hook output priority 0;
+        policy accept;
+
+        oifname "wg0" ct state new drop
+    }}
+}}
+"""
+    subprocess.run(
+        ["nft", "delete", "table", "inet", "egress_gateway"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
+    log.info("Installed nftables gateway rules")
+
+
+# ── filesystem watcher ──────────────────────────────────────────────────
+
+class PolicyChangeHandler(FileSystemEventHandler):
+    def __init__(self):
+        self._event = threading.Event()
+
+    def on_any_event(self, event):
+        # Reading the allowlists fires inotify open/close events; reacting to
+        # them makes every policy reload trigger the next one.
+        if event.event_type in ("opened", "closed_no_write"):
+            return
+        self._event.set()
+
+    def wait(self, timeout=None):
+        return self._event.wait(timeout=timeout)
+
+    def clear(self):
+        self._event.clear()
+
+
+def start_watcher(agents):
+    handler = PolicyChangeHandler()
+    observer = Observer()
+    observer.schedule(handler, str(BASELINE_DIR), recursive=False)
+    for agent in agents:
+        agent_dir = PROJECT_DIR / agent["id"]
+        if agent_dir.is_dir():
+            observer.schedule(handler, str(agent_dir), recursive=False)
+    observer.daemon = True
+    observer.start()
+    return observer, handler
+
+
+def watch_new_agent(observer, handler, agent):
+    agent_dir = PROJECT_DIR / agent["id"]
+    if agent_dir.is_dir():
+        observer.schedule(handler, str(agent_dir), recursive=False)
+
+
+def start_singbox():
+    subprocess.run(["sing-box", "check", "-c", str(CONFIG_FILE)], check=True)
+    log.info("Starting sing-box")
+    return subprocess.Popen(["sing-box", "run", "-c", str(CONFIG_FILE)])
+
+
+# ── main ────────────────────────────────────────────────────────────────
+
+def main():
+    global singbox_process
+
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    RULE_DIR.mkdir(parents=True, exist_ok=True)
+    MERGED_DIR.mkdir(parents=True, exist_ok=True)
+
+    agents = load_agents()
+    setup_wireguard(agents)
+
+    policies = compile_policies(agents)
+    write_combined_rule_set(agents, policies)
+
+    config = generate_static_config()
+    atomic_json(CONFIG_FILE, config)
+
+    apply_nftables()
+
+    singbox_process = start_singbox()
+    observer, handler = start_watcher(agents)
+
+    try:
+        agents_mtime = AGENTS_FILE.stat().st_mtime
+    except FileNotFoundError:
+        agents_mtime = 0
+    last_agent_poll = time.monotonic()
+
+    log.info("Gateway started with %d agent(s) — DNS upstream: %s", len(agents), SINGBOX_DNS_SERVER)
+
+    while running:
+        if singbox_process.poll() is not None:
+            raise RuntimeError("sing-box exited unexpectedly")
+        if boringtun_process and boringtun_process.poll() is not None:
+            raise RuntimeError("boringtun exited unexpectedly")
+
+        need_policy_update = False
+        agents_changed = False
+
+        now = time.monotonic()
+        if now - last_agent_poll >= AGENT_POLL_SECONDS:
+            last_agent_poll = now
+            try:
+                current_mtime = AGENTS_FILE.stat().st_mtime
+            except FileNotFoundError:
+                current_mtime = agents_mtime
+            if current_mtime != agents_mtime:
+                agents_mtime = current_mtime
+                agents_changed = True
+                need_policy_update = True
+
+        if handler.wait(timeout=0):
+            time.sleep(DEBOUNCE_SECONDS)
+            handler.clear()
+            need_policy_update = True
+
+        if need_policy_update:
+            try:
+                if agents_changed:
+                    new_agents = load_agents()
+                    sync_wg_peers(agents, new_agents)
+                    old_ids = {a["id"] for a in agents}
+                    for a in new_agents:
+                        if a["id"] not in old_ids:
+                            watch_new_agent(observer, handler, a)
+                            agent_dir = PROJECT_DIR / a["id"]
+                            agent_dir.mkdir(parents=True, exist_ok=True)
+                            for name in ("allowed_domains.txt", "allowed_ips.txt"):
+                                f = agent_dir / name
+                                if not f.exists():
+                                    f.touch()
+                    agents = new_agents
+                    log.info("Agent list updated (%d agents)", len(agents))
+
+                policies = compile_policies(agents)
+                write_combined_rule_set(agents, policies)
+                log.info("Combined rule set updated; sing-box will reload automatically")
+            except Exception:
+                log.exception("Update rejected; previous policy remains active")
+
+        if not need_policy_update:
+            handler.wait(timeout=1.0)
+
+    log.info("Stopping gateway")
+    observer.stop()
+    observer.join(timeout=5)
+
+    if singbox_process:
+        singbox_process.terminate()
+        try:
+            singbox_process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            singbox_process.kill()
+
+    if boringtun_process:
+        boringtun_process.terminate()
+        try:
+            boringtun_process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            boringtun_process.kill()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        log.exception("Gateway startup/runtime failure")
+        if singbox_process:
+            singbox_process.terminate()
+        if boringtun_process:
+            boringtun_process.terminate()
+        sys.exit(1)

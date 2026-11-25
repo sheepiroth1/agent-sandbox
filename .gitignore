@@ -1,0 +1,87 @@
+# =============================================================================
+# Secrets — NEVER commit these. Live keys live here locally.
+#   pi/agent/models.json holds a real apiKey; track models.json.example instead.
+# =============================================================================
+pi/agent/auth.json
+pi/agent/models.json
+pi/agent/models-store.json
+pi/agent/trust.json
+pi/agent/web-search.json
+pi/agent/web-search.json.bak
+ssl-bump-ca.key
+# Any stray key material
+*.key
+*.pem
+
+# =============================================================================
+# Agent runtime data
+# =============================================================================
+pi/agent/npm/node_modules/
+# Per-project state: Pi files and container HOME of each project and of --admin--
+pi/project-files/
+container-home/
+
+# =============================================================================
+# Egress — generated / per-deployment runtime state (created at startup)
+# =============================================================================
+egress/gateway/agents.json
+egress/gateway/instances/
+egress/gateway/logs/
+
+# WireGuard keys and agent configs (secret, generated)
+egress/wireguard/keys/
+
+# Sing-box generated (created at startup)
+egress/sing-box/merged/
+egress/sing-box/runtime/
+# Project-specific allowlists are per-deployment, not checked in
+egress/sing-box/project-allowlist/
+
+# Runtime allowlist (generated from baseline + project config)
+egress/.runtime-alliwlist/
+
+# Squidproxy (legacy/unused) — runtime + per-deployment state only
+egress/squidproxy_unused/ssl_db/
+egress/squidproxy_unused/runtime/
+egress/squidproxy_unused/project-allowlist/
+egress/squidproxy_unused/project-conf/
+# (legacy path spelling, kept for safety)
+egress/squidproxy/ssl_db/
+egress/squidproxy/runtime/
+
+# =============================================================================
+# Image build — per-project generated Containerfiles (track Containerfile.example)
+# =============================================================================
+image-build/project-addon/--*/
+
+# =============================================================================
+# Build artifacts & dependencies
+# =============================================================================
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.deb
+*.lock
+
+# =============================================================================
+# Backups, temp files, editor artifacts
+# =============================================================================
+*.bak
+*.orig
+*.before-*
+*.reflow
+*.log
+*.swp
+*.swo
+*~
+architecture.md.reflow
+
+# OS metadata
+*:Zone.Identifier
+.DS_Store
+Thumbs.db
+
+# Editor / IDE
+.vscode/
+.idea/

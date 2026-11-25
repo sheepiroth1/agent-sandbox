@@ -1,0 +1,8 @@
+# Project allowlist used by run_network_tests.py (copied into project-allowlist/<agent-id>/).
+# Remote test server container on nrt-remote-net.
+10.89.77.10:9101
+10.89.77.10:9110-9112
+10.89.77.10:9120,9122,9124
+[fd00:6e72:7400::10]:9201
+[fd00:6e72:7400::10]:9210-9212
+[fd00:6e72:7400::10]:9220,9222

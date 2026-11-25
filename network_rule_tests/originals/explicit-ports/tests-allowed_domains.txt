@@ -1,0 +1,8 @@
+# Project allowlist used by run_network_tests.py (copied into project-allowlist/<agent-id>/).
+# Format: domain[:ports]. Without ports, the domain is allowed on all ports.
+anyport.nrt.test
+single.nrt.test:9443
+*.wild.nrt.test:9443
+range.nrt.test:9450-9452
+multi.nrt.test:9460,9462
+http.nrt.test:9463

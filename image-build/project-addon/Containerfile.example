@@ -1,0 +1,20 @@
+# Example project image. Copy it to project-addon/<project-id>/Containerfile.
+#
+# AGENT_IMAGE is passed in by image-build/build-sandbox-image.py --project
+# (helper-scripts/project_image.py, podman build --build-arg AGENT_IMAGE=...).
+# It is the image of the harness chosen with --harness, for example
+# localhost/pi:latest, so this one file works with every harness.
+# agent-sandbox-start.py never builds; it only runs the built image.
+# Keep these two lines first.
+ARG AGENT_IMAGE
+FROM ${AGENT_IMAGE}
+
+# Add what the project needs. The build runs as root, on the host network.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pi extensions for this project only, added to the ones of the harness image
+# (/opt/pi-agent). One line per extension, npm or git:
+# RUN pi install npm:<package>
+# RUN pi install https://github.com/<user>/<repo>

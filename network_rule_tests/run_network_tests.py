@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Runs the network allowlist tests end to end.
+
+Test layout (see network_tests.md for why):
+  - The remote_server_*.py servers run in a "remote" container on a separate
+    dual-stack podman network, nrt-remote-net (10.89.77.0/24, fd00:6e72:7400::/64).
+    The gateway joins that network, so it plays the part of an internet server
+    with both an IPv4 and an IPv6 address.
+  - The agent is started with the real agent-sandbox-start.py (--ipv6 --exec), and
+    each agent_*_test.py runs inside it. This folder is the agent's working folder (~/network_rule_tests).
+
+Steps:
+  1. Start the gateway if needed; create nrt-remote-net and the remote container.
+  2. Start the agent once so it is registered; install allowlist/ as its project allowlist.
+  3. Run each test; print a summary.
+  4. Remove the remote container, disconnect the gateway, restore the allowlist.
+
+Usage: run_network_tests.py [--keep] [--multi] [TEST_FILE ...]
+  default: all agent_*_test.py, then the multi-agent check (2 agents at once)
+  --multi: only the multi-agent check
+"""
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+SINGBOX = ROOT / "egress/sing-box"
+GATEWAY_DIR = ROOT / "egress/gateway"
+GATEWAY = "egress-gateway"
+REMOTE = "nrt-remote"
+NET = "nrt-remote-net"
+REMOTE4, REMOTE6 = "10.89.77.10", "fd00:6e72:7400::10"
+# Second address pair on the same container, listed WITHOUT ports in the test allowlist.
+NOPORT4, NOPORT6 = "10.89.77.11", "fd00:6e72:7400::11"
+PROJECT_ID = "--" + str(HERE).lstrip("/").replace("/", "-") + "--"
+# The test agents start from this folder (inside the sandbox folder), which
+# agent-sandbox-start.py refuses without this flag.
+START = [sys.executable, str(ROOT / "agent-sandbox-start.py"), "--harness", "pi",
+         "--bypass-sandbox-dir-check"]
+
+SERVERS = [
+    ["remote_server_tcp.py", "9101-9103", "9109-9113", "9120-9124", "9130", "9190",
+     "9201-9203", "9209-9213", "9220-9222", "9230", "9299"],
+    ["remote_server_udp.py", "9101-9102", "9110", "9113", "9190", "9201-9202"],
+    ["remote_server_https.py", "9443-9444", "9449-9453", "9460-9462"],
+    ["remote_server_http.py", "9463"],
+]
+
+
+def sh(*cmd, check=True):
+    return subprocess.run(cmd, check=check, text=True, capture_output=True)
+
+
+def gateway_running():
+    out = sh("podman", "ps", "--filter", f"name=^{GATEWAY}$", "--format", "{{.Names}}", check=False)
+    return out.stdout.strip() == GATEWAY
+
+
+GATEWAY_SETTLE = 5  # seconds for the gateway to poll agents.json + compile rules + sing-box reload
+
+
+def start_agent(*args, ipv6=True, settle=GATEWAY_SETTLE):
+    flags = ["--ipv6"] if ipv6 else []
+    command = "exec " + " ".join(shlex.quote(a) for a in args)
+    if settle:
+        command = f"sleep {settle} && {command}"
+    return subprocess.run(
+        [*START, *flags, "--exec", command],
+        cwd=HERE, text=True, capture_output=True, stdin=subprocess.DEVNULL,
+    )
+
+
+def start_remote():
+    if sh("podman", "network", "exists", NET, check=False).returncode != 0:
+        sh("podman", "network", "create", "--ipv6",
+           "--subnet", "10.89.77.0/24", "--subnet", "fd00:6e72:7400::/64", NET)
+    sh("podman", "rm", "-f", REMOTE, check=False)
+    # TCP/UDP servers bind once per address family (they set IPV6_V6ONLY on "::").
+    # The HTTP/HTTPS servers only need IPv4: the domain tests use the IPv4 address.
+    cmds = []
+    for server in SERVERS:
+        binds = ("0.0.0.0", "::") if server[0] in ("remote_server_tcp.py", "remote_server_udp.py") else ("0.0.0.0",)
+        for bind in binds:
+            cmds.append(f"python3 /srv/{server[0]} --bind {bind} {' '.join(server[1:])} &")
+    sh("podman", "run", "-d", "--name", REMOTE, "--cap-add", "NET_ADMIN",
+       "--network", f"{NET}:ip={REMOTE4},ip6={REMOTE6}",
+       "-v", f"{HERE}:/srv:ro", "--entrypoint", "sh", "localhost/egress-gateway:latest",
+       "-c", " ".join(cmds) + " wait")
+    # Servers bind to the wildcard addresses, so they also answer on the second pair.
+    # UDP servers on "::" reply from the kernel's preferred source address. Mark the
+    # extra IPv6 address deprecated (preferred_lft 0) so replies keep coming from
+    # REMOTE6; otherwise the client drops them as coming from the wrong address.
+    sh("podman", "exec", REMOTE, "ip", "addr", "add", f"{NOPORT4}/24", "dev", "eth0", check=False)
+    sh("podman", "exec", REMOTE, "ip", "-6", "addr", "add", f"{NOPORT6}/64", "dev", "eth0", "nodad",
+       "preferred_lft", "0", check=False)
+    sh("podman", "network", "connect", NET, GATEWAY, check=False)
+    time.sleep(2)
+
+
+def stop_remote():
+    sh("podman", "rm", "-f", REMOTE, check=False)
+    sh("podman", "network", "disconnect", NET, GATEWAY, check=False)
+
+
+def install_allowlist():
+    proj = SINGBOX / "project-allowlist" / PROJECT_ID
+    proj.mkdir(parents=True, exist_ok=True)
+    for name in ("allowed_ips.conf", "allowed_domains.conf"):
+        shutil.copy(HERE / "allowlist" / name, proj / name)
+
+
+
+def run_live_update(test):
+    """Adds a rule while the agent test runs, after it prints WAITING_FOR_UPDATE."""
+    ips = SINGBOX / "project-allowlist" / PROJECT_ID / "allowed_ips.conf"
+    command = f"sleep {GATEWAY_SETTLE} && exec python3 {test}"
+    proc = subprocess.Popen(
+        [*START, "--ipv6", "--exec", command],
+        cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+    )
+    out = []
+    for line in proc.stdout:
+        out.append(line)
+        if line.startswith("WAITING_FOR_ADD"):
+            ips.write_text(ips.read_text() + "10.89.77.10:9103\n")
+        elif line.startswith("WAITING_FOR_REMOVE"):
+            shutil.copy(HERE / "allowlist" / "allowed_ips.conf", ips)
+    err = proc.stderr.read()
+    proc.wait()
+    shutil.copy(HERE / "allowlist" / "allowed_ips.conf", ips)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, "".join(out), err)
+
+
+def project_dir():
+    return SINGBOX / "project-allowlist" / PROJECT_ID
+
+
+def category_files(suffix):
+    return [project_dir() / d / f"custom-test{suffix}" for d in ("allowed_domains.d", "allowed_ips.d")]
+
+
+def category_add():
+    dom, ips = category_files(".conf")
+    for f in (dom, ips):
+        f.parent.mkdir(exist_ok=True)
+    dom.write_text("# Custom category created by agent_category-files_test.py\ncatfile.nrt.test:9443\n")
+    ips.write_text("# Custom category created by agent_category-files_test.py\n10.89.77.10:9102\n")
+
+
+def category_rename(old, new):
+    for src, dst in zip(category_files(old), category_files(new)):
+        src.rename(dst)
+
+
+def txt_add():
+    f = project_dir() / "allowed_domains.conf"
+    f.write_text(f.read_text() + "maintxt.nrt.test:9443\n")
+
+
+def category_restore():
+    for suffix in (".conf", ".conf.off"):
+        for f in category_files(suffix):
+            f.unlink(missing_ok=True)
+    shutil.copy(HERE / "allowlist" / "allowed_domains.conf", project_dir() / "allowed_domains.conf")
+
+
+CATEGORY_STEPS = {
+    "WAITING_FOR_CATEGORY_ADD": category_add,
+    "WAITING_FOR_CATEGORY_DISABLE": lambda: category_rename(".conf", ".conf.off"),
+    "WAITING_FOR_CATEGORY_ENABLE": lambda: category_rename(".conf.off", ".conf"),
+    "WAITING_FOR_TXT_ADD": txt_add,
+    "WAITING_FOR_RESTORE": category_restore,
+}
+
+
+def run_category_files(test):
+    """Changes the project allowlist at each WAITING_FOR_<STEP> line the test prints."""
+    command = f"sleep {GATEWAY_SETTLE} && exec python3 {test}"
+    proc = subprocess.Popen(
+        [*START, "--ipv6", "--exec", command],
+        cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+    )
+    out = []
+    try:
+        for line in proc.stdout:
+            out.append(line)
+            action = CATEGORY_STEPS.get(line.strip())
+            if action:
+                action()
+        err = proc.stderr.read()
+        proc.wait()
+    finally:
+        category_restore()
+    return subprocess.CompletedProcess(proc.args, proc.returncode, "".join(out), err)
+
+
+# Two agents that run at the same time, each from its own project folder (created
+# under this folder, removed afterwards) with its own allowlist. TCP ports 9101 and
+# 9102 are served by the remote container; each project allows only one of them.
+MULTI_AGENTS = [("multi_agent_a", 9101, 9102), ("multi_agent_b", 9102, 9101)]
+MULTI_PROBE = "agent_multi-agent_probe.py"
+# Marker file the runner puts in each project's HOME (container-home/<project-id>) so the
+# probe can check it reads its own HOME and cannot find the other agent's.
+HOME_MARKER = "nrt-home-marker-"
+
+
+def multi_project_id(name):
+    return "--" + str(HERE / name).lstrip("/").replace("/", "-") + "--"
+
+
+def run_multi_agent():
+    """Starts both agents together. Each waits until the other is registered with
+    the gateway, then checks its own allowlist, the other's allowlist, that it
+    cannot reach the other agent, and that it sees only its own sessions and HOME."""
+    agents_file = GATEWAY_DIR / "agents.json"
+    procs = []
+    for i, (name, own, other) in enumerate(MULTI_AGENTS):
+        other_name = MULTI_AGENTS[1 - i][0]
+        folder = HERE / name
+        folder.mkdir(exist_ok=True)
+        shutil.copy(HERE / "nrt_common.py", folder)
+        shutil.copy(HERE / MULTI_PROBE, folder)
+        allow = SINGBOX / "project-allowlist" / multi_project_id(name)
+        allow.mkdir(parents=True, exist_ok=True)
+        (allow / "allowed_ips.conf").write_text(f"{REMOTE4}:{own}\n")
+        (allow / "allowed_domains.conf").write_text("")
+        home = ROOT / "container-home" / multi_project_id(name)
+        home.mkdir(parents=True, exist_ok=True)
+        (home / (HOME_MARKER + name)).write_text(f"HOME of {name}\n")
+        command = (f"sleep {GATEWAY_SETTLE} && HOST_HOME={Path.home()} python3 {MULTI_PROBE} "
+                   f"{own} {other} {name} {other_name} PEERS")
+        procs.append((name, folder, command))
+
+    started = []
+    for name, folder, command in procs:
+        started.append(subprocess.Popen(
+            [*START, "--exec",
+             # The peer list is filled in from agents.json once both are registered.
+             f'while [ ! -s peers ]; do sleep 1; done; '
+             f'{command.replace("PEERS", "$(cat peers)")}'],
+            cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL))
+
+    by_project = {}
+    for _ in range(60):
+        try:
+            entries = json.loads(agents_file.read_text())
+        except (OSError, ValueError):
+            entries = []
+        by_project = {e["project"]: e for e in entries}
+        if all(multi_project_id(n) in by_project for n, _, _ in MULTI_AGENTS):
+            break
+        time.sleep(1)
+    for i, (name, folder, _) in enumerate(procs):
+        other = MULTI_AGENTS[1 - i][0]
+        peer = by_project.get(multi_project_id(other), {})
+        idx = peer.get("wg_address", "0.0.0.0").rsplit(".", 1)[-1]
+        addresses = [peer.get("wg_address", "0.0.0.0"), f"10.90.{idx}.2"]
+        (folder / "peers").write_text(" ".join(addresses) + "\n")
+
+    results = []
+    for (name, folder, _), proc in zip(procs, started):
+        out, _ = proc.communicate(timeout=180)
+        results.append((name, proc.returncode, out))
+    return results
+
+
+def clean_up_files():
+    """Removes every file and folder a test run creates on the host, so the run
+    does not leave anything behind in the sandbox folders or in this folder."""
+    # The gateway rewrites merged/<project> until it has seen the agents leave
+    # agents.json (it polls every 2 s). Wait for that so nothing is recreated.
+    time.sleep(GATEWAY_SETTLE)
+    for name, _, _ in MULTI_AGENTS:
+        project = multi_project_id(name)
+        for path in (HERE / name,
+                     SINGBOX / "project-allowlist" / project,
+                     SINGBOX / "merged" / project,
+                     ROOT / "pi" / "project-files" / project,     # sessions/, .pi/
+                     ROOT / "container-home" / project):
+            shutil.rmtree(path, ignore_errors=True)
+    for path in (
+        SINGBOX / "project-allowlist" / PROJECT_ID,   # test allowlist
+        SINGBOX / "merged" / PROJECT_ID,              # written by the gateway
+        ROOT / "pi" / "project-files" / PROJECT_ID,   # created by agent-sandbox-start.py
+        ROOT / "container-home" / PROJECT_ID,         # created by agent-sandbox-start.py
+        HERE / "__pycache__",                         # nrt_common imported in agents
+    ):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def gateway_env(name):
+    """A value start-gateway.py passed to the gateway (WSL_HOST_IP, WINDOWS_HOST_NAME, ...)."""
+    out = sh("podman", "exec", GATEWAY, "printenv", name, check=False).stdout.strip()
+    if not out:
+        raise RuntimeError(f"gateway has no {name}; restart it with start-gateway.py")
+    return out
+
+
+def test_args(test):
+    """Extra arguments some tests need: the names and addresses the gateway uses."""
+    if "windows-host" in test:
+        return [gateway_env("WINDOWS_HOST_NAME"), gateway_env("WINDOWS_HOST_IP")]
+    if "wsl-host" in test:
+        # Agents see the WSL host at the stand-in address (see controller.py).
+        real = gateway_env("WSL_HOST_IP")
+        return ["198.18.0.2" if real.startswith("169.254.") else real]
+    return []
+
+
+def start_wsl_servers():
+    """TCP servers on the WSL host itself for agent_wsl-host_test.py (0.0.0.0, so the
+    pasta-mapped address reaches them): 9301 is listed as @wsl-host:9301, 9302 is not."""
+    return subprocess.Popen([sys.executable, str(HERE / "remote_server_tcp.py"), "9301-9302"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+
+def main():
+    args = sys.argv[1:]
+    keep = "--keep" in args
+    names = [a for a in args if a not in ("--keep", "--multi")]
+    tests = names if names else ([] if "--multi" in args else sorted(p.name for p in HERE.glob("agent_*_test.py")))
+    wsl_servers = start_wsl_servers()
+    try:
+        if not gateway_running():
+            sh(sys.executable, str(GATEWAY_DIR / "start-gateway.py"))
+        start_remote()
+        install_allowlist()
+
+        summary = []
+        for test in tests:
+            print(f"\n===== {test}", flush=True)
+            ipv6 = "ipv6_disabled" not in test
+            if "live-update" in test:
+                run = run_live_update(test)
+            elif "category-files" in test:
+                run = run_category_files(test)
+            else:
+                run = start_agent("python3", test, *test_args(test), ipv6=ipv6)
+            lines =[l for l in run.stdout.splitlines() if not l.startswith("[agent]")]
+            print("\n".join(lines))
+            if run.stderr.strip():
+                print(run.stderr.strip())
+            result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
+            summary.append((test, run.returncode == 0, result))
+        if not names or "--multi" in args:
+            print(f"\n===== {len(MULTI_AGENTS)} agents at the same time", flush=True)
+            for name, code, out in run_multi_agent():
+                lines = [l for l in out.splitlines() if not l.startswith("[agent]")]
+                print(f"--- {name}\n" + "\n".join(lines))
+                result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
+                summary.append((f"multi-agent: {name}", code == 0, result))
+        print("\n===== SUMMARY")
+        for test, ok, result in summary:
+            print(f"{'PASS' if ok else 'FAIL'}  {test:<36} {result}")
+        return 0 if all(ok for _, ok, _ in summary) else 1
+    finally:
+        wsl_servers.terminate()
+        if not keep:
+            clean_up_files()
+            stop_remote()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

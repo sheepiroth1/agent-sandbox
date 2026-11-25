@@ -1,0 +1,10 @@
+{
+  "defaultProvider": "strata",
+  "defaultModel": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+  "defaultThinkingLevel": "xhigh",
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 32768,
+    "keepRecentTokens": 32768
+  }
+}

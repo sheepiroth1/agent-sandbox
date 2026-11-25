@@ -1,0 +1,33 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "user-local-provider": {
+      "name": "STRATA-user-local",
+      "baseUrl": "http://windows-host:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "xxx",
+      "models": [
+        {
+          "id": "Qwen3.8-Flash-Next-UD-IQ4_XS",
+          "reasoning": true,
+          "contextWindow": 262144,
+          "maxTokens": 200000
+        }
+      ]
+    },
+    "project-local-provider": {
+      "name": "STRATA-project-local",
+      "baseUrl": "http://windows-host:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "xxx",
+      "models": [
+        {
+          "id": "Qwen3.8-Flash-Next-UD-IQ4_XS",
+          "reasoning": true,
+          "contextWindow": 262144,
+          "maxTokens": 200000
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,21 @@
+# Base image of every agent harness: the network plumbing only.
+# Each harness in harness-addon/<name>/ builds FROM this image and adds its own
+# runtime (Node, Python, ...) and tools.
+FROM docker.io/library/debian:bookworm-slim
+
+# wireguard-tools and iproute2: tunnel setup (agent-wg-up). ca-certificates:
+# TLS for every harness. util-linux provides setpriv, which drops root to the
+# host user at start.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    wireguard-tools \
+    iproute2 \
+    util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY packages/boringtun-cli /usr/local/bin/boringtun-cli
+COPY agent-base/agent-wg-up.sh /usr/local/bin/agent-wg-up
+RUN chmod +x /usr/local/bin/boringtun-cli /usr/local/bin/agent-wg-up
+
+# No user is created here: the start script adds the host user (name, UID,
+# HOME path) to /etc/passwd at run time and mounts the project's HOME there.

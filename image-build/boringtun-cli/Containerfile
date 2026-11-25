@@ -1,0 +1,8 @@
+# Stage 1: Build the binary
+FROM docker.io/library/rust:1-bookworm AS rust-builder
+RUN apt-get update && apt-get install -y cmake build-essential
+RUN cargo install boringtun-cli
+
+# Stage 2: Empty stage containing ONLY the binary
+FROM scratch AS export-stage
+COPY --from=rust-builder /usr/local/cargo/bin/boringtun-cli /boringtun-cli

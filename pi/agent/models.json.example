@@ -1,0 +1,31 @@
+{
+  "providers": {
+    "strata": {
+      "baseUrl": "http://openet-pc.local:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "xxx",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true
+      },
+      "models": [
+        {
+          "id": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+          "name": "Qwen3.8-Flash-Next (Strata, local)",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    }
+  }
+}

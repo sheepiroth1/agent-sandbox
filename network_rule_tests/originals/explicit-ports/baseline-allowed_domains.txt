@@ -1,0 +1,32 @@
+# Baseline allowed IP:port entries — shared across all agent sessions.
+#
+# Format:
+#   DOMAIN_NAME:PORT_SPEC            example.com:443
+#   DOMAIN_ANME (all ports)          example.com
+#
+# PORT_SPEC: single (443), range (80-443), or list (80,443,8080)
+# Baseline allowed domains — shared across all agent sessions.
+# Exact domains: example.com
+# Subdomain wildcards: *.example.com
+
+# Package registries
+registry.npmjs.org
+*.npmjs.org
+pypi.org
+*.pypi.org
+files.pythonhosted.org
+
+# Git hosting
+github.com
+*.github.com
+*.githubusercontent.com
+gitlab.com
+*.gitlab.com
+bitbucket.org
+*.bitbucket.org
+
+# Container registries
+*.docker.io
+*.docker.com
+registry-1.docker.io
+ghcr.io

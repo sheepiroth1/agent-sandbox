@@ -1,0 +1,10 @@
+# Baseline allowed IP:port entries — shared across all agent sessions.
+#
+# Format:
+#   IPv4:PORT_SPEC            192.168.1.1:443
+#   IPv4_CIDR:PORT_SPEC       10.0.0.0/8:80,443
+#   [IPv6]:PORT_SPEC          [2001:db8::1]:443
+#   [IPv6_CIDR]:PORT_SPEC     [2001:db8::/32]:80-443
+#   IPv6 (all ports)          2001:db8::1
+#
+# PORT_SPEC: single (443), range (80-443), or list (80,443,8080)
