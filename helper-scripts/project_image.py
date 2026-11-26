@@ -2,7 +2,7 @@
 image-build/build-sandbox-image.py (builds it) and agent-sandbox-start.py (only
 checks that the up-to-date image exists, never builds).
 
-A project image is built from PROJECT_ADDON_DIR/<project-id>/Containerfile on
+A project image is built from PROJECT_LAYER_DIR/<project-id>/Containerfile on
 the harness image localhost/<harness>:latest. The Containerfile starts with
 "ARG AGENT_IMAGE" / "FROM ${AGENT_IMAGE}"; build() passes the harness image as
 that build argument, so one Containerfile works with every harness. The folder
@@ -27,7 +27,7 @@ def project_identity(project_dir: Path):
 
 
 def containerfile(env: dict, project_id: str) -> Path:
-    return Path(env["PROJECT_ADDON_DIR"]) / project_id / "Containerfile"
+    return Path(env["PROJECT_LAYER_DIR"]) / project_id / "Containerfile"
 
 
 def _image_id(name: str):

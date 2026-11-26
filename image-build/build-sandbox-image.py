@@ -3,8 +3,8 @@
 
 Layers, always in this order:
   localhost/agent-base         image-build/agent-base/Containerfile
-  localhost/<harness>            image-build/harness-addon/<harness>/Containerfile (FROM agent-base)
-  project image (optional)     image-build/project-addon/<project-id>/Containerfile
+  localhost/<harness>            image-build/harness-layer/<harness>/Containerfile (FROM agent-base)
+  project image (optional)     image-build/project-layer/<project-id>/Containerfile
                                (FROM ${AGENT_IMAGE}, the --harness image)
 
 The gateway and boringtun have their own build.sh in egress/ and boringtun-cli/.
@@ -86,7 +86,7 @@ def build_agent_base(env: dict, rebuild: bool):
 
 
 def build_harness(env: dict, harness: str, rebuild: bool):
-    folder = Path(env["HARNESS_ADDON_DIR"]) / harness
+    folder = Path(env["HARNESS_LAYER_DIR"]) / harness
     image = f"localhost/{harness}:latest"
     log(f"{'Rebuilding (no cache) ' if rebuild else ''}{image}")
     # --pull=never keeps FROM localhost/agent-base local. Other images the
@@ -94,14 +94,17 @@ def build_harness(env: dict, harness: str, rebuild: bool):
     extra = []
     if harness == "pi":
         # Pi's host preferences go into the image's settings.json. The
-        # Containerfile reads them with COPY --from=host-settings.
-        settings = Path(env["PI_AGENT_DIR"]) / "settings.json"
+        # Containerfile reads them with COPY --from=host-settings. The harness
+        # runtime config dir is <AGENT_SANDBOX_ROOT>/<harness>/ (selected by
+        # --harness, not in paths.env); its agent/ holds settings.json.
+        pi_agent_dir = Path(env["AGENT_SANDBOX_ROOT"]) / harness / "agent"
+        settings = pi_agent_dir / "settings.json"
         if not settings.is_file():
             sys.exit(f"ERROR: {settings} not found. Create it (an empty {{}} is enough).")
         if "packages" in json.loads(settings.read_text()):
             sys.exit(f"ERROR: {settings} has \"packages\". Extensions are installed by the "
                      "Containerfiles now (RUN pi install ...). Remove \"packages\" from it.")
-        extra = ["--build-context", f"host-settings={env['PI_AGENT_DIR']}"]
+        extra = ["--build-context", f"host-settings={pi_agent_dir}"]
     subprocess.run(["podman", "build", "--pull=never", *(["--no-cache"] if rebuild else []),
                     *extra, "-t", image, "-f", str(folder / "Containerfile"), str(folder)],
                    check=True)
@@ -119,8 +122,8 @@ def build_project(env: dict, harness: str, project_id: str, rebuild: bool):
 
 def main() -> int:
     env = load_paths_env()
-    harnesses = folders_with_containerfile(Path(env["HARNESS_ADDON_DIR"]))
-    projects = folders_with_containerfile(Path(env["PROJECT_ADDON_DIR"]))
+    harnesses = folders_with_containerfile(Path(env["HARNESS_LAYER_DIR"]))
+    projects = folders_with_containerfile(Path(env["PROJECT_LAYER_DIR"]))
 
     # The eligible projects, one per line (RawDescriptionHelpFormatter keeps the
     # epilog's line breaks; the option help texts are still wrapped as usual).
@@ -139,7 +142,7 @@ def main() -> int:
                         help="build image for the specified harness")
     parser.add_argument("--project", metavar="PROJECT",
                         help="with --harness: build agent-base and the harness, then the "
-                             "project's image from project-addon/PROJECT on it. PROJECT is "
+                             "project's image from project-layer/PROJECT on it. PROJECT is "
                              "a project id (listed below) or a project folder path")
     parser.add_argument("--rebuild", action="store_true",
                         help="build every image involved without the build cache, so "
@@ -160,7 +163,7 @@ def main() -> int:
     if args.project:
         project_id = project_id_of(args.project, projects)
         if project_id not in projects:
-            parser.error(f"no {env['PROJECT_ADDON_DIR']}/{project_id}/Containerfile. "
+            parser.error(f"no {env['PROJECT_LAYER_DIR']}/{project_id}/Containerfile. "
                          "Projects with a Containerfile:\n"
                          + ("\n".join(f"  {p}" for p in projects) or "  (none)"))
         if args.harness is None:
@@ -170,7 +173,7 @@ def main() -> int:
                                  for a in harnesses)
             parser.error("--project needs --harness: a project image is built on a "
                          "harness. Pick one:\n" + (examples or "  (no harness in "
-                         f"{env['HARNESS_ADDON_DIR']})"))
+                         f"{env['HARNESS_LAYER_DIR']})"))
 
     # Bottom up. Unchanged layers come from podman's build cache, so this is
     # quick when only the top layer changed. --rebuild skips the cache for

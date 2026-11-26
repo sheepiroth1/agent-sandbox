@@ -1,5 +1,5 @@
 # Base image of every agent harness: the network plumbing only.
-# Each harness in harness-addon/<name>/ builds FROM this image and adds its own
+# Each harness in harness-layer/<name>/ builds FROM this image and adds its own
 # runtime (Node, Python, ...) and tools.
 FROM docker.io/library/debian:bookworm-slim
 

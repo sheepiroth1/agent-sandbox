@@ -6,9 +6,9 @@ Status: implemented and tested (see "Tested after implementation").
 
 Extensions are installed by the Containerfiles, not on the host:
 
-- the harness image (`image-build/harness-addon/pi/Containerfile`) installs the
+- the harness image (`image-build/harness-layer/pi/Containerfile`) installs the
   extensions every project gets;
-- a project image (`image-build/project-addon/<project-id>/Containerfile`),
+- a project image (`image-build/project-layer/<project-id>/Containerfile`),
   built on top of it, adds its own.
 
 The host keeps Pi's preferences, models and credentials, but no installed
@@ -48,7 +48,7 @@ settings. No `-e`, no launcher.
 ### Why not `~/.pi/agent`
 
 1. **HOME is a mount.** In the container, HOME is the host's `$HOME` path,
-   bind-mounted from `container-home/<project-id>/`. A bind mount hides
+   bind-mounted from `project-mounts/<project-id>/home/`. A bind mount hides
    everything the image has under that path, so anything a Containerfile
    installs in `~/.pi/agent` is invisible at run time.
 2. **The image does not know HOME.** HOME is the host user's `$HOME`, chosen
@@ -56,7 +56,7 @@ settings. No `-e`, no launcher.
 3. A folder outside HOME avoids both. `/opt` is not mounted, so the image's
    content stays visible.
 
-Possible addition: the start script makes `container-home/<id>/.pi/agent` a
+Possible addition: the start script makes `project-mounts/<id>/home/.pi/agent` a
 symlink to `/opt/pi-agent`, so tools that hard-code `~/.pi/agent` still find
 it. HOME is writable by the agent, so the script would have to check and
 recreate the link at every start. Not needed for Pi itself
@@ -81,8 +81,8 @@ RUN <merge /tmp/host-settings.json into /opt/pi-agent/settings.json, keep "packa
 ```
 
 `build-sandbox-image.py` passes the host file with
-`--build-context host-settings=<PI_AGENT_DIR>` (podman 5.7 supports it), so
-`pi/agent/` does not have to be inside `harness-addon/pi/`.
+`--build-context host-settings=<harness>/agent` (podman 5.7 supports it), so
+`pi/agent/` does not have to be inside `harness-layer/pi/`.
 
 Project image (`FROM ${AGENT_IMAGE}`, so it starts with the harness's
 `/opt/pi-agent` and its `ENV`):
@@ -118,8 +118,8 @@ would hide `npm/`, `git/` and `settings.json`):
 | `/opt/pi-agent/models.json` | `pi/agent/models.json` | ro |
 | `/opt/pi-agent/APPEND_SYSTEM.md` | `pi/agent/APPEND_SYSTEM.md` | ro |
 | `/opt/pi-agent/web-search.json` | `pi/agent/web-search.json` (extension config) | ro |
-| `/opt/pi-agent/sessions` | `pi/project-files/<id>/sessions` | rw |
-| `/opt/pi-agent/trust.json` | `pi/project-files/<id>/trust.json` | rw |
+| `/opt/pi-agent/sessions` | `project-mounts/<id>/pi/sessions` | rw |
+| `/opt/pi-agent/trust.json` | `project-mounts/<id>/pi/trust.json` | rw |
 
 `settings.json` is not mounted; it comes from the image.
 
@@ -147,7 +147,7 @@ over all of it, because that would hide the image's `npm/`, `git/` and
 mounted entries above, lands in the container's writable layer and is deleted
 when the container stops (`podman run --rm`).
 
-Today such writes land in `pi/project-files/<id>/temp-files/` and persist. In
+Today such writes land in `project-mounts/<id>/pi/temp-files/` and persist. In
 the existing projects, temp-files holds only `models-store.json` (Pi's model
 catalog cache, rebuilt on demand), so little is lost now.
 
@@ -162,39 +162,39 @@ model catalog) save tokens, API calls and time. Chosen design: keep the
 listed entries in HOME, which already persists per project, through symlinks.
 Two parts.
 
-**1. Home cache: listed entries live in HOME.** `pi/home-cache.conf` lists
+**1. Persist: listed entries live in HOME.** `pi/persist.conf` lists
 entry names of `/opt/pi-agent`, one per line (`#` comments allowed). A
 trailing `/` marks a folder. Example:
 
 ```
-# Entries of /opt/pi-agent kept per project in HOME (~/.cache/pi-agent/)
+# Entries of /opt/pi-agent kept per project in HOME (/harness-store/)
 models-store.json
 pi-web-access/
 ```
 
 - The file is global (applies to every project). What it keeps is stored per
-  project, because HOME is per project (`container-home/<project-id>/`).
+  project, because HOME is per project (`project-mounts/<project-id>/home/`).
 - Default: empty, so nothing is kept unless listed.
 - `pi/` is the harness's host folder, so the harness is in the path. Another
-  harness gets `<harness>/home-cache.conf` and its own `~/.cache/<harness>-agent/`,
+  harness gets `<harness>/persist.conf` and its own `/harness-store/`,
   so several harnesses can work on one project without mixing their caches.
 
 At start:
 
-1. The start script reads `pi/home-cache.conf` and checks every entry. Never
+1. The start script reads `pi/persist.conf` and checks every entry. Never
    allowed: `npm`, `git`, `settings.json`, `extensions`, `skills`, `prompts`,
    `themes` (they would let the agent change what Pi loads), the entries the
    start script mounts (`auth.json`, `models.json`, `APPEND_SYSTEM.md`,
    `web-search.json`, `sessions`, `trust.json`), and anything with `/` inside
    the name or `..`. It stops with an error on such an entry.
 2. For a folder entry, the start script creates
-   `container-home/<project-id>/.cache/pi-agent/<entry>/` on the host, as the
+   `project-mounts/<project-id>/home//harness-store/<entry>/` on the host, as the
    user, if missing. (Created on the host, not in the container: a folder
    created by root in the container would not be owned by the user.)
 3. It passes the checked list to the container (environment variable).
 4. The entrypoint, still root, creates one symlink per entry in the image's
    `/opt/pi-agent` (the container's writable layer, gone at exit):
-   `/opt/pi-agent/<entry>` -> `~/.cache/pi-agent/<entry>`. If the image
+   `/opt/pi-agent/<entry>` -> `/harness-store/<entry>`. If the image
    already has something at that path, it is replaced by the link.
 5. Then it drops to the user and starts the command, as today.
 
@@ -215,7 +215,7 @@ write. The cached content can be changed by the agent; nothing Pi loads code
 or settings from can be listed (step 1).
 
 No new host folder, no extra mounts, no `paths.env` entry: the data is in
-`container-home/<project-id>/.cache/pi-agent/`.
+`project-mounts/<project-id>/home//harness-store/`.
 
 Considered and dropped:
 
@@ -242,7 +242,7 @@ script prints it after the container exits:
 [agent] Not kept (written in /opt/pi-agent):
           pi-web-access/   (2 files, 14 KB)
           models-store.json
-        To keep them for this project's next starts, add them to pi/home-cache.conf.
+        To keep them for this project's next starts, add them to pi/persist.conf.
 ```
 
 Implemented: the report printed by the entrypoint to stderr. It also runs
@@ -253,16 +253,16 @@ architecture.md for the signal handling.
 
 | File | Change |
 |---|---|
-| `image-build/harness-addon/pi/Containerfile` | `ENV PI_CODING_AGENT_DIR=/opt/pi-agent`; the current extensions as `RUN pi install ...`; merge of the host settings last; ownership and `chmod` as above |
-| `image-build/project-addon/Containerfile.example` | example `RUN pi install npm:...` line. Fix the comment: AGENT_IMAGE is passed by `build-sandbox-image.py`, not `agent-sandbox-start.py` |
-| `image-build/build-sandbox-image.py` | `--build-context host-settings=<PI_AGENT_DIR>` for the harness build |
+| `image-build/harness-layer/pi/Containerfile` | `ENV PI_CODING_AGENT_DIR=/opt/pi-agent`; the current extensions as `RUN pi install ...`; merge of the host settings last; ownership and `chmod` as above |
+| `image-build/project-layer/Containerfile.example` | example `RUN pi install npm:...` line. Fix the comment: AGENT_IMAGE is passed by `build-sandbox-image.py`, not `agent-sandbox-start.py` |
+| `image-build/build-sandbox-image.py` | `--build-context host-settings=<harness>/agent` for the harness build |
 | `agent-sandbox-start.py` | `CONTAINER_AGENT_DIR = /opt/pi-agent`; single-entry mounts instead of temp-files plus read-only entries; drop the placeholder and temp-files code; stop if the host settings.json has `packages` (would be ignored) |
 | `pi/agent/settings.json` | remove `packages`, `lastChangelogVersion`, `extensionChangelogVersions` (they come from the image now) |
 | `pi/agent/npm/`, `git/`, `bin/`, `tmp/`, `pi-web-access/` | delete (`npm/` is 259 MB) |
-| `pi/project-files/<id>/temp-files/` | no longer used; delete after migration (move `models-store.json` to `container-home/<id>/.cache/pi-agent/` if it is listed in `pi/home-cache.conf`) |
-| `pi/home-cache.conf` | new: entries of `/opt/pi-agent` to keep per project in HOME (empty by default) |
-| `agent-sandbox-start.py` (home cache) | read and check `pi/home-cache.conf`; create folder entries in `container-home/<id>/.cache/pi-agent/`; pass the list to the container |
-| entrypoint in `agent-sandbox-start.py` | at start: symlinks `/opt/pi-agent/<entry>` -> `~/.cache/pi-agent/<entry>`; at exit: report what was written in `/opt/pi-agent` and not kept |
+| `project-mounts/<id>/pi/temp-files/` | no longer used; delete after migration (move `models-store.json` to `project-mounts/<id>/home//harness-store/` if it is listed in `pi/persist.conf`) |
+| `pi/persist.conf` | new: entries of `/opt/pi-agent` to keep per project in HOME (empty by default) |
+| `agent-sandbox-start.py` (persist) | read and check `pi/persist.conf`; create folder entries in `project-mounts/<id>/home//harness-store/`; pass the list to the container |
+| entrypoint in `agent-sandbox-start.py` | at start: symlinks `/opt/pi-agent/<entry>` -> `/harness-store/<entry>`; at exit: report what was written in `/opt/pi-agent` and not kept |
 | `README.md`, `architecture.md` | how to add an extension; `/opt/pi-agent`; the new mounts table; settings changes need a rebuild; the tree |
 | `pi/agent/APPEND_SYSTEM.md` | update the paths table (`~/.pi/agent` -> `/opt/pi-agent`, what is kept) |
 
@@ -270,8 +270,8 @@ architecture.md for the signal handling.
 
 Add or remove an extension:
 
-1. Edit `image-build/harness-addon/pi/Containerfile` (every project) or
-   `image-build/project-addon/<project-id>/Containerfile` (one project).
+1. Edit `image-build/harness-layer/pi/Containerfile` (every project) or
+   `image-build/project-layer/<project-id>/Containerfile` (one project).
 2. `image-build/build-sandbox-image.py --harness pi [--project <dir>]`
 3. Start the container again.
 
@@ -326,7 +326,7 @@ image: a step after the `pi install` that edits the entry in
    `pi-web-access/`, `sessions` as the user.
 5. `--admin` (pi/agent entries read-write, settings.json not writable) and
    `--exec` (exit status passed through) work.
-6. Home cache: links created, writes land in `container-home/<id>/.cache/pi-agent/`
+6. Persist: links created, writes land in `project-mounts/<id>/home//harness-store/`
    and are there at the next start (models-store.json and pi-web-access's
    `last-seen-version.json` are written through the links, not renamed over).
    A forbidden entry stops the start. A file dropped in `extensions/` is gone
@@ -343,7 +343,7 @@ image: a step after the `pi install` that edits the entry in
 1. **Extension changelog notices.** Deferred. The user will test the behavior
    first. (Known so far: Pi records the last seen version in settings.json,
    which is read-only in the image.)
-2. **Home cache with symlinks** (untested): how Pi and pi-web-access behave
+2. **Persist with symlinks** (untested): how Pi and pi-web-access behave
    with a linked file or folder in `/opt/pi-agent`, and which entries are saved
    by temp file + rename. Per-project lists could come later if needed.
 
@@ -352,8 +352,8 @@ image: a step after the `pi install` that edits the entry in
 - Agent folder: `/opt/pi-agent` (not `~/.pi/agent`, see above).
 - No filter on rpiv-ask-user-question (see Migration).
 - State written in `/opt/pi-agent` is not kept by default. Entries to keep are
-  listed in `pi/home-cache.conf` (files and folders) and kept per project in
-  HOME (`~/.cache/pi-agent/`, through symlinks from `/opt/pi-agent`); at exit
+  listed in `pi/persist.conf` (files and folders) and kept per project in
+  HOME (`/harness-store/`, through symlinks from `/opt/pi-agent`); at exit
   the user is told
   what was written and not kept (see "State written in `/opt/pi-agent`").
 - `--admin` stays for now (possible later use). It no longer installs

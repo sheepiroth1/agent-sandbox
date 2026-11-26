@@ -23,7 +23,7 @@ Both the agent and the gateway run rootless under the same user. No sudo is requ
 | `image-build/egress/build.sh` | the gateway image and its WireGuard key |
 | `image-build/build-sandbox-image.py` | the agent images: `agent-base`, a harness, a project |
 
-`build-sandbox-image.py` options (`--help` lists the choices, taken from the folders in `image-build/harness-addon/` and `image-build/project-addon/`):
+`build-sandbox-image.py` options (`--help` lists the choices, taken from the folders in `image-build/harness-layer/` and `image-build/project-layer/`):
 
 | Command | Builds |
 |---|---|
@@ -53,8 +53,8 @@ The agent images are built in layers:
 | Image | Folder | Contents |
 |---|---|---|
 | `localhost/agent-base` | `image-build/agent-base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent-wg-up`). Shared by every harness. |
-| `localhost/<harness>` | `image-build/harness-addon/<harness>/` | One per harness, `FROM localhost/agent-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
-| `localhost/<harness>/<project>-<3 hex>` | `image-build/project-addon/<project-id>/` | Optional, per project. Built with `build-sandbox-image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
+| `localhost/<harness>` | `image-build/harness-layer/<harness>/` | One per harness, `FROM localhost/agent-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
+| `localhost/<harness>/<project>-<3 hex>` | `image-build/project-layer/<project-id>/` | Optional, per project. Built with `build-sandbox-image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
 
 ```bash
 ~/agent-sandbox/image-build/build-sandbox-image.py --harness pi
@@ -134,8 +134,8 @@ Use the `--exec` option. Put the full command in quotes. The command must start 
 Extensions are installed in the images, not on the host. Pi's agent folder in the container is `/opt/pi-agent` (`PI_CODING_AGENT_DIR`). The images install the extensions there.
 
 1. Add the install command, with `RUN ` in front, to one of the two Containerfiles:
-   - `image-build/harness-addon/pi/Containerfile`: every project gets it.
-   - `image-build/project-addon/<project-id>/Containerfile`: only that project (see "How to add system packages to one project").
+   - `image-build/harness-layer/pi/Containerfile`: every project gets it.
+   - `image-build/project-layer/<project-id>/Containerfile`: only that project (see "How to add system packages to one project").
 
    ```dockerfile
    RUN pi install npm:<package>
@@ -157,25 +157,13 @@ The Pi configuration on the host is in `~/agent-sandbox/pi/agent/`. It holds `se
 
 An agent container cannot change the extensions or the settings. `settings.json`, `npm/` and `git/` in `/opt/pi-agent` belong to root, and the other files are mounted read-only. Do not use the Pi settings screens for global settings in an agent container. They fail because the global settings are read-only. Project-level settings and `/trust` work there (see below).
 
-### The admin container
-
-```bash
-~/agent-sandbox/agent-sandbox-start.py --harness pi --admin
-```
-
-`--admin` opens a shell in the harness image. The files of `pi/agent/` are mounted read-write at `/opt/pi-agent/<name>`, so you can edit them there. It does not install extensions or change `settings.json`: do that on the host and build again.
-
-An admin container uses the egress gateway, the same as an agent. The baseline allowlist and the allowlist of the project apply.
-
-The admin container needs a terminal. You cannot pipe commands into it, and you cannot use it with `--exec`. It does not show the sessions or the project-level config of any project. The admin container has its own state, whichever folder you start it from: sessions and `.pi` in `pi/project-files/--admin--/`, HOME in `container-home/--admin--/`.
-
 ### Project-level Pi settings
 
 HOME in the container is your own `$HOME` path (for example `/home/user`), the project is `~/<project folder name>` (the working folder), the global config is `/opt/pi-agent`, and the project config is `~/<project>/.pi`.
 
-Each project has its own Pi config in `pi/project-files/<project-id>/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in an agent container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
+Each project has its own Pi config in `project-mounts/<project-id>/pi/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in an agent container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
 
-Project trust is also per project: `pi/project-files/<project-id>/trust.json`, seen as `/opt/pi-agent/trust.json`. Whether you trust or decline a project in Pi, the answer is kept for every later container of that project, and no other project sees it.
+Project trust is also per project: `project-mounts/<project-id>/pi/trust.json`, seen as `/opt/pi-agent/trust.json`. Whether you trust or decline a project in Pi, the answer is kept for every later container of that project, and no other project sees it.
 
 If the project folder has its own `.pi` (for example from running Pi on the host), the container does not see it. The start script prints a NOTE when it hides one.
 
@@ -183,20 +171,20 @@ If the project folder has its own `.pi` (for example from running Pi on the host
 
 | Path in the container | Host location | Access |
 |---|---|---|
-| `~` (your `$HOME` path) | `container-home/<project>` | read-write (HOME of this project only: extension caches, npm cache, shell history) |
+| `~` (your `$HOME` path) | `project-mounts/<project>/home` | read-write (HOME of this project only: extension caches, npm cache, shell history) |
 | `~/<project>` (working folder) | the project folder | read-write |
-| `~/<project>/.pi` | `pi/project-files/<project>/.pi` | read-write (project-level Pi config; the project's own `.pi` is hidden) |
+| `~/<project>/.pi` | `project-mounts/<project>/pi/.pi` | read-write (project-level Pi config; the project's own `.pi` is hidden) |
 | `/opt/pi-agent/<entry>` for each file and folder in `pi/agent/`, except the ones below | `pi/agent/<entry>` | read-only (`models.json`, `APPEND_SYSTEM.md`, `web-search.json`, ...) |
 | `/opt/pi-agent/auth.json` | `pi/agent/auth.json` | read-write (for the OAuth refresh) |
-| `/opt/pi-agent/sessions` | `pi/project-files/<project>/sessions` | read-write (the sessions of this project only) |
-| `/opt/pi-agent/trust.json` | `pi/project-files/<project>/trust.json` | read-write (project trust of this project only) |
+| `/opt/pi-agent/sessions` | `project-mounts/<project>/pi/sessions` | read-write (the sessions of this project only) |
+| `/opt/pi-agent/trust.json` | `project-mounts/<project>/pi/trust.json` | read-write (project trust of this project only) |
 | `/opt/pi-agent/settings.json`, `npm/`, `git/` | in the image | read-only (owned by root) |
-| `/opt/pi-agent/<entry>` listed in `pi/home-cache.conf` | link to `~/.cache/pi-agent/<entry>`, in `container-home/<project>` | read-write, kept for this project |
+| `/opt/pi-agent/<entry>` listed in `persist.conf` | link to `/harness-store/<store-name>`, in `project-mounts/<project>/pi` | read-write, kept for this project |
 | rest of `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | none | read-write, lost when the container stops |
 
 The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next agent container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent-sandbox-start.py`.
 
-### How to keep extension state (home cache)
+### How to keep extension state (persist)
 
 What Pi and the extensions write in `/opt/pi-agent` (caches, state) is lost when the container stops. When the container stops, the start script lists what was lost:
 
@@ -204,27 +192,27 @@ What Pi and the extensions write in `/opt/pi-agent` (caches, state) is lost when
 [agent] Not kept (written in /opt/pi-agent):
           pi-web-access/   (2 files, 14 KB)
           models-store.json
-        To keep them for the next starts of this project, add them to pi/home-cache.conf.
+        To keep them for the next starts of this project, add them to pi/persist.conf.
 ```
 
-To keep an entry, add its name to `pi/home-cache.conf`, one per line. Add a `/` at the end of a folder name:
+To keep an entry, add a line to `pi/persist.conf` (the harness-level default) or `project-mounts/<project-id>/pi/persist.conf` (per-project override). Each line is `<store-name> <container-path>`; add a `/` to either token for a folder:
 
 ```
-models-store.json
-pi-web-access/
+pi-web-access/    /opt/pi-agent/pi-web-access/
+models-store.json /opt/pi-agent/models-store.json
 ```
 
-At each start, `/opt/pi-agent/<entry>` becomes a link to `~/.cache/pi-agent/<entry>`. HOME is per project, so each project keeps its own copy in `container-home/<project-id>/.cache/pi-agent/`. The list applies to every project.
+At each start, `<container-path>` becomes a link to `/harness-store/<store-name>`, a read-write mount of `project-mounts/<project-id>/pi/`. Each project keeps its own copy there. The harness-level list applies to every project; the per-project list adds or overrides, and a conflict (same store-name or container-path with a different mapping) errors.
 
 - If a file is saved by writing a temp file and renaming it over the old one, the rename replaces the link, and the file is not kept. The exit report says so. Keep its folder instead, if it has one.
-- The start script stops with an error if the list has `npm`, `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`, a mounted entry, or a name with `/` inside.
+- The start script stops with an error if a container-path ends in `npm`, `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`, `auth.json`, `models.json`, a mounted entry, or a malformed line.
 - The report also runs after Ctrl+C and `podman stop`. Only `podman kill` skips it.
 
 A container cannot read or change the sessions, `.pi` or HOME of other projects. Only the folders of the current project are mounted.
 
 ### How to add system packages to one project
 
-The agent cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image-build/project-addon/<project-id>/Containerfile`. Copy `image-build/project-addon/Containerfile.example` as a start. The project ID is the project's folder in `pi/project-files/`, for example `--home-user-my_project-photo_merge--`.
+The agent cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image-build/project-layer/<project-id>/Containerfile`. Copy `image-build/project-layer/Containerfile.example` as a start. The project ID is the project's folder in `project-mounts/<id>/pi/`, for example `--home-user-my_project-photo_merge--`.
 
 ```dockerfile
 # AGENT_IMAGE is passed in by build-sandbox-image.py: the --harness image,
@@ -247,12 +235,12 @@ Build the project's image:
 The start script then runs the project on that image. It prints `Image: localhost/pi/<project>-<3 hex>:<tag>`. Projects without a `Containerfile` use `localhost/pi:latest`.
 
 - The start script never builds. If the project image is missing or out of date, it stops and prints the `build-sandbox-image.py` command to run.
-- The image is out of date when a file in `image-build/project-addon/<project-id>/` changes or `localhost/pi` is rebuilt. Run the build command again.
-- `image-build/project-addon/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
+- The image is out of date when a file in `image-build/project-layer/<project-id>/` changes or `localhost/pi` is rebuilt. Run the build command again.
+- `image-build/project-layer/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
 - The build runs on the host network, without the egress gateway.
 - The agent cannot change the `Containerfile`: `image-build/` is not mounted into any container.
 - `build-sandbox-image.py --harness pi --project ... --rebuild` builds `agent-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
-- `--base-image` starts the project with `localhost/pi:latest` instead, for example to check whether a problem comes from the project's image. The admin container always uses `localhost/pi:latest`.
+- `--base-image` starts the project with `localhost/pi:latest` instead, for example to check whether a problem comes from the project's image.
 
 ### How to enable IPv6
 
@@ -386,7 +374,6 @@ preset: `default-ai-services`, `default-package-managers`,
 `default-os-packages` and `default-cert-validation`. The gateway reloads
 when a file is added, changed or renamed.
 
-Admin containers (`--admin`) use the allowlist of the project that you start them from.
 
 ### Agent isolation
 

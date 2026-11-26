@@ -22,7 +22,7 @@ python3 run_network_tests.py --keep                  # keep the test servers and
 
 The runner exits with code 0 only if every test passes. `last_run.log` holds the output of the last full run.
 
-A run leaves no files behind. Without `--keep`, the runner removes everything it created: the test project allowlists, the merged allowlists the gateway wrote for them, the project state folders `agent-sandbox-start.py` created (`pi/project-files/<project-id>/`, `container-home/<project-id>/`), the two multi-agent project folders and `__pycache__/` in this folder.
+A run leaves no files behind. Without `--keep`, the runner removes everything it created: the test project allowlists, the merged allowlists the gateway wrote for them, the project state folders `agent-sandbox-start.py` created (`project-mounts/<project-id>/`), the two multi-agent project folders and `__pycache__/` in this folder.
 
 ## Test setup
 
@@ -63,7 +63,7 @@ The multi-agent check starts two agents together, from two project folders it cr
 - the port in the other agent's allowlist is denied,
 - it cannot reach the other agent at its tunnel address or its agent network address,
 - `/opt/pi-agent/sessions` holds only its own project's sessions, and no other project's state folder is mounted,
-- `HOME` is the host user's `$HOME` path, and it holds the marker file the runner put in this project's HOME (`container-home/<project-id>/nrt-home-marker-<name>`),
+- `HOME` is the host user's `$HOME` path, and it holds the marker file the runner put in this project's HOME (`project-mounts/<project-id>/home/nrt-home-marker-<name>`),
 - `HOME` holds no other project's folder, and the other agent's marker file is nowhere in the container's filesystem (all of `/` is searched, except `/proc`, `/sys` and `/dev`).
 
 Each agent counts as one entry in the summary (10 checks each).

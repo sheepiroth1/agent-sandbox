@@ -6,7 +6,7 @@ You are running inside a rootless podman container. Only the paths below are sha
 | | |
 | `~`, `~/<project>/`, `~/<project>/.pi/` | kept |
 | `/opt/pi-agent/sessions`, `/opt/pi-agent/trust.json`, `/opt/pi-agent/auth.json` | kept |
-| Links in `/opt/pi-agent/` to `~/.cache/pi-agent/` | kept (in `~`) |
+| Links in `/opt/pi-agent/` to `/harness-store/` | kept (in `project-mounts/<project>/pi/`) |
 | Everything else (`/opt/pi-agent/`, `/usr`, `/etc`, `/tmp`, ...) | cleared |
 
 - Pi's agent folder is `/opt/pi-agent/`, not `~/.pi/agent/`.

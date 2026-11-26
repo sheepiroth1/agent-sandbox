@@ -28,7 +28,7 @@ ENV PI_CODING_AGENT_DIR=/opt/pi-agent
 
 # Extensions every project gets. Pi writes them to /opt/pi-agent/npm (or
 # git) and adds them to "packages" in /opt/pi-agent/settings.json.
-# A project adds its own in project-addon/<project-id>/Containerfile.
+# A project adds its own in project-layer/<project-id>/Containerfile.
 RUN pi install npm:@juicesharp/rpiv-ask-user-question
 RUN pi install npm:pi-web-access
 RUN pi install npm:pi-lens
@@ -53,7 +53,7 @@ fs.writeFileSync(file, JSON.stringify(merged, null, 2) + "\n"); \
 # left (lock files, tmp/, ...) is removed, so Pi can create it again as the
 # user. The folder itself is writable by everyone (sticky, like /tmp): Pi and
 # the extensions write their own files there at run time. Those are lost at
-# exit unless listed in pi/home-cache.conf.
+# exit unless listed in pi/persist.conf.
 RUN mkdir -p /opt/pi-agent/npm /opt/pi-agent/git \
  && find /opt/pi-agent -mindepth 1 -maxdepth 1 \
       ! -name npm ! -name git ! -name settings.json -exec rm -rf {} + \

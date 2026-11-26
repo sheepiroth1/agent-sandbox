@@ -1,4 +1,4 @@
-# Example project image. Copy it to project-addon/<project-id>/Containerfile.
+# Example project image. Copy it to project-layer/<project-id>/Containerfile.
 #
 # AGENT_IMAGE is passed in by image-build/build-sandbox-image.py --project
 # (helper-scripts/project_image.py, podman build --build-arg AGENT_IMAGE=...).

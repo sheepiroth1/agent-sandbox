@@ -204,7 +204,7 @@ def run_category_files(test):
 # 9102 are served by the remote container; each project allows only one of them.
 MULTI_AGENTS = [("multi_agent_a", 9101, 9102), ("multi_agent_b", 9102, 9101)]
 MULTI_PROBE = "agent_multi-agent_probe.py"
-# Marker file the runner puts in each project's HOME (container-home/<project-id>) so the
+# Marker file the runner puts in each project's HOME (project-mounts/<project-id>/home) so the
 # probe can check it reads its own HOME and cannot find the other agent's.
 HOME_MARKER = "nrt-home-marker-"
 
@@ -229,7 +229,7 @@ def run_multi_agent():
         allow.mkdir(parents=True, exist_ok=True)
         (allow / "allowed_ips.conf").write_text(f"{REMOTE4}:{own}\n")
         (allow / "allowed_domains.conf").write_text("")
-        home = ROOT / "container-home" / multi_project_id(name)
+        home = ROOT / "project-mounts" / multi_project_id(name) / "home"
         home.mkdir(parents=True, exist_ok=True)
         (home / (HOME_MARKER + name)).write_text(f"HOME of {name}\n")
         command = (f"sleep {GATEWAY_SETTLE} && HOST_HOME={Path.home()} python3 {MULTI_PROBE} "
@@ -281,14 +281,12 @@ def clean_up_files():
         for path in (HERE / name,
                      SINGBOX / "project-allowlist" / project,
                      SINGBOX / "merged" / project,
-                     ROOT / "pi" / "project-files" / project,     # sessions/, .pi/
-                     ROOT / "container-home" / project):
+                     ROOT / "project-mounts" / project):          # home/, <harness>/
             shutil.rmtree(path, ignore_errors=True)
     for path in (
         SINGBOX / "project-allowlist" / PROJECT_ID,   # test allowlist
         SINGBOX / "merged" / PROJECT_ID,              # written by the gateway
-        ROOT / "pi" / "project-files" / PROJECT_ID,   # created by agent-sandbox-start.py
-        ROOT / "container-home" / PROJECT_ID,         # created by agent-sandbox-start.py
+        ROOT / "project-mounts" / PROJECT_ID,         # created by agent-sandbox-start.py
         HERE / "__pycache__",                         # nrt_common imported in agents
     ):
         shutil.rmtree(path, ignore_errors=True)

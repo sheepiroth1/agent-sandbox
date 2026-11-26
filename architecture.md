@@ -1,18 +1,11 @@
 
 # Architecture Overview
-## Egress Gateway
-Acts like a router and firewall. 
-Uses Sing-Box to enforce the network ACLs
-Uses WireGuard to identify the connection to apply the network ACLs
+Two rootless containers work together: an **agent container** runs thecoding agent, and an **egress gateway** controls its network.
+- The **egress gateway** is a router and firewall. It uses WireGuard to tell agents apart and sing-box to enforce the network allowlist.
+- The **agent container** runs the agent. `agent-sandbox-start.py` generates WireGuard keys, mounts the project, and starts the container.
+- Each agent reaches the gateway through its own isolated network (`agent-net-N`, where `N` identifies the instance). Agents cannot talk to each other, and an agent can reach the internet only through the gateway.
 
-## Agent Container
-The container where the agent runs. A startup script `agent-sandbox-start.py` initializes the entire environment such as generating WireGuard keys and mounting the project folders to the container, etc.
-
-## How Both Works Together
-The Egress Gateway and Agent Container runs rootless. Each Agent Container connects to the Egress Gateway via an isolated net `agent-net-N` where `N` an identifier. This achieves two purposes
-1. The agent containers cannot talk to each other
-2. The agent container must go through the Egress Gateway
-An example of the connection is shown below
+The connection:
 ```
 Agent container                          Gateway container
 ┌──────────────────┐                     ┌──────────────────────────────┐
@@ -29,113 +22,152 @@ Agent container                          Gateway container
                                          └──────────────────────────────┘
 ```
 
-# Directory layout
+# Main Considerations
+## Rootless
+Both containers run rootless. Increases security as compromise of container runs as user
+
+## Isolated Network
+Each agent gets assigned its own isolated network with no route to outside directly. It must go through the Egress Gateway
+Agents cannot talk to each other and must go through the gateway
+
+## Default Deny Network ACL
+All agent traffic goes through the Egress Gateway which applies network ACL based on the project that the agent is working on
+To provide modularity and scalability, the design uses a baseline and per-project network ACL
+To provide further modularity, the baseline network ACL supports ACL categories
+
+## Agent Container Network Traffic Identification
+WireGuard identifies the agent containers network traffic instead of IP or MAC address as it is a cryptographically strong authentication.
+Even if an agent container manages to change its network configuration, it cannot spoof as agent container without getting the WireGuard keys of that other agent container.
+
+## Fail-Closed Network Isolation
+The agent container connects to the Egress Gateway via WireGuard. 
+If the Egress Gateway is down, the agent container loses all network connection. 
+If the agent manages to modify the routing settings, the network traffic does not route
+
+## Layered Image
+To provide modularity, the agent container images are built on layers. 
+An `agent-base` layer provides the tools that all agent containers require.
+A harness-layer builds on the `agent-base` layer to install the harness
+A project-layer builds on the `agent-base` + harness to install per-project tools and packages
+
+## Supports Multiple Harnesses per Project
+This design supports running multiple harnesses to work on the project as each container instance has a harness-project-3-hex-character identification.
+
+## Easy to Use
+User requires minimal configuration to start using this agent-sandbox
+A starter script `agent-sandbox-start.py` runs the agent container, sets everything properly, then shows the harness TUI just like how a user would run `claude`, `codex` on the project
+User still needs to do some setup and maintenance such as
+- Putting the API Key's environment variable in secrets.env
+- Per-project packages to install
+- Harness extensions
+- Rebuilding the container image if required (the starter script will indicate and provide command)
+
+## Minimal Disruption for Runtime Config Changes
+As the user uses this agent-sandbox, some runtime config may change. For example
+- Adding or removing a network ACL
+- Initializing a new container which creates a new WireGuard connection
+Hence, this design uses software stack that supports runtime configuration reload without requiring a restart. It also has helper scripts to cover feature gaps by compiling the changes and triggering the reload 
+
+# Files and Folders
 ```
+Legend
+- ▣ = mounted to agent container
+- ⇄ = mounted to egress gateway
+- ro = read-only, rw = read-write
+- icon on a folder = the whole folder is mounted; icon on a file = only that file is mounted
+
 ~/agent-sandbox/
-├── agent-sandbox-start.py             # Agent container entry point (runs only, never builds)
-├── paths.env                          # Shared path definitions
-├── architecture.md
-├── helper-scripts/
-│   └── project_image.py               # Project image name, tag and build; used by
-│                                      #   build-sandbox-image.py and agent-sandbox-start.py
+├─ agent-sandbox-start.py                 # Starter script to run the agent-sandbox
+├─ paths.env                              # Shared path definitions
+├─ architecture.md
+├─ helper-scripts/
+│  └─ project_image.py                    # helper script to manage image name, tag and build
+│                                         
+├─ egress/                                # Egress gateway: runtime files and folders
+│  ├─ gc-instances.py                     # Manual garbage collection for stale agent instances
+│  ├─ gateway/                            # Shared by sing-box and WireGuard (GATEWAY_DIR)
+│  │  ├─ start-gateway.py
+│  │  ├─ stop-gateway.sh
+│  │  ├─ agents.json ------------------ ⇄ro  # Instance registry (WG identity + IPs) — generated
+│  │  ├─ .agents.lock                      # Serialises agents.json updates
+│  │  ├─ instances/                        # Per-instance files. Removed once container exits
+│  │  │  └─ <instance-id>/
+│  │  │     ├─ instance.json               # Instance metadata (project, WG address, etc.)
+│  │  │     ├─ cidfile                     # Podman container ID
+│  │  │     ├─ wg.key                      # Instance WireGuard private key
+│  │  │     ├─ wg.pub                      # Instance WireGuard public key
+│  │  │     └─ wg0.conf --------------- ▣ro  # /etc/wireguard/wg0.conf
+│  │  ├─ logs/ ------------------------ ⇄rw  # boringtun.log
+│  │  └─ scripts/                          # Baked into the gateway image
+│  │     ├─ entrypoint.sh                  # Gateway entrypoint (checks wg + sing-box)
+│  │     └─ controller.py                  # Runs WireGuard, sing-box and nftables
+│  │
+│  ├─ sing-box/                            # sing-box only (SINGBOX_DIR)
+│  │  ├─ baseline-allowlist/ ---------- ⇄ro  # Baseline network ACL
+│  │  │  ├─ allowed_domains.conf           # Network ACL domain
+│  │  │  ├─ allowed_domains.d/             # Network ACL doamin categories
+│  │  │  │  └─ <category>.conf
+│  │  │  ├─ allowed_ips.conf               # Network ACL IP
+│  │  │  └─ allowed_ips.d/                 # Network ACL IP categories
+│  │  │     └─ <category>.conf
+│  │  ├─ project-allowlist/ ----------- ⇄ro  # Per-project network ACL
+│  │  │  └─ <project-id>/
+│  │  │     ├─ allowed_domains.conf
+│  │  │     └─ allowed_ips.conf
+│  │  ├─ merged/ ---------------------- ⇄rw  # For merged rules of baseline and per-project. Generated by script
+│  │  │  └─ <project-id>/
+│  │  ├─ runtime/ --------------------- ⇄rw  # sing-box config + rule sets. Generated by script
+│  │  │  ├─ config.json
+│  │  │  └─ rules/
+│  │  └─ scripts/
+│  │     └─ merge-allowlists.py
+│  │
+│  └─ wireguard/                            # WireGuard only (WIREGUARD_DIR)
+│     ├─ keys/ ------------------------ ⇄ro  # Gateway keypair. Generated during image build
+│     │  ├─ gateway.key
+│     │  └─ gateway.pub
+│     └─ scripts/
+│        └─ wg-keygen.sh
 │
-├── egress/
-│   ├── gc-instances.py                # Manual garbage collection for stale agent instances
-│   ├── gateway/                       # Shared by sing-box and WireGuard (GATEWAY_DIR)
-│   │   ├── start-gateway.py
-│   │   ├── stop-gateway.sh
-│   │   ├── agents.json                # Instance registry (WG identity + IPs) — generated
-│   │   ├── .agents.lock               # Serialises agents.json updates
-│   │   ├── instances/                 # To store container instances. Removed once container exits
-│   │   │   └── <instance-id>/
-│   │   │       ├── instance.json      # Instance metadata (project, WG address, etc.)
-│   │   │       ├── cidfile            # Podman container ID
-│   │   │       ├── wg.key             # Instance WireGuard private key
-│   │   │       ├── wg.pub             # Instance WireGuard public key
-│   │   │       └── wg0.conf           # WireGuard config (mounted into agent)
-│   │   ├── logs/                      # boringtun.log
-│   │   └── scripts/
-│   │       ├── entrypoint.sh          # Container entrypoint (checks wg + sing-box)
-│   │       └── controller.py          # Runs WireGuard, sing-box and nftables
-│   │
-│   ├── sing-box/                      # sing-box only (SINGBOX_DIR)
-│   │   ├── baseline-allowlist/        # Shared across all agents (committed)
-│   │   │   ├── allowed_domains.conf
-│   │   │   ├── allowed_domains.d/     # One file per category (section 4)
-│   │   │   │   └── <category>.conf
-│   │   │   ├── allowed_ips.conf
-│   │   │   └── allowed_ips.d/         # Same, for IP entries
-│   │   │       └── <category>.conf
-│   │   ├── project-allowlist/         # Per-project overrides (not committed)
-│   │   │   └── <project-id>/
-│   │   │       ├── allowed_domains.conf
-│   │   │       └── allowed_ips.conf
-│   │   ├── merged/                    # baseline + project combined (generated)
-│   │   │   └── <project-id>/
-│   │   ├── runtime/                   # sing-box native config + rule sets (generated)
-│   │   │   ├── config.json
-│   │   │   └── rules/
-│   │   └── scripts/
-│   │       └── merge-allowlists.py
-│   │
-│   └── wireguard/                     # WireGuard only (WIREGUARD_DIR)
-│       ├── keys/                      # Gateway keypair — generated, secret, not committed
-│       │   ├── gateway.key            # Created by image-build/egress/build.sh
-│       │   └── gateway.pub
-│       └── scripts/
-│           └── wg-keygen.sh
+├─ pi/                                      # Pi harness runtime dir (common Pi config only)
+│  ├─ persist.conf                          # Harness-level persist list (default); seeded into each project
+│  ├─ .secrets.env.example                  # Secrets template
+│  ├─ .secrets.env                          # Runtime secrets via env vars (read by start script, passed as --env-file)
+│  ├─ agent/                                # Global Pi config
+│  │  ├─ settings.json                      # Merged with per-project's settings.json; baked into image (not mounted)
+│  │  ├─ models.json ------------------ ▣ro  # /opt/pi-agent/models.json
+│  │  ├─ auth.json -------------------- ▣rw  # /opt/pi-agent/auth.json (global OAuth)
+│  │  └─ other unmentioned files ------ ▣ro  # APPEND_SYSTEM.md, web-search.json, etc. /opt/pi-agent/<name>
 │
-├── pi/                                # Folder to store all the common Pi folders and files
-│   ├── home-cache.conf                # Entries of /opt/pi-agent kept per project in ~/.cache/pi-agent
-│   │                                  #   (links made by the entrypoint). Empty by default
-│   ├── agent/                         # Global Pi config (PI_AGENT_DIR). Each entry is mounted on its own
-│   │   │                              #   at `/opt/pi-agent/<name>`: read-only, read-write with --admin
-│   │   ├── settings.json              # Not mounted. Merged into the image's settings.json at build time.
-│   │   │                              #   No "packages": extensions are in the Containerfiles
-│   │   ├── sessions/, trust.json      # Not mounted. The project's own (`pi/project-files/<project-id>/`) are used instead
-│   │   ├── models-store.json          # Not mounted. Pi writes it at run time in /opt/pi-agent
-│   │   ├── auth.json                  # API keys and OAuth tokens. Mounted read-write, so logins and token
-│   │   │                              #   refreshes are saved for every project
-│   │   └── other unmentioned files    # models.json, APPEND_SYSTEM.md, web-search.json, etc.
-│   │                                  #   Mounted read-only
-│   │
-│   └── project-files/                 # Pi files of each project (PI_PROJECT_FILES_DIR)
-│       ├── <project-id>/              # Store project-specific Pi folders and files
-│       │   ├── sessions/              # Pi sessions. Mounted at `/opt/pi-agent/sessions` in container
-│       │   ├── trust.json             # Project trust. Mounted at `/opt/pi-agent/trust.json` in container
-│       │   └── .pi/                   # Project-level Pi config. Mounted at `~/<project>/.pi` in container
-│       │
-│       └── --admin--/                 # Store Pi admin container folders and files
-│           ├── sessions/
-│           ├── trust.json
-│           └── .pi/                   # Admin's own project-level config
+├─ project-mounts/                          # Per-project data mounted into containers
+│  └─ <project-id>/
+│     ├─ home/ ------------------------ ▣rw  # $HOME (shared across harnesses)
+│     └─ pi/                                # Per-project Pi state + persist store (mounted at /harness-store)
+│        ├─ persist.conf                    # Per-project persist list (optional; merged with harness-level, conflicts error)
+│        ├─ sessions/ ----------------- ▣rw  # /opt/pi-agent/sessions
+│        ├─ trust.json ---------------- ▣rw  # /opt/pi-agent/trust.json
+│        ├─ .pi/ ---------------------- ▣rw  # ~/<project>/.pi
+│        └─ <persist entries> --------- ▣rw  # e.g. pi-web-access/ — /opt/pi-agent/<name> symlinked here via persist.conf
 │
-├── container-home/                    # Store project-specific files of the container's `$HOME`
-│   ├── <project-id>/                  # Mounted at `$HOME` (the host's `$HOME` path) on the non-admin container
-│   │   └── .cache/pi-agent/           #   Home cache: the entries listed in pi/home-cache.conf
-│   └── --admin--/                     # Mounted at `$HOME` (the host's `$HOME` path) on the admin container
-│
-├── image-build/
-│   ├── build-sandbox-image.py         # Builds the agent images: --agent-base,
-│   │                                  #   --harness A [--project P], each with [--rebuild]
-│   ├── packages/                      # boringtun-cli, sing-box .deb (shared build inputs)
-│   ├── boringtun-cli/
-│   │   ├── Containerfile              # Compiles packages/boringtun-cli
-│   │   └── build.sh
-│   ├── egress/                        # Gateway image (localhost/egress-gateway)
-│   │   ├── Containerfile
-│   │   └── build.sh
-│   ├── agent-base/                    # localhost/agent-base: Debian slim + network tools,
-│   │   ├── Containerfile              #   shared by every harness. No user: the start script
-│   │   └── agent-wg-up.sh             #   adds the host user at run time
-│   ├── harness-addon/                   # One folder per harness; folder names are the
-│   │   └── pi/                        #   choices of --harness. Image localhost/<harness>
-│   │       └── Containerfile          #   FROM localhost/agent-base + Node, Pi, dev tools,
-│   │                                  #   Pi extensions and settings in /opt/pi-agent
-│   └── project-addon/                 # Optional, per project (PROJECT_ADDON_DIR)
-│       ├── Containerfile.example      #   Template: ARG AGENT_IMAGE / FROM ${AGENT_IMAGE}
-│       └── <project-id>/              #   Containerfile on the --harness image, and files it
-│                                      #   copies. Built by build-sandbox-image.py; see section 15
+├─ image-build/                             # To build image
+│  ├─ build-sandbox-image.py                # Builds the agent images
+│  │                                          
+│  ├─ packages/                             # boringtun-cli, sing-box .deb (shared build inputs)
+│  ├─ boringtun-cli/
+│  │  ├─ Containerfile                      # Compiles packages/boringtun-cli
+│  │  └─ build.sh
+│  ├─ egress/                               # Gateway image (localhost/egress-gateway)
+│  │  ├─ Containerfile
+│  │  └─ build.sh
+│  ├─ agent-base/                           # For baseline packages and tools
+│  │  ├─ Containerfile                       
+│  │  └─ agent-wg-up.sh                     
+│  ├─ harness-layer/                        # For harness-specific packages and extensions
+│  │  └─ pi/                                
+│  │     └─ Containerfile                                                      
+│  └─ project-layer/                        # For per-project packages (PROJECT_LAYER_DIR)
+│     ├─ Containerfile.example              
+│     └─ <project-id>/                      
 ```
 
 # Network addressing
@@ -158,15 +190,16 @@ Agent container                          Gateway container
 ## Other addresses
 - Sing-box TUN interface: `tun0` (`172.19.0.1/30`, `fd19::1/126`)
 - DNS upstream: configurable via `SINGBOX_DNS_SERVER` (default `tls://1.1.1.1`)
-- WSL host (where podman runs): `169.254.1.2`, the address pasta maps to it. Agents see it as `198.18.0.2` and reach it by the names `host.containers.internal` / `host.docker.internal` (section 13).
-- Windows host: the WSL default gateway in WSL2 NAT mode (for example `172.20.192.1`). Agents reach it by `<hostname>.local`, for example `openet-pc.local` (section 13).
+- WSL host (where podman runs): `169.254.1.2`, the address pasta maps to it. Agents see it as `198.18.0.2` and reach it by the names `host.containers.internal` / `host.docker.internal` (see Local host access).
+- Windows host: the WSL default gateway in WSL2 NAT mode (for example `172.20.192.1`). Agents reach it by `<hostname>.local`, for example `openet-pc.local` (see Local host access).
 These values are set in `paths.env` (`WG_LISTEN_PORT`, `AGENT_NET_PREFIX`, `WG6_SUBNET`, `WG6_GATEWAY_IP`, `SINGBOX_DNS_SERVER`, `WINDOWS_HOST_IP`, `WINDOWS_HOST_NAME`, `WSL_HOST_IP`). The last three are detected by `start-gateway.py` when not set.
 
-# 4. Network Policy
-The network policy has two files – `allowed_domains.conf` and `allowed_ips.conf`
-- `allowed_domains.conf` is only applied when the agent sends request using domain names
-- `allowed_ips.conf` is only applied when the agent sends request using IP address
-The config files have the following format
+# Network Policy
+The network policy uses two files: `allowed_domains.conf` and `allowed_ips.conf`.
+- `allowed_domains.conf` applies when the agent connects to the server by domain name.
+- `allowed_ips.conf` applies when the agent connects to the server by IP address.
+If there are entries of the same domain or network, the script merges the ports together
+The config files use these formats
 - For `allowed_domains.conf`
 ```conf
 # Exact domain:port-spec
@@ -192,26 +225,24 @@ example.com:443
 [2001:db8::/32]:80-443
 
 # Windows host:port-spec
-# only used when this agent-sanbox is ran on a WSL. It is to allow the agent container to reach the Windows services
-# @windows-host is dynamically translated at runtime 
+# only used when agent-sandbox runs on WSL. Lets the agent container reach services on the Windows host
+# @windows-host is dynamically translated at runtime
 @windows-host:8080
 
 # WSL host:port-spec
-# only used when this agent-sanbox is ran on a WSL. It is to allow the agent container to reach the Windows services
+# only used when agent-sandbox runs on WSL. Lets the agent container reach services on the WSL (Linux) host
 # @wsl-host is dynamically translated at runtime
-# todo - change this to host or something instead of wsl-host as users may run it on Linux. Then, wsl-host wouldn't make sense
+# todo - rename to "host" once agent-sandbox also runs on plain Linux, where "wsl-host" would be misleading
 @wsl-host:11434
 
 ```
 
--  For `port-spec`
-    - Several lines for the same domain or network add their ports together.
-    - E.g.,
+-  For `port-spec`, the support syntax
       - Single port – `443`
       - Range ports – `80-443`
       - List – `80,443`
 
-`@windows-host` and `@wsl-host` are replaced with the host addresses when the gateway starts (see section 13). If an address is unknown, the line is skipped with a warning. Any other `@keyword` is an error.
+`@windows-host` and `@wsl-host` are replaced with the host addresses when the gateway starts (see Local host access). If an address is unknown, the line is skipped with a warning. Any other `@keyword` is an error.
 
 ## Category Files `(allowed_*.d/)`
 Each allowlist directory (baseline or project) can also hold `allowed_domains.d/` and `allowed_ips.d/`. 
@@ -225,8 +256,8 @@ The baseline `allowed_ips.d/` is empty: the sbx preset has no IP rules.
 The baseline categories are the rules of the Docker sbx "balanced" preset (`sbx_policy.txt`), one file per rule, named after the rule:
 
 ## Allowlist merge
-Each agent's effective policy is the union of the baseline and project-specific allowlists.
-The merge happens inside controller.py at startup and again whenever source files change.
+Each agent's effective policy is the baseline allowlist plus the project's allowlist.
+The merge happens inside `controller.py` at startup and again whenever source files change.
 
 ## Merge rules
 - Domains: union with deduplication; like IPs, each domain carries a
@@ -241,7 +272,7 @@ The merge script detects and reports the following conditions:
 In default mode, conflicts produce warnings but the merge proceeds with union semantics.
 
 ## Data flow
-There are three stages between the source allowlists and sing-box enforcement. The controller reads the source directories directly, merges them internally, and writes the combined result to `merged/` as a human-readable inspection point.
+From the source allowlists to sing-box enforcement, the controller reads the source directories, merges them, writes the combined result to `merged/` for inspection, and generates the rules sing-box enforces.
 The `merged/` directory is output only — the controller never reads from it.
 ```
 baseline-allowlist/ + project-allowlist/   (source, human-authored)
@@ -257,13 +288,7 @@ baseline-allowlist/ + project-allowlist/   (source, human-authored)
     enforcement                            (source IP → project policy → allow/reject)
 ```
 
-The sing-box main config is static. It references a single combined
-rule set file (`agent-allow.json`) that contains all instances' allow
-rules with `source_ip_cidr` to scope each rule to its instance. When
-the combined rule set changes, sing-box reloads it automatically.
-No sing-box restart is needed for policy changes or new instances.
-
-The gateway and agents can start in any order.
+The sing-box main config is static. It references a single combined rule set file (`agent-allow.json`) that contains all instances' allow rules with `source_ip_cidr` to scope each rule to its instance. When the combined rule set changes, sing-box reloads it automatically. No sing-box restart is needed for policy changes or new instances.
 
 Step by step:
 1. `image-build/egress/build.sh`
@@ -283,10 +308,10 @@ Step by step:
   7. `controller.py` writes the merged result to `merged/<project-id>/*`
   8. `controller.py` generates the static sing-box config and the combined rule set with `source_ip_cidr` per instance.
   9. `controller.py` watches `baseline-allowlist/` and `project-allowlist/` for changes (inotify via watchdog). When a source file changes, it re-merges, updates `merged/`, regenerates the combined rule set. Sing-box reloads it automatically.
-10. When the agent container exits (`--rm`), `agent-sandbox-start` performs cleanup and removes the instance from `agents.json` and deletes the instance directory. The cidfile is also removed by podman's `--rm`. If the process is killed before cleanup runs, run `egress/gc-instances.py` to remove stale instances (section 14).
+10. When the agent container exits (`--rm`), `agent-sandbox-start` performs cleanup and removes the instance from `agents.json` and deletes the instance directory. The cidfile is also removed by podman's `--rm`. If the process is killed before cleanup runs, run `egress/gc-instances.py` to remove stale instances (see Instance lifecycle and garbage collection).
 To dynamically add rules, edit the files in `project-allowlist/<project-id>/` on the host.
 
-## 6. Enforcement responsibilities
+## Enforcement responsibilities
 ### Sing-box (TUN mode)
 - Single TUN inbound capturing all tunnel traffic (IPv4 and IPv6).
 - SNI/Host header sniffing for domain identification.
@@ -294,12 +319,12 @@ To dynamically add rules, edit the files in `project-allowlist/<project-id>/` on
 - Domain rules and IP rules scoped by instance source address.
 - Independent destination-port restrictions.
 - Default-deny routing (reject all unmatched).
-- Runtime reload of local rule-set file (agent-allow.json).
+- Runtime reload of local rule-set file (`agent-allow.json`).
 - Static main config (no restart needed for policy or agent changes).
 - DNS forwarding to configurable upstream (default tls://1.1.1.1).
   sing-box must be the DNS resolver because it uses DNS query
   interception to map resolved IPs back to domains for SNI-based
-  rule matching. Set SINGBOX_DNS_SERVER in paths.env to forward
+  rule matching. Set `SINGBOX_DNS_SERVER` in `paths.env` to forward
   queries to the host's resolver for VPN DNS zones.
 
 ### Nftables
@@ -313,7 +338,7 @@ To dynamically add rules, edit the files in `project-allowlist/<project-id>/` on
   from originating connections to agent WireGuard IPs.
 
 ### Agent Isolation
-Each agent runs on its own isolated podman network (`agent-net-N` created with `--internal`). The `--internal` flag means the network has no gateway to external networks. The egress gateway joins every agent network to allow the agent containers to route to the internet 
+Each agent runs on its own isolated podman network (`agent-net-N`, created with `--internal`). `--internal` means the network has no route to the outside. The egress gateway joins every agent network, so the agent can reach the internet only through it.
 
 The nftables output rule (`oifname "wg0" ct state new drop`) provides defense in depth: even if the gateway routes a packet from one agent's WireGuard IP toward another, the output chain drops it.
 
@@ -322,30 +347,30 @@ The nftables output rule (`oifname "wg0" ct state new drop`) provides defense in
 - Each instance has a unique tunnel IP (10.100.0.N).
 - All instance traffic routed through the tunnel.
 - No proxy env vars; transparent interception of all protocols.
-- Both agent and gateway use boringtun-cli (userspace) because Rootless podman cannot use the kernel WireGuard module.
+- Both agent and gateway use `boringtun-cli` (userspace) because Rootless podman cannot use the kernel WireGuard module.
 
 ### Policy controller
-- Starts boringtun-cli and waits for the wg0 interface.
+- Starts `boringtun-cli` and waits for the wg0 interface.
 - Configures WireGuard peers on startup.
-- Reads baseline-allowlist/ and project-allowlist/ directly.
+- Reads `baseline-allowlist/` and `project-allowlist/` directly.
 - Merges allowlists per project (union semantics with conflict warnings). instances of the same project share one compiled policy.
-- Writes combined human-readable output to merged/ for inspection.
+- Writes combined human-readable output to `merged/` for inspection.
 - Validates domains, IPs, CIDRs and ports.
 - Generates sing-box TUN-mode config with source_ip_cidr routing.
 - Generates sing-box local rule sets in runtime/.
 - Writes generated files atomically (`merged/` and `config.json` via rename); the combined rule set is overwritten in place, because
   sing-box reloads an in-place write but not a renamed file.
 - Watches source allowlist files for changes (inotify).
-- Polls agents.json every 2 seconds for new instances.
+- Polls `agents.json` every 2 seconds for new instances.
 - Hot-adds WireGuard peers and regenerates rules for new instances.
-- Monitors both sing-box and boringtun-cli processes.
+- Monitors both sing-box and `boringtun-cli` processes.
 - Logs successful and rejected policy updates.
 
-## 7. Runtime policy updates
+## Runtime policy updates
 When an allowlist changes:
 1. Controller detects the change (inotify, with 0.5s debounce).
 2. Controller validates the complete policy.
-3. Controller regenerates the combined rule set (agent-allow.json).
+3. Controller regenerates the combined rule set (`agent-allow.json`).
 4. Controller overwrites the combined rule set in place (sing-box
    reloads an in-place write, not a renamed file).
 5. sing-box automatically reloads the rule set.
@@ -354,7 +379,7 @@ When an allowlist changes:
 Invalid policies do not replace the last valid policy.
 
 ### Adding instances at runtime
-The controller polls agents.json every 2 seconds. When it detects a new instance, it does the following
+The controller polls `agents.json` every 2 seconds. When it detects a new instance, it does the following
 1. Controller hot-adds the WireGuard peer (`wg set wg0 peer ...`).
 2. Controller creates the project allowlist directory if it is missing. No new watch is needed: the controller watches the whole
    `project-allowlist/` directory (recursively) from the start, so a project directory that is removed and created again is still seen.
@@ -365,7 +390,7 @@ No sing-box restart or gateway restart is needed. The main config is static — 
 
 The agent start script also connects the gateway container to the new instance's isolated network via `podman network connect`. If the gateway is not running, it joins the network on next start.
 
-## 8. Security boundaries
+## Security boundaries
 - Both agent and gateway containers run rootless (no sudo anywhere).
 - Agent containers get NET_ADMIN for WireGuard interface setup.
 - Gateway container gets NET_ADMIN only.
@@ -374,7 +399,7 @@ The agent start script also connects the gateway container to the new instance's
 - WireGuard keys directory is mounted read-only inside the gateway.
 - Merged policies, runtime-generated files and logs are mounted separately.
 - Each instance has a separate WireGuard keypair and tunnel address. Instances of the same project share the project's allowlists.
-- Instances cannot reach each other (structural isolation via separate networks — see section 6), even when they belong to the same project.
+- Instances cannot reach each other (structural isolation via separate networks — see Agent isolation), even when they belong to the same project.
 - Instance traffic is cryptographically identified (WireGuard keypair).
 
 ### Tunnel escape prevention
@@ -388,7 +413,7 @@ Contrast with the pasta networking model where `boringtun` crash would expose th
 
 No iptables rules are needed in the agent container to prevent escape. The network topology itself prevents it.
 
-## 9. Networking model
+## Networking model
 Both the agent and gateway containers run rootless under the same user. This allows them to share podman networks.
 ```
 Agent (rootless, agent-net-N)       Gateway (rootless, multi-network)
@@ -413,33 +438,33 @@ agent-net-3 (10.90.3.0/24, --internal)
 - Each agent network is created with `podman network create --internal`.   The `--internal` flag prevents external connectivity.
 - The gateway container joins every agent network via  `podman network connect` (hot-add) or `--network` at start.
 - The agent's WireGuard config uses  `Endpoint = 10.90.N.254:51820` (the gateway's IP on that agent's isolated network).
-- No pasta, no host.containers.internal, no host port publishing.
+- No pasta, no `host.containers.internal`, no host port publishing.
 
-The WireGuard UDP packets from the agent travel over the isolated podman network to the gateway. boringtun-cli on the gateway side decrypts them and hands them to the wg0 interface. sing-box's TUN captures all traffic from wg0 and enforces per-agent policies based on the source WireGuard IP.
+The WireGuard UDP packets from the agent travel over the isolated podman network to the gateway. `boringtun-cli` on the gateway side decrypts them and hands them to the wg0 interface. sing-box's TUN captures all traffic from wg0 and enforces per-agent policies based on the source WireGuard IP.
 
 This provides transparent interception of ALL protocols — HTTP, HTTPS, SSH, DNS, WebSocket, gRPC, raw TCP, UDP — without relying on proxy environment variables.
 
-## 10. Agent container WireGuard setup
-The agent container uses boringtun-cli (Cloudflare's userspace WireGuard implementation) because rootless podman cannot use the kernel WireGuard module. The setup flow:
+## Agent container WireGuard setup
+The agent container uses `boringtun-cli` (Cloudflare's userspace WireGuard implementation) because rootless podman cannot use the kernel WireGuard module. The setup flow:
 
-1. Agent-sandbox-start generates a random instance ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the instance in agents.json. It creates an isolated podman network (`agent-net-N`) and connects the gateway to it if the gateway is running.
+1. Agent-sandbox-start generates a random instance ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the instance in `agents.json`. It creates an isolated podman network (`agent-net-N`) and connects the gateway to it if the gateway is running.
 2. Agent-sandbox-start passes `--network agent-net-N:ip=10.90.N.2`, `--device /dev/net/tun`, `--cap-add NET_ADMIN`, `--no-hosts`, and the WireGuard config to the agent container. The container is named `<project>-<harness>-<instance-id>`.
 3. The container mounts the instance's WireGuard config at `/etc/wireguard/wg0.conf`.
-4. The entrypoint (running as root inside the user namespace) runs `agent-wg-up` (built into the agent base image). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse wg0.conf into a `wg setconf` payload.
-5. agent-wg-up starts boringtun-cli, which creates a userspace TUN
+4. The entrypoint (running as root inside the user namespace) runs `agent-wg-up` (built into the agent base image). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
+5. agent-wg-up starts `boringtun-cli`, which creates a userspace TUN
    device and establishes the WireGuard tunnel to the gateway at
    10.90.N.254:51820.
 6. agent-wg-up sets the default route through wg0, writes the DNS
-   servers from wg0.conf (the gateway's tunnel addresses, 10.100.0.1
-   and fd10:100::1 with --ipv6) to /etc/resolv.conf, and writes a
-   loopback-only /etc/hosts.
+   servers from `wg0.conf` (the gateway's tunnel addresses, 10.100.0.1
+   and fd10:100::1 with --ipv6) to `/etc/resolv.conf`, and writes a
+   loopback-only `/etc/hosts`.
 7. The entrypoint drops privileges via setpriv and runs the Pi
-   agent (section 15). The agent cannot kill boringtun after this point (it runs
+   agent (see Pi configuration and harness integrity). The agent cannot kill boringtun after this point (it runs
    as root inside the container and an unprivileged process cannot
    signal a root process).
 
 No iptables rules are needed in the agent container. The isolated
-network provides structural tunnel-escape prevention (see section 8).
+network provides structural tunnel-escape prevention (see Security boundaries).
 
 ### Agent network lockdown
 
@@ -457,7 +482,7 @@ agent-sandbox-start refuses to use an existing agent network that lacks
 either option and tells the user to remove it.
 
 Why traffic cannot avoid the tunnel (checked by
-network_rule_tests/agent_tunnel-bypass_test.py):
+`network_rule_tests/agent_tunnel-bypass_test.py`):
 
 - The default route is wg0. The only other route is the agent's own
   /24 on eth0, which leads nowhere outside the network.
@@ -468,7 +493,7 @@ network_rule_tests/agent_tunnel-bypass_test.py):
   server, and the gateway does not answer on its agent-network
   address.
 - 169.254.1.2 (pasta's WSL host address) has no route except
-  through the tunnel, and sing-box drops it there (section 13).
+  through the tunnel, and sing-box drops it there (see Local host access).
 
 By default the agent always starts with WireGuard configured.
 If the gateway is not running, the tunnel has no peer to connect
@@ -478,14 +503,13 @@ filtered network access.
 
 ### Bypass mode: --bypass-egress
 
-`--bypass-egress` is a agent-sandbox-start option, not a podman option.
-The egress gateway container is not used at all: no agent network,
-no WireGuard tunnel, no registration in agents.json, no allowlist.
-The agent uses plain podman networking (pasta) and connects
-directly: agent → pasta → WSL → Windows → internet.
+`--bypass-egress` is an `agent-sandbox-start.py` option, not a podman option.
+The egress gateway is not used at all: no agent network, no WireGuard tunnel,
+no entry in `agents.json`, no allowlist. The agent uses plain podman networking
+(pasta) and connects directly: agent → pasta → WSL → Windows → internet.
 
 The container runs with `--network pasta:--no-map-gw` and podman's
-own /etc/hosts:
+own `/etc/hosts`:
 
 - `host.containers.internal` (and `host.docker.internal`) →
   169.254.1.2, pasta's mapped address for the WSL host. This is the
@@ -497,12 +521,12 @@ own /etc/hosts:
 The internet, the Windows host and the LAN are reachable on all
 ports.
 
-Tested 2026-11-10 (network_rule_tests/bypass_egress_check.sh):
+Tested 2026-11-10 (`network_rule_tests/`bypass_egress_check.sh):
 
 | From a --bypass-egress agent | Result |
 |---|---|
-| WSL service on 0.0.0.0 via host.containers.internal | reachable |
-| WSL service on 127.0.0.1 via host.containers.internal | refused |
+| WSL service on 0.0.0.0 via `host.containers.internal` | reachable |
+| WSL service on 127.0.0.1 via `host.containers.internal` | refused |
 | WSL services via the default gateway 172.20.192.1 | not reachable (--no-map-gw) |
 | Windows host 172.20.192.1:8080 | reachable |
 | Internet (github.com:443) | reachable |
@@ -513,22 +537,22 @@ bridge network ("selected mode pasta conflicts with bridge"). The
 normal agent does not need it: its network is --internal and pasta
 is not involved.
 
-### Agent /etc/hosts (--no-hosts)
+### Agent `/etc/hosts` (--no-hosts)
 
 Every agent container that uses the gateway runs with `--no-hosts`.
 Without it, podman
-writes an /etc/hosts with `host.containers.internal` and
-`host.docker.internal` → 169.254.1.2. /etc/hosts is read before DNS,
-and agents cannot use 169.254.1.2 directly (section 13).
+writes an `/etc/hosts` with `host.containers.internal` and
+`host.docker.internal` → 169.254.1.2. `/etc/hosts` is read before DNS,
+and agents cannot use 169.254.1.2 directly (see Local host access).
 
-The Pi image has no /etc/hosts of its own, so with the gateway
+The Pi image has no `/etc/hosts` of its own, so with the gateway
 agent-wg-up writes one with only the loopback names (`localhost`,
 `ip6-localhost`). All other names come from the gateway's DNS. With
---bypass-egress the container keeps podman's /etc/hosts
+--bypass-egress the container keeps podman's `/etc/hosts`
 (`host.containers.internal`, `host.docker.internal`); `<hostname>.local`
 is not provided.
 
-## 11. IPv6 support
+## IPv6 support
 
 By default, IPv6 is disabled inside agent containers via the sysctl
 `net.ipv6.conf.all.disable_ipv6=1`. This prevents agents from using
@@ -552,35 +576,21 @@ Policy evaluation is the same for both protocols:
 - IPv6 traffic to a domain (identified via SNI) uses the domain
   allowlist, the same as IPv4.
 - IPv6 traffic to a literal IPv6 address uses the IP allowlist.
-  IPv6 entries in allowed_ips.conf use bracket notation:
+  IPv6 entries in `allowed_ips.conf` use bracket notation:
   `[2001:db8::1]:443` or `[2001:db8::/32]:80-443`.
 - The combined rule set includes both the agent's IPv4 and IPv6
   source addresses in source_ip_cidr, so the same rules apply
   regardless of which protocol the agent uses.
 - The nftables rules use `inet` family (covers both IPv4 and IPv6).
 
-## 12. DNS resolve flow
+## DNS resolve flow
+The agent's `wg0.conf` contains `AllowedIPs = 0.0.0.0/0` (and `::/0` when IPv6 is enabled). 
+`agent-wg-up` reads this setting and sets the default route to point through the WireGuard interface (`ip route replace default dev wg0`). All traffic enters the tunnel.
 
-### Why all agent traffic goes through the tunnel
-
-The agent's wg0.conf contains `AllowedIPs = 0.0.0.0/0` (and
-`::/0` when IPv6 is enabled). `agent-wg-up` reads this setting
-and sets the default route to point through the WireGuard
-interface (`ip route replace default dev wg0`). All traffic —
-including DNS — enters the tunnel.
-
-The only exception is the WireGuard UDP packets themselves
-(to the gateway endpoint at 10.90.N.254:51820). No `fwmark` rule
-is needed: the isolated network's more-specific route to
-10.90.N.254 keeps the endpoint reachable outside the tunnel, so a
-plain default route via wg0 is enough.
+The only exception is the WireGuard UDP packets themselves (to the gateway endpoint at 10.90.N.254:51820). No `fwmark` rule is needed: the isolated network's more-specific route to 10.90.N.254 keeps the endpoint reachable outside the tunnel, so a plain default route via wg0 is enough.
 
 ### DNS interception by sing-box
-
-sing-box must be the DNS resolver for all agent traffic. It
-intercepts DNS queries, resolves them, and maps the resolved IPs
-back to the original domain names. Without this interception,
-sing-box only sees raw IPs and cannot apply domain allowlists.
+Sing-box must be the DNS resolver for all agent traffic. It intercepts DNS queries, resolves them, and maps the resolved IPs back to the original domain names. Without this interception, sing-box only sees raw IPs and cannot apply domain allowlists.
 
 ```
 Agent container                    Gateway container
@@ -617,80 +627,36 @@ Agent container                    Gateway container
        └─ no match → reject
 ```
 
-The agent's nameserver is the gateway's tunnel address (the `DNS`
-line in wg0.conf, written by agent-sandbox-start.py). Traffic addressed to
-the gateway itself is delivered locally and does not pass through the
-TUN, so sing-box has a separate `direct` inbound (`dns-in`, and
-`dns-in-v6` with IPv6) listening on port 53 of the tunnel addresses.
-Binding port 53 needs `NET_BIND_SERVICE`, which start-gateway.py adds.
+The agent's nameserver is the gateway's tunnel address (the `DNS` line in `wg0.conf`, written by `agent-sandbox-start.py`). Traffic addressed to the gateway itself is delivered locally and does not pass through the TUN, so sing-box has a separate `direct` inbound (`dns-in`, and `dns-in-v6` with IPv6) listening on port 53 of the tunnel addresses. Binding port 53 needs `NET_BIND_SERVICE`, which `start-gateway.py` adds.
 
-A query sent to any other address still goes through the tunnel and
-the TUN, where sniffing detects DNS and hijack-dns answers it. Both
-paths end in the same DNS module and upstream. The agent cannot reach a
-real outside resolver over plain DNS.
+A query sent to any other address still goes through the tunnel and the TUN, where sniffing detects DNS and hijack-dns answers it. Both paths end in the same DNS module and upstream. The agent cannot  each a real outside resolver over plain DNS.
 
 ### Can the agent bypass DNS interception?
-
 The agent cannot bypass enforcement through alternative DNS
-methods:
+- Plain DNS (UDP 53): intercepted by sing-box regardless of destination IP. The agent can set any nameserver in  `/etc/resolv.conf` — sing-box still hijacks the query.
+- DoT (port 853) or DoH (port 443): these encrypt the DNS query inside TLS/HTTPS. sing-box cannot see the query content. However, the DoT/DoH server (e.g., dns.google) must be in the allowlist or the connection is rejected. When the agent later connects to the resolved IP, sing-box still sniffs the TLS SNI on that connection and enforces domain rules. DNS resolution via DoH/DoT does not bypass domain enforcement.
+- Direct IP (no DNS): if the agent connects to a raw IP address without DNS, there is no SNI to sniff. sing-box checks the connection against the IP allowlist (`allowed_ips.conf`) only. This is by design.
 
-- Plain DNS (UDP 53): intercepted by sing-box regardless of
-  destination IP. The agent can set any nameserver in
-  `/etc/resolv.conf` — sing-box still hijacks the query.
-
-- DoT (port 853) or DoH (port 443): these encrypt the DNS query
-  inside TLS/HTTPS. sing-box cannot see the query content.
-  However, the DoT/DoH server (e.g., dns.google) must be in the
-  allowlist or the connection is rejected. When the agent later
-  connects to the resolved IP, sing-box still sniffs the TLS SNI
-  on that connection and enforces domain rules. DNS resolution
-  via DoH/DoT does not bypass domain enforcement.
-
-- Direct IP (no DNS): if the agent connects to a raw IP address
-  without DNS, there is no SNI to sniff. sing-box checks the
-  connection against the IP allowlist (allowed_ips.conf)
-  only. This is by design.
-
-sing-box enforces at two layers: DNS interception and SNI
-sniffing on connections. Even if the agent bypasses one, the
-other still enforces. The only case where domain rules do not
-apply is a direct IP connection with no SNI, which falls to
-IP rules.
+Sing-box enforces at two layers: DNS interception and SNI sniffing on connections. Even if the agent bypasses one, the other still enforces. The only case where domain rules do not apply is a direct IP connection with no SNI, which falls to IP rules.
 
 ### DNS upstream configuration
+The upstream DNS server is configurable via `SINGBOX_DNS_SERVER` in `paths.env`. The default is `tls://1.1.1.1` (Cloudflare DoT).
 
-The upstream DNS server is configurable via SINGBOX_DNS_SERVER in
-paths.env. The default is `tls://1.1.1.1` (Cloudflare DoT).
+To use the host's DNS resolver (for example, to resolve domains exposed through a VPN), set `SINGBOX_DNS_SERVER` to the host's resolver address. The gateway reaches the host's resolver via the default podman network (the gateway joins both the default podman network and the agent isolated networks). For rootless podman, the host resolver is typically reachable at the podman bridge gateway IP (e.g., `udp://10.88.0.1:53`).
 
-To use the host's DNS resolver (for example, to resolve domains
-exposed through a VPN), set SINGBOX_DNS_SERVER to the host's
-resolver address. The gateway reaches the host's resolver via
-the default podman network (the gateway joins both the default
-podman network and the agent isolated networks). For rootless
-podman, the host resolver is typically reachable at the podman
-bridge gateway IP (e.g., `udp://10.88.0.1:53`).
+## Local host access (WSL host and Windows host)
+Agents can reach services on two local hosts. Access is opt-in per port through the IP allowlist. Names come only from the gateway's DNS.
 
-## 13. Local host access (WSL host and Windows host)
+| Name in the agent                                  | Host                         | Agent sees   | Real address | Allowlist keyword      |
+| -------------------------------------------------- | ---------------------------- | ------------ | ------------ | ---------------------- |
+| `host.containers.internal`, `host.docker.internal` | WSL host (where podman runs) | 198.18.0.2   | 169.254.1.2  | `@wsl-host:<port>`     |
+| `<hostname>.local`, e.g. `openet-pc.local`         | Windows host                 | 172.20.192.1 | 172.20.192.1 | `@windows-host:<port>` |
+| `localhost`                                        | the agent itself             | 127.0.0.1    |              | (not routed)           |
 
-Agents can reach services on two local hosts. Access is opt-in per
-port through the IP allowlist. Names come only from the gateway's
-DNS.
-
-| Name in the agent | Host | Agent sees | Real address | Allowlist keyword |
-|---|---|---|---|---|
-| `host.containers.internal`, `host.docker.internal` | WSL host (where podman runs) | 198.18.0.2 | 169.254.1.2 | `@wsl-host:<port>` |
-| `<hostname>.local`, e.g. `openet-pc.local` | Windows host | 172.20.192.1 | 172.20.192.1 | `@windows-host:<port>` |
-| `localhost` | the agent itself | 127.0.0.1 | | (not routed) |
-
-The container names keep their usual meaning: `host.*.internal` is
-the machine that runs the containers. The Windows host gets its own
-mDNS name, the one WSL itself uses for it.
+The container names keep their usual meaning: `host.*.internal` is the machine that runs the containers. The Windows host gets its own mDNS name, the one WSL itself uses for it.
 
 ### Addresses
-
-start-gateway.py detects the addresses and passes them to the
-gateway container (WSL_HOST_IP, WINDOWS_HOST_IP, WINDOWS_HOST_NAME).
-Each can be fixed in paths.env.
+Start-gateway.py detects the addresses and passes them to the gateway container (`WSL_HOST_IP`, `WINDOWS_HOST_IP`, `WINDOWS_HOST_NAME`). Each can be fixed in `paths.env`.
 
 - Windows host: the WSL default gateway (`ip -4 route show
   default`). In WSL2 NAT mode it can change after a WSL or Windows
@@ -748,7 +714,7 @@ Connecting to 169.254.1.2 directly from the agent does not work
 ]}
 ```
 
-All other names go to SINGBOX_DNS_SERVER (`final`). If an address
+All other names go to `SINGBOX_DNS_SERVER` (`final`). If an address
 is unknown, its names are left out and its keyword entries are
 skipped with a warning.
 
@@ -767,7 +733,7 @@ agent's project allowlist instead of the baseline.
 
 ### When an address changes
 
-Restart the gateway (stop-gateway.sh, then start-gateway.py). It
+Restart the gateway (stop-gateway.sh, then `start-gateway.py`). It
 detects the new addresses and updates the DNS answers and the
 keyword rules. Agent configuration (for example Pi's
 `http://openet-pc.local:8080/v1`) does not change. The gateway
@@ -777,11 +743,11 @@ may keep an old address briefly; restart it if needed.
 ### Bypass mode
 
 With `--bypass-egress`, the gateway is not used and none of this
-applies. podman's /etc/hosts maps `host.containers.internal` to the
+applies. podman's `/etc/hosts` maps `host.containers.internal` to the
 WSL host (169.254.1.2, all ports). The Windows host is reachable on
-every port by address (section 10).
+every port by address (see Bypass mode).
 
-## 14. Instance lifecycle and garbage collection
+## Instance lifecycle and garbage collection
 
 ### Instance identity
 
@@ -807,7 +773,7 @@ They share the project's allowlist but are isolated from each other
 
 When the container exits, agent-sandbox-start's `finally` block:
 
-1. Removes the instance from agents.json (under the agents lock).
+1. Removes the instance from `agents.json` (under the agents lock).
 2. Deletes the instance directory (keys, config, metadata).
 
 Podman's `--rm` removes the container itself and the cidfile.
@@ -815,7 +781,7 @@ Podman's `--rm` removes the container itself and the cidfile.
 ### Abnormal exit
 
 If agent-sandbox-start is killed (SIGKILL, host crash), the `finally`
-block does not run. The instance directory and agents.json entry
+block does not run. The instance directory and `agents.json` entry
 remain. The container may or may not still exist (depending on
 whether podman cleaned it up).
 
@@ -837,16 +803,16 @@ For each instance directory, it checks:
 
 Stale instances are cleaned up:
 
-- Removed from agents.json.
+- Removed from `agents.json`.
 - Instance directory deleted (keys, config, metadata).
 - Orphaned agent networks removed (networks not used by any
   remaining instance).
 
-## 15. Pi configuration and harness integrity
+## Pi configuration and harness integrity
 
-The Pi harness is the code and settings Pi loads: extensions, settings
-and model definitions. An agent must not change them, because they run
-with the agent's permissions in every later session.
+The Pi harness is what Pi loads: extensions, settings, and model definitions.
+The agent must not change these, because they run with the agent's permissions
+in every later session.
 
 ### Where the files live
 
@@ -857,11 +823,14 @@ the `pi install` lines of the build write there (`npm/`, `git/`, and
 time. A project image (`FROM ${AGENT_IMAGE}`) adds its own
 `pi install` lines; they append to the same `packages` list.
 
-Not `~/.pi/agent`: HOME is a mount (`container-home/<project-id>`), which
+Not `~/.pi/agent`: HOME is a mount (`project-mounts/<project-id>/home`), which
 would hide anything the image puts there, and the image does not know
 the host user's `$HOME`. `/opt` is not mounted.
 
-The global Pi config dir is `pi/agent/` on the host (`PI_AGENT_DIR`).
+The global Pi config dir is `pi/agent/` on the host. `pi/` is the pi harness
+runtime dir — `<AGENT_SANDBOX_ROOT>/<harness>/`, selected by `--harness` — so
+the same layout (`agent/`, `persist.conf`) applies to any
+harness that follows it; today only `pi` is wired up.
 Its `settings.json` holds only preferences (no `packages`). The build
 passes the folder as the build context `host-settings`
 (`podman build --build-context`); the Containerfile copies
@@ -884,16 +853,16 @@ in `~/<project>/.pi`.
 
 | Container path | Source | Access |
 |---|---|---|
-| `~` (the host's `$HOME` path, HOME) | `container-home/<project-id>` | read-write |
-| `/opt/pi-agent/<entry>`, each top-level entry of `pi/agent/` except those below | `pi/agent/<entry>` | read-only (read-write with `--admin`) |
+| `~` (the host's `$HOME` path, HOME) | `project-mounts/<project-id>/home` | read-write |
+| `/opt/pi-agent/<entry>`, each top-level entry of `pi/agent/` except those below | `pi/agent/<entry>` | read-only |
 | `/opt/pi-agent/auth.json` | `pi/agent/auth.json` | read-write |
-| `/opt/pi-agent/sessions` | `pi/project-files/<project-id>/sessions` | read-write |
-| `/opt/pi-agent/trust.json` | `pi/project-files/<project-id>/trust.json` | read-write |
+| `/opt/pi-agent/sessions` | `project-mounts/<project-id>/pi/sessions` | read-write |
+| `/opt/pi-agent/trust.json` | `project-mounts/<project-id>/pi/trust.json` | read-write |
 | `/opt/pi-agent/settings.json`, `npm/`, `git/` | the image | read-only (root's) |
-| `/opt/pi-agent/<entry>` listed in `pi/home-cache.conf` | link to `~/.cache/pi-agent/<entry>` | read-write, kept per project |
+| `/opt/pi-agent/<entry>` listed in `pi/persist.conf` | link to `/harness-store/<entry>` | read-write, kept per project |
 | anything else in `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | the container's own layer | read-write, lost at exit |
 | `~/<project>` (working folder) | the project | read-write |
-| `~/<project>/.pi` | `pi/project-files/<project-id>/.pi` (hides the project's own `.pi`) | read-write |
+| `~/<project>/.pi` | `project-mounts/<project-id>/pi/.pi` (hides the project's own `.pi`) | read-write |
 
 `/opt/pi-agent` is never mounted as a whole: that would hide the
 image's `npm/`, `git/` and `settings.json`. The mount points of the
@@ -916,7 +885,7 @@ read-only without a script change.
 The start script stops if `pi/agent/settings.json` has `packages`: it
 would be ignored. `build-sandbox-image.py` stops too.
 
-### Extension state: lost unless listed in the home cache
+### Extension state: lost unless listed in persist.conf
 
 Pi and its extensions write files of their own into their agent folder
 (for example `models-store.json`, `pi-web-access/`, `web-search-cache/`,
@@ -929,32 +898,37 @@ This is also a security gain: Pi loads extensions from
 there is gone when the container stops. It cannot load at later starts.
 
 Entries worth keeping (caches that save tokens, API calls and time) are
-listed in `pi/home-cache.conf`, one name per line, `#` comments allowed,
-a trailing `/` for a folder. The file applies to every project; what it
-keeps is stored per project, in that project's HOME. The shipped
-file keeps only `pi-web-access/`; an empty file keeps nothing.
+listed in `persist.conf`: `<store-name> <container-path>` per line, `#`
+comments allowed, a trailing `/` on either token for a folder. The
+harness-level `pi/persist.conf` is the default list; a per-project
+`project-mounts/<project-id>/pi/persist.conf` adds or overrides. The two
+are merged; a conflict (same store-name or container-path with a
+different mapping) errors. What is kept is stored per project, in that
+project's `project-mounts/<project-id>/pi/` dir. The shipped default
+keeps only `pi-web-access/`; an empty file keeps nothing.
 
 At start:
 
-1. The start script reads the file and checks each entry. It stops with
-   an error on `npm`, `git`, `settings.json`, `extensions`, `skills`,
-   `prompts`, `themes`, `.built`, the mounted entries, and any name that
-   is not a plain file name (only letters, digits and `._+@-`; no `/`,
-   `.` or `..`).
-2. As the user, it creates `container-home/<project-id>/.cache/pi-agent/`
-   and a folder in it for each folder entry. A folder created by root in
-   the container would not be the user's.
-3. It passes the list to the container in `PI_HOME_CACHE` (entries
-   separated by spaces), and the mounted entry names in
-   `PI_AGENT_MOUNTS`.
-4. The entrypoint, still root, replaces `/opt/pi-agent/<entry>` with a
-   link to `~/.cache/pi-agent/<entry>` (in the container's layer, gone at
-   exit). Then it drops to the user and runs the command.
+1. The start script merges the two confs and checks each entry. It stops
+   with an error on a container-path whose final component is `npm`,
+   `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`,
+   `auth.json`, `models.json`, `.built` (PERSIST_FORBIDDEN), the mounted
+   entries, or a malformed line.
+2. As the user, it creates a folder in
+   `project-mounts/<project-id>/pi/<store-name>` for each folder entry.
+   A folder created by root in the container would not be the user's.
+3. It passes the merged list to the container in `PI_PERSIST` as
+   `<name>=<container-path>` pairs (space-separated), and the mounted
+   entry names in `PI_AGENT_MOUNTS`.
+4. The entrypoint, still root, replaces each `<container-path>` with a
+   symlink to `/harness-store/<store-name>` (`/harness-store` is a
+   read-write mount of `project-mounts/<project-id>/pi/`). Then it drops
+   to the user and runs the command.
 
 A folder entry keeps everything written in it. A file entry is created
-in HOME by the first write through the link. A file saved by writing a
-temp file and renaming it over the original replaces the link with a
-plain file, so that save is lost; keep its folder instead.
+in the store by the first write through the link. A file saved by
+writing a temp file and renaming it over the original replaces the link
+with a plain file, so that save is lost; keep its folder instead.
 
 At exit, the entrypoint (root again, after the command ends, also after
 a non-zero exit) prints what was written in `/opt/pi-agent` and is lost:
@@ -976,14 +950,16 @@ through fd 3 and `env --default-signal=INT,QUIT` resets the signals.
 Only SIGKILL (`podman kill`, or `podman stop` when the command does not
 exit within 10 s) skips the report.
 
-The home cache is in HOME, which the agent can already write. The agent
-can change the cached content, but nothing Pi loads code or settings
-from can be listed. For project-specific skills, `SYSTEM.md` and so on,
-use the project's `.pi` (`pi/project-files/<project-id>/.pi`).
+The persist store is the per-project harness dir
+(`project-mounts/<project-id>/pi/`), mounted read-write at
+`/harness-store`. The agent can change the cached content, but nothing
+Pi loads code or settings from can be listed (PERSIST_FORBIDDEN). For
+project-specific skills, `SYSTEM.md` and so on,
+use the project's `.pi` (`project-mounts/<project-id>/pi/.pi`).
 
 ### Project trust
 
-`trust.json` is per project: `pi/project-files/<project-id>/trust.json`, a single-file
+`trust.json` is per project: `project-mounts/<project-id>/pi/trust.json`, a single-file
 mount at `/opt/pi-agent/trust.json`. Pi rewrites it in place
 (`writeFileSync`, no rename), so a file mount works. Trusting or
 declining a project in one container is kept for every later container
@@ -998,7 +974,7 @@ can read and change it, so keep only credentials that the agent may use.
 Pi reads project-level config only from `<cwd>/.pi` (`settings.json`,
 `extensions/`, `skills/`, `prompts/`, `themes/`, `SYSTEM.md`,
 `APPEND_SYSTEM.md`, project packages in `npm/` and `git/`). The start
-script mounts `pi/project-files/<project-id>/.pi` read-write at `~/<project>/.pi`, so
+script mounts `project-mounts/<project-id>/pi/.pi` read-write at `~/<project>/.pi`, so
 `pi config`, settings changes and project packages persist on the host,
 in the sandbox, and never in the project folder. This keeps the project
 folder free of harness files, so it can be used with other harnesses.
@@ -1011,15 +987,15 @@ by a container UID the user cannot remove) and removes it after the run.
 
 The agent can change its project's `.pi`, including adding extensions
 or replacing `SYSTEM.md`. The change applies to later runs of the same
-project only: no other project and no host Pi reads `pi/project-files/<project-id>/.pi`.
+project only: no other project and no host Pi reads `project-mounts/<project-id>/pi/.pi`.
 Pi loads project resources only after project trust is granted (see
 Project trust).
 
 ### Container HOME
-`container-home/<project-id>` (`CONTAINER_HOME_DIR` in `paths.env`) is the container's `$HOME`, mounted at the host's `$HOME` path with the same `HOME`. Pi's config and sessions are in `/opt/pi-agent`, and the project is a separate mount, so neither lands in this folder. It is for other tools that write under `~`, and for the home cache (`~/.cache/pi-agent`, see "Extension state"):
+`project-mounts/<project-id>/home` (`PROJECT_MOUNTS_DIR` in `paths.env`) is the container's `$HOME`, mounted at the host's `$HOME` path with the same `HOME`. Pi's config and sessions are in `/opt/pi-agent`, and the project is a separate mount, so neither lands in this folder. It is for other tools that write under `~`. (Persisted `/opt/pi-agent` caches live in `project-mounts/<project-id>/pi/`, not here — see "Extension state".)
 - Extension caches, for example pi-lens (`~/.pi-lens`: downloaded tools, grammars, logs),
 - Npm and yarn caches (`~/.npm`, `~/.yarn`), `~/.cache`
-- shell history (`~/.bash_history`) in `--admin` and `--exec` shells.
+- shell history (`~/.bash_history`) in `--exec` shells.
 
 The container runs as the host user, so it needs a writable HOME; it is
 on disk rather than tmpfs so caches survive between runs (otherwise
@@ -1031,12 +1007,12 @@ can use the same per-project HOME.
 ### Project image
 
 Images are built in three layers: `localhost/agent-base` (network
-tools), `localhost/<harness>` from `image-build/harness-addon/<harness>/`
+tools), `localhost/<harness>` from `image-build/harness-layer/<harness>/`
 (chosen with `--harness`, which is required: there is no default
 harness), and an optional project image.
 A project normally runs on `localhost/<harness>:latest`. If
-`image-build/project-addon/<project-id>/Containerfile` exists
-(`PROJECT_ADDON_DIR` in `paths.env`), the project runs on its own image
+`image-build/project-layer/<project-id>/Containerfile` exists
+(`PROJECT_LAYER_DIR` in `paths.env`), the project runs on its own image
 built from it, for system packages the agent cannot install itself.
 
 Building and running are separate. `image-build/build-sandbox-image.py`
@@ -1048,7 +1024,7 @@ the start script looks for exactly the image the build script made.
   example `localhost/pi/home-user-my_project-photo_merge-c15`. The 3 hex
   characters are a hash of the project id, so the name stays the same at
   every build and two folders with the same name still differ. It is tagged with a fingerprint of every file in
-  `image-build/project-addon/<project-id>/` and the ID of the agent
+  `image-build/project-layer/<project-id>/` and the ID of the agent
   image. An image with that tag is up to date.
 - The start script checks that `agent-base`, the harness image and (if
   the project has a layer) the up-to-date project image exist. If one is
@@ -1073,16 +1049,20 @@ the start script looks for exactly the image the build script made.
   image as `--build-arg AGENT_IMAGE=localhost/<harness>:latest`,
   so one `Containerfile` works with every harness; each harness gets its
   own project image, because the agent image ID is part of the tag.
-  `project-addon/Containerfile.example` is a template.
+  `project-layer/Containerfile.example` is a template.
 - After the build, `build-sandbox-image.py` checks that the agent image's
   layers are the start of the project image's layers. A `Containerfile`
   `FROM agent-base` (or any other image) would build, but the container
   would have no harness in it, so the script removes that image and
   stops with an error naming the two lines to use.
-- `--base-image` runs the project on the agent image anyway. The admin
-  container always uses the agent image.
-- Only `pi` is supported by the mounts so far: `--harness` with another
-  harness stops with an error until its config layout is added.
+- `--base-image` runs the project on the agent image anyway.
+- The runtime config dir and mounts are harness-parameterized: the start
+  script derives `<AGENT_SANDBOX_ROOT>/<harness>/` from `--harness` and uses
+  the same `agent/`, `persist.conf` layout for any
+  harness. Today only the `pi` harness has an image and an agent contract
+  (`/opt/pi-agent`, the `pi` command, the entrypoint); a second harness needs
+  its own Containerfile in `image-build/harness-layer/<name>/` and its own
+  agent contract before it can run.
 
 ### Environment and command
 
@@ -1093,55 +1073,27 @@ same whether it is the default command or run with `--exec`:
 |---|---|
 | `HOME` | the host's `$HOME` (for example `/home/user`) |
 | `PI_CODING_AGENT_DIR` | `/opt/pi-agent` (`ENV` in the pi Containerfile) |
-| `PI_HOME_CACHE` | the checked entries of `pi/home-cache.conf` |
+| `PI_PERSIST` | the checked entries of `pi/persist.conf` |
 | `PI_AGENT_MOUNTS` | the entry names mounted on `/opt/pi-agent` (for the exit report) |
 | working folder (`--workdir`) | `$HOME/<project folder name>` |
 
 The entrypoint (`ENTRYPOINT` in the start script, run by `/bin/sh` as
-root) creates the home cache links, drops root (`setpriv` to the host
+root) creates the persist links, drops root (`setpriv` to the host
 user) and runs the command without `exec`, then prints the exit report
-and exits with the command's status. The command is `pi` by default, `sh -c "<command>"` with `--exec "<command>"`,
-or `bash` with `--admin`. The start script does not pass arguments
+and exits with the command's status. The command is `pi` by default, or `sh -c "<command>"` with `--exec "<command>"`.
+The start script does not pass arguments
 through `--`; options for Pi go in the `--exec` command, for example
 `--exec "pi --resume"`.
 
 ### Session isolation
 
 Each container sees only its own project's state. The start script
-mounts `pi/project-files/<project-id>/sessions`, `pi/project-files/<project-id>/trust.json`,
-`pi/project-files/<project-id>/.pi` and `container-home/<project-id>`, and
-never mounts `pi/project-files/` or `container-home/`, which hold every
-project's. Sessions are not stored inside the config dir, so the admin
-container sees no project's sessions either. `pi/agent/sessions/` is
+mounts `project-mounts/<project-id>/pi/sessions`, `project-mounts/<project-id>/pi/trust.json`,
+`project-mounts/<project-id>/pi/.pi` and `project-mounts/<project-id>/home`, and
+never mounts `project-mounts/<id>/pi/` or `project-mounts/<id>/home/`, which hold every
+project's. Sessions are not stored inside the config dir. `pi/agent/sessions/` is
 never mounted; the start script refuses to run if it is not empty (the
 old layout).
 
-The admin container does not use the project's state. Its sessions,
-trust and `.pi` are in `pi/project-files/--admin--/` and its HOME is
-`container-home/--admin--` (`ADMIN_STATE_NAME` in the start
-script), whichever directory it starts from. Admin sessions stay apart
-from agent sessions, and admin never changes a project's `.pi`.
-
 As on a host, Pi files sessions in a subfolder named after the working
-folder, for example `pi/project-files/<project-id>/sessions/--home-node-photo_merge--/`.
-
-### Admin container
-
-`agent-sandbox-start.py --admin` runs the same image and the same network
-path as an agent: through the egress gateway by default, with the
-baseline allowlist and the allowlist of the project it starts from. The
-differences:
-
-- The entries of `pi/agent/` are mounted read-write at
-  `/opt/pi-agent/<entry>` (still single entries; `settings.json`,
-  `npm/` and `git/` are the image's, root-owned).
-- `/opt/pi-agent/sessions`, `/opt/pi-agent/trust.json`, `~/<project>/.pi`
-  and HOME are admin's own (`pi/project-files/--admin--/` and
-  `container-home/--admin--`), not the project's.
-- The command is `bash`, not `pi`.
-- It needs a terminal and cannot be combined with `--exec`.
-
-It no longer installs extensions or edits `settings.json`: those are in
-the image. Change the Containerfiles or `pi/agent/settings.json` on the
-host and rebuild. Changes to the mounted entries are on the host at once
-and apply to the next agent container.
+folder, for example `project-mounts/<project-id>/pi/sessions/--home-node-photo_merge--/`.

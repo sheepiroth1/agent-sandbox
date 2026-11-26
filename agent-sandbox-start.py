@@ -11,6 +11,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,10 +25,6 @@ import project_image  # noqa: E402
 WG_SUBNET_PREFIX = "10.100.0."
 WG6_SUBNET_PREFIX = "fd10:100::"
 HOST_HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
-# State folder name of --admin containers, used in place of a project id
-# (PI_PROJECT_FILES_DIR/--admin--/, CONTAINER_HOME_DIR/--admin--/). Admin still uses the
-# project's allowlist.
-ADMIN_STATE_NAME = "--admin--"
 # HOME in the container is the host user's own $HOME path (and user name, from
 # --passwd-entry), and the project is a folder in HOME with its project-level
 # config in <project>/.pi. The image needs no user of its own.
@@ -41,30 +38,35 @@ CONTAINER_AGENT_DIR = "/opt/pi-agent"
 # replace a system command or pi itself.
 CONTAINER_PATH = ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"
                   f"{CONTAINER_HOME}/.local/bin")
-# Top-level entries of PI_AGENT_DIR that are not mounted read-only at
+# Top-level entries of <harness>/agent/ that are not mounted read-only at
 # /opt/pi-agent/<entry>. Every other entry (models.json, APPEND_SYSTEM.md,
 # web-search.json, skills, prompts, ...) is.
 #   settings.json, npm, git: come from the image
 #   auth.json:  mounted read-write (OAuth refresh)
-#   sessions, trust.json: per project, from PI_PROJECT_FILES_DIR/<project-id>/ (read-write)
+#   sessions, trust.json: per project, from <project-mounts>/<id>/<harness>/ (read-write)
 #   tmp, bin, models-store.json: Pi writes them at run time, in the image's folder
 AGENT_DIR_NOT_READ_ONLY = {"settings.json", "npm", "git", "auth.json", "sessions",
                            "trust.json", "tmp", "bin", "models-store.json"}
-# Home cache: entries of /opt/pi-agent kept per project in HOME. HOME_CACHE_FILE
-# (in PI_DIR) lists them; each becomes a link /opt/pi-agent/<entry> ->
-# ~/HOME_CACHE_DIR/<entry>. The list goes to the entrypoint in HOME_CACHE_ENV.
-HOME_CACHE_FILE = "home-cache.conf"
-HOME_CACHE_DIR = ".cache/pi-agent"
-HOME_CACHE_ENV = "PI_HOME_CACHE"
-# Never allowed in the home cache: they would let the agent change what Pi
-# loads. The mounted entries are refused too (checked at start).
-HOME_CACHE_FORBIDDEN = {"npm", "git", "settings.json", "extensions", "skills", "prompts",
-                        "themes", "auth.json", "models.json", "APPEND_SYSTEM.md",
-                        "web-search.json", "sessions", "trust.json", ".built"}
+# Persist: <store-name> <container-path> entries that the entrypoint symlinks
+# from the container path to /harness-store/<store-name> (a read-write mount of
+# the per-project harness dir), so Pi's writes under /opt/pi-agent/<entry> persist
+# on the host per project without making the config dir writable. PERSIST_FILE is
+# the harness-level default list (in <harness>/); a per-project override lives at
+# <project-mounts>/<id>/<harness>/persist.conf. The two are merged; a conflict
+# errors. The merged list goes to the entrypoint in PERSIST_ENV as name=path pairs.
+PERSIST_FILE = "persist.conf"
+HARNESS_STORE = "/harness-store"
+PERSIST_ENV = "PI_PERSIST"
+# Never allowed to be persisted: they would let the agent change what Pi loads.
+# Checked against the container-path's final component. The mounted entries are
+# refused too (checked at start).
+PERSIST_FORBIDDEN = {"npm", "git", "settings.json", "extensions", "skills", "prompts",
+                     "themes", "auth.json", "models.json", "APPEND_SYSTEM.md",
+                     "web-search.json", "sessions", "trust.json", ".built"}
 # Names of the entries mounted on /opt/pi-agent, for the exit report.
 MOUNTS_ENV = "PI_AGENT_MOUNTS"
 
-# Run by /bin/sh as root, the command in "$@". Creates the home cache links,
+# Run by /bin/sh as root, the command in "$@". Creates the persist links,
 # drops root and runs the command as the host user (no exec: sh waits, so the
 # report below runs, also after a non-zero exit). Then it prints what was
 # written in /opt/pi-agent and is lost (newer than the image's .built stamp,
@@ -79,10 +81,13 @@ A={CONTAINER_AGENT_DIR}
 S=$A/.built
 nl='
 '
+names=""
 set -f
-for e in ${{{HOME_CACHE_ENV}}}; do
-  n=${{e%/}}
-  rm -rf "$A/$n" && ln -s "$HOME/{HOME_CACHE_DIR}/$n" "$A/$n" || exit 1
+for e in ${{{PERSIST_ENV}}}; do
+  name=${{e%%=*}}
+  path=${{e#*=}}
+  names="$names $name"
+  rm -rf "$path" && ln -s "{HARNESS_STORE}/$name" "$path" || exit 1
 done
 set +f
 trap : INT QUIT
@@ -103,9 +108,9 @@ if [ -f "$S" ]; then
     case " npm git settings.json tmp .built ${{{MOUNTS_ENV}}} " in *" $n "*) continue ;; esac
     case $n in *.lock) continue ;; esac
     [ -L "$p" ] && continue
-    case " ${{{HOME_CACHE_ENV}}} " in
+    case " $names " in
       *" $n "*|*" $n/ "*)
-        report="$report$nl          $n   (listed, but saved by rename over its link: not kept; keep its folder instead)"
+        report="$report$nl          $n   (listed in persist.conf, but saved by rename over its link: not kept; keep its folder instead)"
         continue ;;
     esac
     [ -n "$(find "$p" -newer "$S" ! -user 0 2>/dev/null | head -n 1)" ] || continue
@@ -119,7 +124,7 @@ if [ -f "$S" ]; then
   done
   if [ -n "$report" ]; then
     echo "[agent] Not kept (written in $A):$report" >&2
-    echo "        To keep them for the next starts of this project, add them to pi/{HOME_CACHE_FILE}." >&2
+    echo "        To keep them for the next starts of this project, add them to pi/{PERSIST_FILE}." >&2
   fi
 fi
 exit $status
@@ -145,11 +150,11 @@ def load_paths_env() -> dict:
 
 
 def available_agents(env: dict) -> list:
-    """Harnesses that can be started: the folders in HARNESS_ADDON_DIR with a Containerfile."""
-    addon_dir = Path(env["HARNESS_ADDON_DIR"])
-    if not addon_dir.is_dir():
+    """Harnesses that can be started: the folders in HARNESS_LAYER_DIR with a Containerfile."""
+    layer_dir = Path(env["HARNESS_LAYER_DIR"])
+    if not layer_dir.is_dir():
         return []
-    return sorted(p.name for p in addon_dir.iterdir() if (p / "Containerfile").is_file())
+    return sorted(p.name for p in layer_dir.iterdir() if (p / "Containerfile").is_file())
 
 
 def parse_args(env: dict):
@@ -166,7 +171,7 @@ def parse_args(env: dict):
         "--harness",
         choices=agents,
         help=("agent harness to run (required), one of the folders in "
-              "HARNESS_ADDON_DIR (image localhost/<harness>:latest)"),
+              "HARNESS_LAYER_DIR (image localhost/<harness>:latest)"),
     )
     parser.add_argument(
         "--bypass-egress",
@@ -191,21 +196,11 @@ def parse_args(env: dict):
         help="enable IPv6 in the agent container (routed through the tunnel)",
     )
     parser.add_argument(
-        "--admin",
-        action="store_true",
-        help=("maintenance mode: open a shell with the entries of the Pi config "
-              "folder mounted read-write at /opt/pi-agent (models.json, ...). "
-              "Extensions and settings.json are in the image: change them on the "
-              "host and rebuild. Same network rules as an agent. Sessions and the "
-              f"admin's own .pi are in PI_PROJECT_FILES_DIR/{ADMIN_STATE_NAME}; the project's "
-              "Pi config is not mounted"),
-    )
-    parser.add_argument(
         "--base-image",
         dest="base_image",
         action="store_true",
         help=("use the agent's image even if the project has its own "
-              "(PROJECT_ADDON_DIR/<project-id>/Containerfile)"),
+              "(PROJECT_LAYER_DIR/<project-id>/Containerfile)"),
     )
     parser.add_argument(
         "--exec",
@@ -220,45 +215,63 @@ def parse_args(env: dict):
         examples = "\n".join(f"  {Path(sys.argv[0]).name} --harness {a}{' ' + rest if rest else ''}"
                              for a in agents)
         parser.error("--harness is required: pick the harness to run:\n"
-                     + (examples or f"  (no harness in {env['HARNESS_ADDON_DIR']})"))
-    if args.harness != "pi":
-        # The mounts below (/opt/pi-agent, sessions, trust.json, <project>/.pi)
-        # are Pi's. Another harness needs its own layout here first.
-        parser.error(f"--harness {args.harness}: the start script only knows how to "
-                     "mount Pi's files so far")
-    if args.admin and not sys.stdin.isatty():
-        parser.error("--admin needs an interactive terminal")
-    if args.admin and args.exec:
-        parser.error("--admin cannot be used with --exec")
+                     + (examples or f"  (no harness in {env['HARNESS_LAYER_DIR']})"))
     return args
 
 
-def read_home_cache(conf: Path, mounted: set) -> list:
-    """Entries of PI_DIR/home-cache.conf, checked. A trailing / marks a folder.
+def read_persist(harness_conf: Path, project_conf: Path, mounted: set) -> list:
+    """Read and merge the harness-level and per-project persist.conf files.
 
-    Stops with an error on an entry that would let the agent change what Pi
-    loads, on a mounted entry, and on a name that is not a plain file name.
-    Only letters, digits and ._+@- are accepted, so the entrypoint can split
-    the list on spaces.
+    Each non-comment, non-blank line is: <store-name> <container-path>
+    (whitespace-separated). store-name is the entry under /harness-store/ (and
+    under the per-project harness dir on the host); container-path is the
+    absolute path in the container to replace with a symlink to it.
+
+    Both files are optional. They are merged by store-name. A conflict — the
+    same store-name with a different container-path, or the same container-path
+    with a different store-name — is a hard error naming the key and both files.
+
+    An entry whose container-path's final component is in PERSIST_FORBIDDEN, or
+    already directly mounted, is refused (it would let the agent change what Pi
+    loads, or clash with a mount). Returns a list of (store-name, container-path).
     """
-    if not conf.is_file():
-        return []
-    entries = []
-    for number, line in enumerate(conf.read_text().splitlines(), 1):
-        entry = line.strip()
-        if not entry or entry.startswith("#"):
+    merged = {}       # store-name -> (container-path, source Path)
+    by_path = {}      # container-path -> (store-name, source Path)
+    for conf in (harness_conf, project_conf):
+        if not conf.is_file():
             continue
-        name = entry[:-1] if entry.endswith("/") else entry
-        where = f"{conf}, line {number}: {entry}"
-        if not re.fullmatch(r"[A-Za-z0-9._+@-]+", name) or name in (".", ".."):
-            raise RuntimeError(f"{where}: not a plain entry name of {CONTAINER_AGENT_DIR} "
-                               "(no / inside, no .., no spaces)")
-        if name in HOME_CACHE_FORBIDDEN or name in mounted:
-            raise RuntimeError(f"{where}: not allowed in the home cache (it is mounted, "
-                               "or it would let the agent change what Pi loads)")
-        if name not in (e.rstrip("/") for e in entries):
-            entries.append(entry)
-    return entries
+        for number, line in enumerate(conf.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) != 2:
+                raise RuntimeError(f"{conf}:{number}: malformed line (expected "
+                                   f"'<store-name> <container-path>'): {line!r}")
+            name, path = parts
+            where = f"{conf}:{number}"
+            is_folder = name.endswith("/") or path.endswith("/")
+            name = name.rstrip("/")
+            path = path.rstrip("/")
+            if not re.fullmatch(r"[A-Za-z0-9._+@-]+", name) or name in (".", ".."):
+                raise RuntimeError(f"{where}: invalid store-name {name!r}")
+            if not path.startswith("/") or any(c.isspace() for c in path):
+                raise RuntimeError(f"{where}: container-path must be absolute, no spaces: {path!r}")
+            base = path.rsplit("/", 1)[-1]
+            if base in PERSIST_FORBIDDEN:
+                raise RuntimeError(f"{where}: {base!r} is not allowed to be persisted "
+                                   "(it would let the agent change what Pi loads)")
+            if base in mounted:
+                raise RuntimeError(f"{where}: {base!r} is already mounted; cannot also persist it")
+            if name in merged and merged[name][0] != path:
+                raise RuntimeError(f'persist store-name "{name}" conflicts: '
+                                   f"{path} ({where}) vs {merged[name][0]} ({merged[name][1]})")
+            if path in by_path and by_path[path][0] != name:
+                raise RuntimeError(f'persist container-path "{path}" conflicts: '
+                                   f"{name} ({where}) vs {by_path[path][0]} ({by_path[path][1]})")
+            merged[name] = (path, conf, is_folder)
+            by_path[path] = (name, conf)
+    return [(name, path, is_folder) for name, (path, _, is_folder) in merged.items()]
 
 
 def copy_if_missing(src: Path, dst: Path):
@@ -523,8 +536,8 @@ def select_image(env: dict, args, project_dir: Path) -> str:
     """The image to run. This script never builds: if an image is missing or
     out of date, it stops and prints the command that builds it.
 
-    Without a project layer (or with --admin / --base-image) the image is the
-    harness, localhost/<harness>:latest. With PROJECT_ADDON_DIR/<project-id>/
+    Without a project layer (or with --base-image) the image is the
+    harness, localhost/<harness>:latest. With PROJECT_LAYER_DIR/<project-id>/
     Containerfile it is the project image, which must be up to date with that
     folder and with the harness image (see helper-scripts/project_image.py).
     """
@@ -532,7 +545,7 @@ def select_image(env: dict, args, project_dir: Path) -> str:
     build_dev = f"{env['IMAGE_BUILD_DIR']}/build-sandbox-image.py"
     project_id = project_image.project_identity(project_dir)[1]
     has_layer = project_image.containerfile(env, project_id).is_file()
-    use_layer = has_layer and not (args.admin or args.base_image)
+    use_layer = has_layer and not args.base_image
 
     missing = []
     only_project_missing = False
@@ -586,6 +599,98 @@ def inside_sandbox_dir(project_dir: Path, env: dict) -> bool:
     return project_dir == sandbox_root or sandbox_root in project_dir.parents
 
 
+def _parse_dotenv(path: Path) -> dict:
+    """Strict dotenv parser -> {KEY: VALUE}.
+
+    Blank lines and lines starting with '#' are skipped. An optional leading
+    'export ' is accepted. Values may be bare or wrapped in one layer of
+    matching single/double quotes (no escape expansion, no shell variable
+    expansion, no inline comments). Malformed lines raise RuntimeError naming
+    file:line. Newlines never appear in values (each line is one entry)."""
+    result = {}
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            raise RuntimeError(f"{path}:{lineno}: malformed line (expected KEY=VALUE): {raw!r}")
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise RuntimeError(f"{path}:{lineno}: invalid env key {key!r}")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        result[key] = value
+    return result
+
+
+def load_secrets(env: dict, args, project_dir: Path):
+    """Merge harness-level and project-level .secrets.env into a podman env-file.
+
+    Harness file : <harness>/.secrets.env        (harness-level, shared by all projects)
+    Project file : <project>/.secrets.env         (optional, project-specific)
+    Both optional; a missing file is silently skipped.
+
+    A key present in BOTH files is a hard error (names the key and both paths)
+    so one file can never silently shadow the other.
+
+    "Required" keys are the uncommented KEY= lines of the committed
+    <harness>/.secrets.env.example. Any required key that is unset (absent or
+    empty) after the merge produces a WARNING pointing the user at the
+    harness-level file; it does NOT block startup. The harness fails on its own
+    at runtime if the key is actually needed.
+
+    Returns the Path to a 0600 tempfile (outside the repo) holding the merged
+    KEY=VALUE lines, or None if there are no secrets. The caller must unlink it.
+    Secret values are never logged: only key names and file paths appear in
+    messages.
+
+    Today only the pi harness is wired up; the path is harness-parameterized so
+    a second harness following the same layout works without changes."""
+    # Harness-level runtime config dir (<AGENT_SANDBOX_ROOT>/<harness>/). Not
+    # HARNESS_LAYER_DIR, which is build-only (the layered image build:
+    # agent-base -> harness -> project).
+    harness_dir = Path(env["AGENT_SANDBOX_ROOT"]) / args.harness
+    harness_file = harness_dir / ".secrets.env"
+    project_file = project_dir / ".secrets.env"
+    example_file = harness_dir / ".secrets.env.example"
+
+    merged = {}
+    sources = {}
+
+    for path in (harness_file, project_file):
+        if not path.is_file():
+            continue
+        for key, value in _parse_dotenv(path).items():
+            if key in merged:
+                raise RuntimeError(
+                    f'secret "{key}" is defined in both {sources[key]} and '
+                    f"{path}; resolve the duplicate.")
+            merged[key] = value
+            sources[key] = path
+
+    if example_file.is_file():
+        for key in _parse_dotenv(example_file):
+            if not merged.get(key):
+                log(f'WARNING: secret "{key}" is unset. Add API keys to the '
+                    f"harness-level file: {harness_file}\n"
+                    f"  (template: {example_file})")
+
+    if not merged:
+        return None
+
+    fd, tmp = tempfile.mkstemp(prefix="agent-secrets-", suffix=".env")
+    os.chmod(tmp, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # podman --env-file is literal KEY=VALUE per line; no quoting applied.
+        for key in sorted(merged):
+            fh.write(f"{key}={merged[key]}\n")
+    return Path(tmp)
+
+
 def main() -> int:
     env = load_paths_env()
     args = parse_args(env)
@@ -616,29 +721,37 @@ def main() -> int:
 
     project_name, project_id = project_image.project_identity(project_dir)
 
-    pi_agent_dir = Path(env["PI_AGENT_DIR"])
+    # Harness runtime config dir, selected by --harness: <AGENT_SANDBOX_ROOT>/<harness>/.
+    # Holds agent/ (global config) and persist.conf (harness-level persist list).
+    # Today only the pi harness is wired up (its agent contract: /opt/pi-agent, the
+    # `pi` command, the entrypoint); the path is harness-parameterized so a second
+    # harness that follows the same layout works without changing this resolution.
+    h_dir = Path(env["AGENT_SANDBOX_ROOT"]) / args.harness
+    project_mounts = Path(env["PROJECT_MOUNTS_DIR"]) / project_id
+    home_dir = project_mounts / "home"
+    harness_proj_dir = project_mounts / args.harness
+
+    pi_agent_dir = h_dir / "agent"
     agent_sessions = pi_agent_dir / "sessions"
     if agent_sessions.is_dir() and any(agent_sessions.iterdir()):
         # Old layout: every project's sessions inside the config dir, which is
         # mounted into every container. Refuse rather than expose them.
         raise RuntimeError(f"{agent_sessions} is not empty (old layout). Move each "
-                           f"sessions/<project-id> to {env['PI_PROJECT_FILES_DIR']}/<project-id>/sessions.")
-    # Per-project state, keyed by project id (--admin has its own). Host -> container
-    # (P = PI_PROJECT_FILES_DIR):
-    #   CONTAINER_HOME_DIR/<id>  HOME                    -> ~ (the host's $HOME path)
-    #   P/<id>/sessions          Pi sessions             -> /opt/pi-agent/sessions
-    #   P/<id>/trust.json        Pi project trust        -> /opt/pi-agent/trust.json
-    #   P/<id>/.pi               project-level Pi config -> ~/<project>/.pi
+                           f"sessions/<project-id> to {harness_proj_dir}/sessions.")
+    # Per-project state, keyed by project id. Host -> container
+    # (PM = <project-mounts>/<id>):
+    #   PM/home                  HOME                    -> ~ (the host's $HOME path)
+    #   PM/<harness>/sessions    Pi sessions             -> /opt/pi-agent/sessions
+    #   PM/<harness>/trust.json  Pi project trust        -> /opt/pi-agent/trust.json
+    #   PM/<harness>/.pi         project-level Pi config -> ~/<project>/.pi
     #   the project folder                               -> ~/<project> (working dir)
-    # HOME is outside PI_DIR because it is not Pi's: every tool in the
-    # container (extensions, npm, shells) writes there. It also holds the home
-    # cache (~/.cache/pi-agent, see HOME_CACHE_FILE).
-    state_name = ADMIN_STATE_NAME if args.admin else project_id
-    pi_state_dir = Path(env["PI_PROJECT_FILES_DIR"]) / state_name
-    pi_session_dir = pi_state_dir / "sessions"
-    project_config_dir = pi_state_dir / ".pi"
-    trust_file = pi_state_dir / "trust.json"
-    container_home_dir = Path(env["CONTAINER_HOME_DIR"]) / state_name
+    # home/ is shared across harnesses (a harness may install tools there the
+    # user continues with in another). It is outside <harness>/ because it is
+    # not Pi's: every tool in the container writes there.
+    pi_session_dir = harness_proj_dir / "sessions"
+    project_config_dir = harness_proj_dir / ".pi"
+    trust_file = harness_proj_dir / "trust.json"
+    container_home_dir = home_dir
     host_pi_dir = Path.home() / ".pi" / "agent"
 
     workspace_name = project_dir.name
@@ -647,7 +760,7 @@ def main() -> int:
                            "would clash with HOME's dot folders")
     workspace = f"{CONTAINER_HOME}/{workspace_name}"
 
-    for d in (pi_session_dir, project_config_dir, container_home_dir):
+    for d in (home_dir, harness_proj_dir, pi_session_dir, project_config_dir):
         d.mkdir(parents=True, exist_ok=True)
     if not trust_file.exists():
         write_private(trust_file, "{}\n")
@@ -666,40 +779,36 @@ def main() -> int:
     if has_packages:
         raise RuntimeError(f"{settings_file} has \"packages\", which is ignored: extensions are "
                            "installed by the Containerfiles (RUN pi install ...). Move them to "
-                           f"{env['HARNESS_ADDON_DIR']}/{args.harness}/Containerfile, remove "
+                           f"{env['HARNESS_LAYER_DIR']}/{args.harness}/Containerfile, remove "
                            "\"packages\" and rebuild.")
     # The project's mount point in HOME must exist, or podman creates it owned
     # by a container UID the user cannot remove. Create it as the user. The
     # mounts on /opt/pi-agent need nothing on the host: their mount points are
     # in the container's own layer.
     (container_home_dir / workspace_name).mkdir(exist_ok=True)
-    # Entries of the global config mounted read-only at /opt/pi-agent/<entry>
-    # (read-write for --admin).
+    # Entries of the global config mounted read-only at /opt/pi-agent/<entry>.
     global_entries = sorted(p.name for p in pi_agent_dir.iterdir()
                             if p.name not in AGENT_DIR_NOT_READ_ONLY)
     mounted = set(global_entries) | {"auth.json", "sessions", "trust.json"}
-    # Home cache: folders (and the parent folder, for file entries) are created
-    # here as the user; a folder created by root in the container would not be
-    # the user's. A file entry is created by the first write through its link.
-    home_cache = read_home_cache(Path(env["PI_DIR"]) / HOME_CACHE_FILE, mounted)
-    if home_cache:
-        cache_dir = container_home_dir / HOME_CACHE_DIR
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        for entry in home_cache:
-            path = cache_dir / entry.rstrip("/")
-            if entry.endswith("/"):
-                if path.exists() and not path.is_dir():
-                    raise RuntimeError(f"{path} is a file, but {HOME_CACHE_FILE} lists "
-                                       f"{entry} as a folder. Move it away and start again.")
-                path.mkdir(exist_ok=True)
-            elif path.is_dir():
-                raise RuntimeError(f"{path} is a folder, but {HOME_CACHE_FILE} lists {entry} "
-                                   f"as a file. Add a / to the entry, or move the folder away.")
+    # Persist: merge the harness-level and per-project persist.conf (conflicts
+    # error), and materialize folder entries in the per-project harness dir
+    # (mounted at /harness-store) as the user — a folder created by root in the
+    # container would not be the user's. A file entry is created by the first
+    # write through its link.
+    persist = read_persist(h_dir / PERSIST_FILE, harness_proj_dir / PERSIST_FILE, mounted)
+    for name, _path, is_folder in persist:
+        store_path = harness_proj_dir / name
+        if is_folder:
+            if store_path.exists() and not store_path.is_dir():
+                raise RuntimeError(f"{store_path} is a file, but {PERSIST_FILE} lists "
+                                   f"{name} as a folder. Move it away and start again.")
+            store_path.mkdir(exist_ok=True)
+        elif store_path.is_dir():
+            raise RuntimeError(f"{store_path} is a folder, but {PERSIST_FILE} lists {name} "
+                               f"as a file. Add a / to the entry, or move the folder away.")
 
     instance_id = None
-    if args.admin:
-        run_command = ["bash"]
-    elif args.exec:
+    if args.exec:
         run_command = ["sh", "-c", args.exec]
     else:
         run_command = ["pi"]
@@ -727,27 +836,28 @@ def main() -> int:
     log(f"Container HOME      : {container_home_dir} (at {CONTAINER_HOME})")
     log(f"Project             : {project_dir} (at {workspace})")
     log(f"Sessions            : {pi_session_dir}")
-    if home_cache:
-        log(f"Home cache ({CONTAINER_AGENT_DIR} entries kept): {' '.join(home_cache)} "
-            f"in {container_home_dir / HOME_CACHE_DIR}")
+    if persist:
+        log(f"Persist ({CONTAINER_AGENT_DIR} entries kept): "
+            f"{', '.join(name for name, _, _ in persist)} in {harness_proj_dir} (at {HARNESS_STORE})")
 
     cidfile_path = None
     if instance_id:
         cidfile_path = Path(env["GATEWAY_DIR"]) / "instances" / instance_id / "cidfile"
 
     # Each container sees only its own state (HOME, sessions, trust, .pi).
-    # PI_PROJECT_FILES_DIR and CONTAINER_HOME_DIR, which hold every project's,
-    # are never mounted.
+    # project-mounts/<id>/ is never mounted as a whole; only its home/ and
+    # <harness>/ subfolders are.
     # /opt/pi-agent itself is the image's (extensions in npm/ and git/,
     # settings.json), so it is never mounted as a whole; that would hide them.
     # Single entries are mounted on top of it instead: every top-level entry of
     # the global config dir except AGENT_DIR_NOT_READ_ONLY, read-only, so the
-    # agent cannot change models, skills, prompts and so on. --admin gets them
-    # read-write, to edit them; it cannot change the image's extensions or
-    # settings.json either (rebuild for those).
-    global_mode = "rw" if args.admin else "ro"
+    # agent cannot change models, skills, prompts and so on. The image's
+    # extensions and settings.json cannot be changed at run time either (rebuild
+    # for those).
+    global_mode = "ro"
     mount_args = [
         "-v", f"{container_home_dir}:{CONTAINER_HOME}:rw",
+        "-v", f"{harness_proj_dir}:{HARNESS_STORE}:rw",
         *[arg for name in global_entries
           for arg in ("-v", f"{pi_agent_dir / name}:{CONTAINER_AGENT_DIR}/{name}:{global_mode}")],
         "-v", f"{pi_agent_dir / 'auth.json'}:{CONTAINER_AGENT_DIR}/auth.json:rw",
@@ -760,8 +870,7 @@ def main() -> int:
         "-v", f"{trust_file}:{CONTAINER_AGENT_DIR}/trust.json:rw",
         "-v", f"{project_dir}:{workspace}:rw",
         # Project-level Pi config, read-write: changes (pi config, settings,
-        # packages) persist in the sandbox. An agent gets its project's; --admin
-        # gets its own, so admin never changes a project's config.
+        # packages) persist in the sandbox, never in the project folder.
         "-v", f"{project_config_dir}:{workspace}/.pi:rw",
     ]
 
@@ -778,6 +887,12 @@ def main() -> int:
         log(f"NOTE: the project's own {mount_point} is hidden; the container sees "
             f"{project_config_dir} at {workspace}/.pi")
 
+    # Harness-level and project-level secrets (.secrets.env) are merged into a
+    # 0600 tempfile outside the repo and passed via --env-file so values never
+    # appear on argv. Missing files are fine; a duplicate key across the two is
+    # a hard error (raised above); an unset "required" key only warns.
+    secrets_env_file = load_secrets(env, args, project_dir)
+
     command = [
         "podman", "run", "--rm",
         # stdin reaches the container only from a terminal, never from a pipe.
@@ -790,6 +905,7 @@ def main() -> int:
         *([] if args.bypass_egress else ["--no-hosts"]),
         *network_args,
         *mount_args,
+        *(["--env-file", str(secrets_env_file)] if secrets_env_file else []),
         # The host user's name and HOME in the container's /etc/passwd
         # (podman fills in $USERNAME, $UID and $GID with keep-id).
         "--passwd-entry", f"$USERNAME:*:$UID:$GID::{CONTAINER_HOME}:/bin/bash",
@@ -798,9 +914,9 @@ def main() -> int:
         "-e", f"PATH={CONTAINER_PATH}",
         "-e", f"HOST_UID={os.getuid()}",
         "-e", f"HOST_GID={os.getgid()}",
-        # For the entrypoint: the home cache entries to link, and the mounted
-        # entries to leave out of the exit report.
-        "-e", f"{HOME_CACHE_ENV}={' '.join(home_cache)}",
+        # For the entrypoint: the persist entries to link (name=path pairs), and
+        # the mounted entry names to leave out of the exit report.
+        "-e", f"{PERSIST_ENV}={' '.join(f'{name}={path}' for name, path, _ in persist)}",
         "-e", f"{MOUNTS_ENV}={' '.join(sorted(mounted))}",
         "--workdir", workspace,
         "--entrypoint", "/bin/sh",
@@ -814,6 +930,11 @@ def main() -> int:
         return subprocess.run(command).returncode
     finally:
         signal.signal(signal.SIGINT, previous)
+        if secrets_env_file:
+            try:
+                secrets_env_file.unlink()
+            except OSError:
+                pass
         if created_mount_point:
             try:
                 mount_point.rmdir()  # only if still empty

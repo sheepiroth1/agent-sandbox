@@ -12,14 +12,16 @@ ssl-bump-ca.key
 # Any stray key material
 *.key
 *.pem
+# Per-harness / per-project secret env files (never commit); the .example
+# templates are committed and document the expected keys.
+**/.secrets.env
 
 # =============================================================================
 # Agent runtime data
 # =============================================================================
 pi/agent/npm/node_modules/
-# Per-project state: Pi files and container HOME of each project and of --admin--
-pi/project-files/
-container-home/
+# Per-project state: project home and per-harness state/persist store of each project
+project-mounts/
 
 # =============================================================================
 # Egress — generated / per-deployment runtime state (created at startup)
@@ -52,7 +54,7 @@ egress/squidproxy/runtime/
 # =============================================================================
 # Image build — per-project generated Containerfiles (track Containerfile.example)
 # =============================================================================
-image-build/project-addon/--*/
+image-build/project-layer/--*/
 
 # =============================================================================
 # Build artifacts & dependencies
