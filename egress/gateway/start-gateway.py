@@ -16,7 +16,22 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PATHS_ENV = SCRIPT_DIR.parent.parent / "paths.env"
+# User-tunable settings (DNS upstream, @wsl-host / @container-host overrides),
+# sourced after paths.env so its values win and may reference paths.env vars.
+SETTINGS_ENV = SCRIPT_DIR.parent.parent / "settings.conf"
 HOST_HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
+
+
+def is_wsl() -> bool:
+    """True when running under WSL. The WSL2 kernel release contains
+    'microsoft' (e.g. '5.15.153.1-microsoft-standard-WSL2'); plain Linux does
+    not. Used to gate @wsl-host auto-detection: on plain Linux the default
+    gateway is the LAN router, not a WSL host."""
+    try:
+        release = Path("/proc/sys/kernel/osrelease").read_text().lower()
+    except OSError:
+        return False
+    return "microsoft" in release
 
 
 def log(msg: str):
@@ -29,8 +44,12 @@ def fail(msg: str):
 
 
 def load_paths_env() -> dict:
+    # Source paths.env, then settings.conf if it exists, in the same shell so
+    # settings.conf may reference paths.env vars and its values take precedence.
     result = subprocess.run(
-        ["bash", "-c", 'set -a; source "$1"; env -0', "_", str(PATHS_ENV)],
+        ["bash", "-c",
+         'set -a; source "$1"; [ -f "$2" ] && source "$2"; env -0',
+         "_", str(PATHS_ENV), str(SETTINGS_ENV)],
         capture_output=True,
         check=True,
     )
@@ -65,32 +84,42 @@ def require_gateway_keypair(keys_dir: Path):
     os.chmod(keys_dir / "gateway.key", 0o600)
 
 
-def detect_windows_host(env: dict) -> str:
-    """The Windows host as seen from WSL2 in NAT mode: the WSL default gateway.
+def detect_wsl_host(env: dict) -> str:
+    """The WSL host (the Windows machine hosting WSL), as seen from WSL2 in NAT
+    mode: the WSL default gateway.
 
-    Returns "" when it cannot be found (for example outside WSL); the gateway
-    then treats @windows-host allowlist entries as unresolved and skips them.
+    Only auto-detected under WSL. On plain Linux the default gateway is the LAN
+    router, not a WSL host, so this returns "" (and @wsl-host allowlist entries
+    are skipped) unless WSL_HOST_IP is set explicitly. Returns "" whenever it
+    cannot be found.
     """
-    if env.get("WINDOWS_HOST_IP"):
-        return env["WINDOWS_HOST_IP"]
+    if env.get("WSL_HOST_IP"):
+        return env["WSL_HOST_IP"]
+    if not is_wsl():
+        return ""
     result = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True)
     fields = result.stdout.split()
     return fields[fields.index("via") + 1] if "via" in fields else ""
 
 
-def windows_host_name(env: dict) -> str:
-    """'<hostname>.local': WSL takes its hostname from the Windows computer name,
-    and Windows answers this mDNS name (WSL itself resolves it the same way)."""
-    if env.get("WINDOWS_HOST_NAME"):
-        return env["WINDOWS_HOST_NAME"].lower()
+def wsl_host_name(env: dict) -> str:
+    """'<hostname>.local': under WSL, the hostname comes from the Windows
+    computer name and Windows answers this mDNS name (WSL resolves it the same
+    way). Not derived on plain Linux; returns "" there unless set explicitly."""
+    if env.get("WSL_HOST_NAME"):
+        return env["WSL_HOST_NAME"].lower()
+    if not is_wsl():
+        return ""
     return f"{os.uname().nodename.split('.')[0].lower()}.local"
 
 
-def detect_wsl_host(env: dict) -> str:
-    """The WSL host as seen from containers: the address pasta maps to it
-    (podman's host.containers.internal). Services must listen on 0.0.0.0."""
-    if env.get("WSL_HOST_IP"):
-        return env["WSL_HOST_IP"]
+def detect_container_host(env: dict) -> str:
+    """The host running the container (the podman host), as seen from containers:
+    the address pasta maps to it (host.containers.internal). Platform-independent
+    (WSL Linux side on WSL, the box itself on plain Linux). Services must listen
+    on 0.0.0.0."""
+    if env.get("CONTAINER_HOST_IP"):
+        return env["CONTAINER_HOST_IP"]
     result = subprocess.run(
         ["podman", "info", "--format", "{{.Host.Pasta.Executable}}"], capture_output=True, text=True)
     # pasta's default --map-guest-addr for podman's rootless network (podman 5).
@@ -128,6 +157,7 @@ def main() -> int:
     parser.parse_args()
 
     env = load_paths_env()
+    log(f"WSL Autodetect - {'WSL' if is_wsl() else 'Not WSL'}")
     gateway_dir = Path(env["GATEWAY_DIR"])
     singbox_dir = Path(env["SINGBOX_DIR"])
     wireguard_dir = Path(env["WIREGUARD_DIR"])
@@ -137,9 +167,9 @@ def main() -> int:
     dns_server = env.get("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
     wg6_gateway_ip = env.get("WG6_GATEWAY_IP", "fd10:100::1")
     wg6_subnet = env.get("WG6_SUBNET", "fd10:100::/64")
-    windows_host = detect_windows_host(env)
-    windows_name = windows_host_name(env)
-    wsl_host = detect_wsl_host(env)
+    WSL_HOST = detect_wsl_host(env)
+    WSL_HOST_NAME = wsl_host_name(env)
+    CONTAINER_HOST = detect_container_host(env)
 
     if not podman_ok("image", "exists", image):
         fail(f"container image '{image}' not found.\n"
@@ -206,9 +236,9 @@ def main() -> int:
         "-e", f"WG6_SUBNET={wg6_subnet}",
         "-e", f"SINGBOX_DNS_SERVER={dns_server}",
         "-e", f"AGENT_NET_PREFIX={net_prefix}",
-        "-e", f"WINDOWS_HOST_IP={windows_host}",
-        "-e", f"WINDOWS_HOST_NAME={windows_name}",
-        "-e", f"WSL_HOST_IP={wsl_host}",
+        "-e", f"WSL_HOST_IP={WSL_HOST}",
+        "-e", f"WSL_HOST_NAME={WSL_HOST_NAME}",
+        "-e", f"CONTAINER_HOST_IP={CONTAINER_HOST}",
     ]
     for source, target, mode in mounts:
         command += ["-v", f"{source}:{target}:{mode}"]
@@ -225,8 +255,8 @@ def main() -> int:
 
     log(f"Running (rootless, DNS {dns_server})")
     for label, keyword, address, names in (
-        ("Windows host", "@windows-host", windows_host, windows_name),
-        ("WSL host", "@wsl-host", wsl_host, "host.containers.internal, host.docker.internal"),
+        ("WSL host", "@wsl-host", WSL_HOST, WSL_HOST_NAME),
+        ("Container host", "@container-host", CONTAINER_HOST, "host.containers.internal, host.docker.internal"),
     ):
         if address:
             note = ""
@@ -234,7 +264,8 @@ def main() -> int:
                 note = ", agents see it as 198.18.0.2 (sing-box drops link-local addresses)"
             log(f"{label}: {address} (DNS: {names}; allowlist keyword: {keyword}{note})")
         else:
-            log(f"WARNING: {label} address not found; {keyword} entries are skipped")
+            reason = "not WSL and not set in settings.conf" if keyword == "@wsl-host" else "address not found"
+            log(f"WARNING: {label} unavailable ({reason}); {keyword} entries are skipped")
     return 0
 
 

@@ -1,67 +1,45 @@
 # Pi harness: agent-base + Node and the Pi coding agent.
 FROM localhost/agent-base:latest
 
-# Node 24 from the official Node image (same version and layout as before:
-# /usr/local/bin/node, npm, npx). Copied rather than installed with apt, so
-# no extra repository is needed.
+# Node 24 (copied from the official image so no extra apt repository is needed).
 COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# Development tools the agent uses for terminal tasks
+# Development tools the agent uses for terminal tasks.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    curl \
-    python3 \
-    python3-venv \
-    python3-pip \
-    fd-find \
-    ripgrep \
-    && rm -rf /var/lib/apt/lists/*
+    git curl python3 python3-venv python3-pip fd-find ripgrep \
+ && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 
-# Pi's agent folder is in the image, not in HOME: HOME is a mount at run
-# time and would hide it. The same ENV applies when the container runs.
+# Pi's agent folder is /opt/pi-agent (in the image, not HOME: HOME is a runtime
+# mount and would hide it). The same ENV applies when the container runs.
 ENV PI_CODING_AGENT_DIR=/opt/pi-agent
 
-# Extensions every project gets. Pi writes them to /opt/pi-agent/npm (or
-# git) and adds them to "packages" in /opt/pi-agent/settings.json.
-# A project adds its own in project-layer/<project-id>/Containerfile.
-RUN pi install npm:@juicesharp/rpiv-ask-user-question
-RUN pi install npm:pi-web-access
-RUN pi install npm:pi-lens
-RUN pi install npm:@narumitw/pi-plan-mode
+# Extensions every project gets. Pi writes them to /opt/pi-agent/npm (or git)
+# and adds them to "packages" in /opt/pi-agent/settings.json. A project adds
+# its own in project-layer/<project-id>/Containerfile.
+RUN pi install npm:@juicesharp/rpiv-ask-user-question \
+ && pi install npm:pi-web-access \
+ && pi install npm:pi-lens \
+ && pi install git:github.com/sheepiroth1/pi-subagent
 
-# Host preferences (pi/agent/settings.json, passed by build-sandbox-image.py
-# as the build context "host-settings"). Last, so a settings change does not
-# rerun the installs above. Host values win, except "packages", which comes
-# from the installs.
+# Set the user-level (global) settings.json: merge host preferences
+# (pi/agent/settings.json, passed by build-sandbox-image.py as the
+# "host-settings" build context) into the image's, keeping "packages" from the
+# installs above. Per-project overrides (~/<project>/.pi/settings.json, mounted
+# at run time from project-mounts/<id>/<harness>/.pi) apply on top at runtime.
 COPY --from=host-settings settings.json /tmp/host-settings.json
-RUN node -e ' \
-const fs = require("fs"); \
-const file = "/opt/pi-agent/settings.json"; \
-const image = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}; \
-const host = JSON.parse(fs.readFileSync("/tmp/host-settings.json", "utf8")); \
-const merged = { ...image, ...host, packages: image.packages || [] }; \
-fs.writeFileSync(file, JSON.stringify(merged, null, 2) + "\n"); \
-' && rm /tmp/host-settings.json
+COPY scripts/merge-settings.js /tmp/merge-settings.js
+RUN node /tmp/merge-settings.js && rm /tmp/merge-settings.js /tmp/host-settings.json
 
-# Ownership: npm/, git/ and settings.json stay root's, so the agent cannot
-# change the extensions or the package list. Everything else the installs
-# left (lock files, tmp/, ...) is removed, so Pi can create it again as the
-# user. The folder itself is writable by everyone (sticky, like /tmp): Pi and
-# the extensions write their own files there at run time. Those are lost at
-# exit unless listed in pi/persist.conf.
-RUN mkdir -p /opt/pi-agent/npm /opt/pi-agent/git \
- && find /opt/pi-agent -mindepth 1 -maxdepth 1 \
-      ! -name npm ! -name git ! -name settings.json -exec rm -rf {} + \
- && rm -rf /root/.npm \
- && chown -R root:root /opt/pi-agent \
- && chmod -R go-w /opt/pi-agent/npm /opt/pi-agent/git \
- && chmod 644 /opt/pi-agent/settings.json \
- && chmod 1777 /opt/pi-agent
+# Finalize /opt/pi-agent: remove install leftovers, root-own the config and
+# extensions, make the folder writable (sticky) for runtime state. Runtime
+# writes there are lost at exit unless listed in pi/persist.conf.
+COPY scripts/finalize-agent.sh /tmp/finalize-agent.sh
+RUN sh /tmp/finalize-agent.sh && rm /tmp/finalize-agent.sh
 
 # Build-time stamp, created last. At exit the entrypoint lists what is newer
 # than it in /opt/pi-agent (what was written there and is lost).

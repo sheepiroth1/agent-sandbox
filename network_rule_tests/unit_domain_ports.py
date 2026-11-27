@@ -27,7 +27,7 @@ sys.modules["watchdog.events"].FileSystemEventHandler = object
 os.environ.update({
     "BASELINE_DIR": str(tmp / "base"), "PROJECT_DIR": str(tmp / "proj"),
     "MERGED_DIR": str(tmp / "merged"), "RUNTIME_DIR": str(tmp / "rt"),
-    "WINDOWS_HOST_IP": "172.20.192.1",
+    "WSL_HOST_IP": "172.20.192.1",
 })
 spec = importlib.util.spec_from_file_location("controller", ROOT / "egress/gateway/scripts/controller.py")
 c = importlib.util.module_from_spec(spec)
@@ -37,7 +37,7 @@ spec.loader.exec_module(c)
 (tmp / "proj/agent1").mkdir(parents=True)
 (tmp / "rt/rules").mkdir(parents=True)
 (tmp / "base/allowed_domains.conf").write_text("github.com:443\n*.npmjs.org:443\nnoport.nrt.test\n")
-(tmp / "base/allowed_ips.conf").write_text("@windows-host:8080\n192.0.2.7\n[2001:db8::7]\n")
+(tmp / "base/allowed_ips.conf").write_text("@wsl-host:8080\n192.0.2.7\n[2001:db8::7]\n")
 (tmp / "proj/agent1/allowed_domains.conf").write_text(
     "single.nrt.test:9443\nrange.nrt.test:9450-9452\nmulti.nrt.test:9460,9462\n"
     "*.wild.nrt.test:9470\ngithub.com:8443\n*.noport-wild.nrt.test\n")
@@ -53,7 +53,7 @@ for kind in ("domains", "ips"):
 (tmp / "base/allowed_domains.txt").write_text("legacy-txt.nrt.test:443\n")
 (tmp / "base/allowed_domains.d/.cat-hidden.conf").write_text("cat-hidden.nrt.test:443\n")
 (tmp / "proj/agent1/allowed_domains.d/proj-cat.conf").write_text("*.proj-cat.nrt.test:9443\n")
-(tmp / "base/allowed_ips.d/cat-ip.conf").write_text("203.0.113.5:53\n@windows-host:8081\n")
+(tmp / "base/allowed_ips.d/cat-ip.conf").write_text("203.0.113.5:53\n@wsl-host:8081\n")
 (tmp / "base/allowed_ips.d/cat-ip-off.conf.off").write_text("203.0.113.6:53\n")
 (tmp / "proj/agent1/allowed_ips.d/proj-ip.conf").write_text("198.51.100.1:2222\n")
 
@@ -94,7 +94,7 @@ checks = [
     ("category hidden file ignored", domain_ports("cat-hidden.nrt.test"), []),
     ("ip category .conf loaded", ip_ports("203.0.113.5/32"), [53]),
     ("ip category .conf.off ignored", ip_ports("203.0.113.6/32"), []),
-    ("ip @windows-host in category adds 8081", ip_ports("172.20.192.1/32"), [8080, 8081]),
+    ("ip @wsl-host in category adds 8081", ip_ports("172.20.192.1/32"), [8080, 8081]),
     ("ip project category adds 2222 to 22", ip_ports("198.51.100.1/32"), [22, 2222]),
     ("domain x.npmjs.org", domain_ports("x.npmjs.org"), [443]),
     ("domain single.nrt.test", domain_ports("single.nrt.test"), [9443]),

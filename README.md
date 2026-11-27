@@ -260,11 +260,11 @@ Use the `--bypass-egress` flag. The agent does not use the gateway. It uses plai
 ~/agent-sandbox/agent-sandbox-start.py --harness pi --bypass-egress
 ```
 
-**WARNING:** In this mode, the agent can reach the internet, the Windows host and your LAN on all ports.
+**WARNING:** In this mode, the agent can reach the internet, the WSL host (Windows) and your LAN on all ports.
 
-The agent reaches services on the WSL host through `host.containers.internal`. Podman writes this name into the agent's `/etc/hosts`. The service must listen on all interfaces (`0.0.0.0`). A WSL service that listens only on `127.0.0.1` is not reachable.
+The agent reaches services on the container host through `host.containers.internal`. Podman writes this name into the agent's `/etc/hosts`. The service must listen on all interfaces (`0.0.0.0`). A service that listens only on `127.0.0.1` is not reachable.
 
-The container uses the pasta option `--no-map-gw`. Without this option, the default gateway address of the container also leads to the services of the WSL host.
+The container uses the pasta option `--no-map-gw`. Without this option, the default gateway address of the container also leads to the services of the container host.
 
 ### Starting from inside the sandbox folder
 
@@ -276,24 +276,24 @@ Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use
 ~/agent-sandbox/agent-sandbox-start.py --harness pi --bypass-sandbox-dir-check
 ```
 
-### How to reach the WSL host and the Windows host
+### How to reach the container host and the WSL host
 
 The gateway answers these names for the agent:
 
 | Name | Host | Allowlist keyword |
 |---|---|---|
-| `host.docker.internal`, `host.containers.internal` | The WSL host, where podman runs | `@wsl-host:<port>` |
-| `<hostname>.local`, for example `openet-pc.local` | The Windows host | `@windows-host:<port>` |
+| `host.docker.internal`, `host.containers.internal` | The container host, where podman runs | `@container-host:<port>` |
+| `<hostname>.local`, for example `openet-pc.local` | The WSL host (Windows) | `@wsl-host:<port>` |
 
-A name does not give access. The agent can connect only to the ports in the IP allowlist. For example, the baseline allowlist contains `@windows-host:8080`. Pi uses this URL for a local LLM inference engine on port 8080 of the Windows host:
+A name does not give access. The agent can connect only to the ports in the IP allowlist. For example, the baseline allowlist contains `@wsl-host:8080`. Pi uses this URL for a local LLM inference engine on port 8080 of the WSL host (Windows):
 
 ```
 http://openet-pc.local:8080/v1
 ```
 
-To permit a port on the WSL host, add a line, for example `@wsl-host:11434`. The service on the WSL host must listen on all interfaces (`0.0.0.0`). A service that listens only on `127.0.0.1` is not reachable.
+To permit a port on the container host, add a line, for example `@container-host:11434`. The service on the container host must listen on all interfaces (`0.0.0.0`). A service that listens only on `127.0.0.1` is not reachable.
 
-The gateway finds both addresses when it starts. In WSL2 NAT mode, the address of the Windows host can change after a restart of WSL or Windows. After a restart, stop and start the gateway. To set fixed values, use `WINDOWS_HOST_IP`, `WINDOWS_HOST_NAME` and `WSL_HOST_IP` in `paths.env`.
+The gateway finds both addresses when it starts. `@container-host` is detected on any host where pasta is present (WSL or plain Linux — it is the box running podman). `@wsl-host` is detected only under WSL (the WSL default gateway); on plain Linux it is unavailable unless set explicitly. In WSL2 NAT mode, the address of the WSL host (Windows) can change after a restart of WSL or Windows. After a restart, stop and start the gateway. To set fixed values, use `WSL_HOST_IP`, `WSL_HOST_NAME` and `CONTAINER_HOST_IP` in `settings.conf`.
 
 The agent container starts without a podman-written `/etc/hosts` file (`--no-hosts`). The gateway is the only source of names.
 
@@ -322,7 +322,7 @@ The start script creates a new isolated network, connects the gateway to it, and
 
 The gateway resolves all DNS queries. By default, it forwards them to Cloudflare (tls://1.1.1.1).
 
-To use the host's DNS resolver (for example, for VPN domains), edit `paths.env`:
+To use the host's DNS resolver (for example, for VPN domains), edit `settings.conf`:
 
 ```
 SINGBOX_DNS_SERVER="udp://10.88.0.1:53"
@@ -428,15 +428,15 @@ Put one entry on each line in `allowed_ips.conf`.
 10.0.0.0/8:80-443             # CIDR range, port range
 [2001:db8::1]:443             # IPv6 address, one port
 [2001:db8::/32]:443           # IPv6 CIDR range, one port
-@windows-host:8080            # Windows host, one port
-@wsl-host:11434               # WSL host, one port
+@wsl-host:8080                # WSL host (Windows), one port
+@container-host:11434         # Container host, one port
 ```
 
 You must specify the ports. An entry without ports (for example `192.168.1.1` or `2001:db8::1`) permits nothing.
 
 The IP rules apply to TCP and UDP.
 
-`@windows-host` and `@wsl-host` are the addresses of the Windows host and the WSL host. The gateway finds these addresses when it starts. See "How to reach the WSL host and the Windows host".
+`@wsl-host` and `@container-host` are the addresses of the WSL host (Windows) and the container host. The gateway finds these addresses when it starts. See "How to reach the container host and the WSL host".
 
 ### How to test the network rules
 

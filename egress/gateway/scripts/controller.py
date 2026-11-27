@@ -37,28 +37,33 @@ AGENT_NET_PREFIX = os.getenv("AGENT_NET_PREFIX", "10.90")
 # Local hosts the agents may reach, all set by start-gateway.py (empty when unknown).
 # Each has an allowlist keyword (replaced by the address) and DNS names the gateway
 # answers. Agents run with --no-hosts, so these answers are the only mapping.
+# CONTAINER_HOST: ip or domain name of the host running the container (the podman
+# host). Platform-independent: WSL Linux side on WSL, the box itself on plain Linux.
+CONTAINER_HOST_IP = os.getenv("CONTAINER_HOST_IP", "")
+# WSL_HOST: ip or domain name of the WSL host (the Windows machine hosting WSL).
+# WSL-only: not detected on plain Linux.
 WSL_HOST_IP = os.getenv("WSL_HOST_IP", "")
-WINDOWS_HOST_IP = os.getenv("WINDOWS_HOST_IP", "")
-WINDOWS_HOST_NAME = os.getenv("WINDOWS_HOST_NAME", "")      # "<hostname>.local"
+WSL_HOST_NAME = os.getenv("WSL_HOST_NAME", "")      # "<hostname>.local"
 # sing-box's TUN drops link-local destinations (169.254.0.0/16) before routing, so
-# agents cannot use the WSL host address (pasta's 169.254.1.2) directly. They get
-# this stand-in address instead (RFC 2544 benchmark range, never on a real network);
-# the allowlist matches it, then a route rule rewrites it to the real address.
-WSL_HOST_AGENT_IP = os.getenv("WSL_HOST_AGENT_IP", "198.18.0.2")
+# agents cannot use the container host address (pasta's 169.254.1.2) directly. They
+# get this stand-in address instead (RFC 2544 benchmark range, never on a real
+# network); the allowlist matches it, then a route rule rewrites it to the real
+# address.
+CONTAINER_HOST_AGENT_IP = os.getenv("CONTAINER_HOST_AGENT_IP", "198.18.0.2")
 
 
 def agent_address(real):
-    return WSL_HOST_AGENT_IP if real and ipaddress.ip_address(real).is_link_local else real
+    return CONTAINER_HOST_AGENT_IP if real and ipaddress.ip_address(real).is_link_local else real
 
 
 LOCAL_HOSTS = [
     # (allowlist keyword, real address, DNS names). DNS answers with agent_address().
-    ("@wsl-host", WSL_HOST_IP, ["host.containers.internal", "host.docker.internal"]),
-    ("@windows-host", WINDOWS_HOST_IP, [WINDOWS_HOST_NAME] if WINDOWS_HOST_NAME else []),
+    ("@container-host", CONTAINER_HOST_IP, ["host.containers.internal", "host.docker.internal"]),
+    ("@wsl-host", WSL_HOST_IP, [WSL_HOST_NAME] if WSL_HOST_NAME else []),
 ]
 # Stand-in address -> real address. sing-box rewrites the destination first; the
 # allowlist then matches the real address, so keywords expand to the real address.
-ADDRESS_OVERRIDES = {agent_address(real): real for real in (WSL_HOST_IP, WINDOWS_HOST_IP)
+ADDRESS_OVERRIDES = {agent_address(real): real for real in (CONTAINER_HOST_IP, WSL_HOST_IP)
                      if real and agent_address(real) != real}
 # The container shares the host kernel, so this reflects whether the host has IPv6.
 HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()

@@ -1,0 +1,16 @@
+{
+  "toolExposure": "deferred",
+  "toolActivation": "dynamic",
+  "tools": {
+    "source_check": { "enabled": true }
+  },
+  "commands": {
+    "websearch": { "enabled": false }
+  },
+  "pdf": { "enabled": false },
+  "image": { "enabled": false },
+  "youtube": { "enabled": false },
+  "video": { "enabled": false },
+  "githubClone": { "enabled": true },
+  "githubPrIssue": { "enabled": true }
+}

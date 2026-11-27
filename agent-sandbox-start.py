@@ -628,17 +628,17 @@ def _parse_dotenv(path: Path) -> dict:
 
 
 def load_secrets(env: dict, args, project_dir: Path):
-    """Merge harness-level and project-level .secrets.env into a podman env-file.
+    """Merge harness-level and project-level secrets.env into a podman env-file.
 
-    Harness file : <harness>/.secrets.env        (harness-level, shared by all projects)
-    Project file : <project>/.secrets.env         (optional, project-specific)
+    Harness file : <harness>/secrets.env        (harness-level, shared by all projects)
+    Project file : <project>/secrets.env         (optional, project-specific)
     Both optional; a missing file is silently skipped.
 
     A key present in BOTH files is a hard error (names the key and both paths)
     so one file can never silently shadow the other.
 
     "Required" keys are the uncommented KEY= lines of the committed
-    <harness>/.secrets.env.example. Any required key that is unset (absent or
+    <harness>/secrets.env.example. Any required key that is unset (absent or
     empty) after the merge produces a WARNING pointing the user at the
     harness-level file; it does NOT block startup. The harness fails on its own
     at runtime if the key is actually needed.
@@ -654,9 +654,9 @@ def load_secrets(env: dict, args, project_dir: Path):
     # HARNESS_LAYER_DIR, which is build-only (the layered image build:
     # agent-base -> harness -> project).
     harness_dir = Path(env["AGENT_SANDBOX_ROOT"]) / args.harness
-    harness_file = harness_dir / ".secrets.env"
-    project_file = project_dir / ".secrets.env"
-    example_file = harness_dir / ".secrets.env.example"
+    harness_file = harness_dir / "secrets.env"
+    project_file = project_dir / "secrets.env"
+    example_file = harness_dir / "secrets.env.example"
 
     merged = {}
     sources = {}
@@ -770,17 +770,16 @@ def main() -> int:
             write_private(pi_agent_dir / name, "{}\n")
     # settings.json is in the image (the build merges the host's into it), so
     # the host's "packages" would never be used. Extensions are installed by
-    # the Containerfiles.
+    # the Containerfiles. Warn (don't fail) if the host left "packages" in.
     settings_file = pi_agent_dir / "settings.json"
     try:
         has_packages = "packages" in json.loads(settings_file.read_text())
     except ValueError as exc:
         raise RuntimeError(f"{settings_file} is not valid JSON: {exc}")
     if has_packages:
-        raise RuntimeError(f"{settings_file} has \"packages\", which is ignored: extensions are "
-                           "installed by the Containerfiles (RUN pi install ...). Move them to "
-                           f"{env['HARNESS_LAYER_DIR']}/{args.harness}/Containerfile, remove "
-                           "\"packages\" and rebuild.")
+        log(f"NOTE: {settings_file} has \"packages\", which is ignored. Specify packages to "
+            f"install in the Containerfile ({env['HARNESS_LAYER_DIR']}/{args.harness}/Containerfile, "
+            "RUN pi install ...) instead.")
     # The project's mount point in HOME must exist, or podman creates it owned
     # by a container UID the user cannot remove. Create it as the user. The
     # mounts on /opt/pi-agent need nothing on the host: their mount points are
@@ -887,7 +886,7 @@ def main() -> int:
         log(f"NOTE: the project's own {mount_point} is hidden; the container sees "
             f"{project_config_dir} at {workspace}/.pi")
 
-    # Harness-level and project-level secrets (.secrets.env) are merged into a
+    # Harness-level and project-level secrets (secrets.env) are merged into a
     # 0600 tempfile outside the repo and passed via --env-file so values never
     # appear on argv. Missing files are fine; a duplicate key across the two is
     # a hard error (raised above); an unset "required" key only warns.

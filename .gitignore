@@ -14,7 +14,7 @@ ssl-bump-ca.key
 *.pem
 # Per-harness / per-project secret env files (never commit); the .example
 # templates are committed and document the expected keys.
-**/.secrets.env
+**/secrets.env
 
 # =============================================================================
 # Agent runtime data

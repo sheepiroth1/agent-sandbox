@@ -293,7 +293,7 @@ def clean_up_files():
 
 
 def gateway_env(name):
-    """A value start-gateway.py passed to the gateway (WSL_HOST_IP, WINDOWS_HOST_NAME, ...)."""
+    """A value start-gateway.py passed to the gateway (CONTAINER_HOST_IP, WSL_HOST_NAME, ...)."""
     out = sh("podman", "exec", GATEWAY, "printenv", name, check=False).stdout.strip()
     if not out:
         raise RuntimeError(f"gateway has no {name}; restart it with start-gateway.py")
@@ -302,18 +302,19 @@ def gateway_env(name):
 
 def test_args(test):
     """Extra arguments some tests need: the names and addresses the gateway uses."""
-    if "windows-host" in test:
-        return [gateway_env("WINDOWS_HOST_NAME"), gateway_env("WINDOWS_HOST_IP")]
     if "wsl-host" in test:
-        # Agents see the WSL host at the stand-in address (see controller.py).
-        real = gateway_env("WSL_HOST_IP")
+        # agent_wsl-host_test.py: the WSL host (Windows). Gateway env WSL_HOST_NAME / WSL_HOST_IP.
+        return [gateway_env("WSL_HOST_NAME"), gateway_env("WSL_HOST_IP")]
+    if "container-host" in test:
+        # agent_container-host_test.py: the container host. Agents see it at the stand-in (see controller.py).
+        real = gateway_env("CONTAINER_HOST_IP")
         return ["198.18.0.2" if real.startswith("169.254.") else real]
     return []
 
 
-def start_wsl_servers():
-    """TCP servers on the WSL host itself for agent_wsl-host_test.py (0.0.0.0, so the
-    pasta-mapped address reaches them): 9301 is listed as @wsl-host:9301, 9302 is not."""
+def start_container_host_servers():
+    """TCP servers on the container host itself for agent_container-host_test.py (0.0.0.0, so the
+    pasta-mapped address reaches them): 9301 is listed as @container-host:9301, 9302 is not."""
     return subprocess.Popen([sys.executable, str(HERE / "remote_server_tcp.py"), "9301-9302"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
 
@@ -323,7 +324,7 @@ def main():
     keep = "--keep" in args
     names = [a for a in args if a not in ("--keep", "--multi")]
     tests = names if names else ([] if "--multi" in args else sorted(p.name for p in HERE.glob("agent_*_test.py")))
-    wsl_servers = start_wsl_servers()
+    container_host_servers = start_container_host_servers()
     try:
         if not gateway_running():
             sh(sys.executable, str(GATEWAY_DIR / "start-gateway.py"))
@@ -358,7 +359,7 @@ def main():
             print(f"{'PASS' if ok else 'FAIL'}  {test:<36} {result}")
         return 0 if all(ok for _, ok, _ in summary) else 1
     finally:
-        wsl_servers.terminate()
+        container_host_servers.terminate()
         if not keep:
             clean_up_files()
             stop_remote()

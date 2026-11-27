@@ -102,8 +102,8 @@ def build_harness(env: dict, harness: str, rebuild: bool):
         if not settings.is_file():
             sys.exit(f"ERROR: {settings} not found. Create it (an empty {{}} is enough).")
         if "packages" in json.loads(settings.read_text()):
-            sys.exit(f"ERROR: {settings} has \"packages\". Extensions are installed by the "
-                     "Containerfiles now (RUN pi install ...). Remove \"packages\" from it.")
+            log(f"NOTE: {settings} has \"packages\", which is ignored. Specify packages to "
+                "install in the Containerfile (RUN pi install ...) instead.")
         extra = ["--build-context", f"host-settings={pi_agent_dir}"]
     subprocess.run(["podman", "build", "--pull=never", *(["--no-cache"] if rebuild else []),
                     *extra, "-t", image, "-f", str(folder / "Containerfile"), str(folder)],

@@ -6,7 +6,7 @@ Result (2026-11-14, allowlists renamed to `.conf`, category files added): all 17
 
 Intermittent (2026-11-14): in one earlier run, the IPv6 tests that ran right after `agent_ipv6_disabled_test.py` failed. Their allowed connections timed out, and each passed when rerun. The next full run passed. Not yet explained.
 
-Result (2026-11-10): all 16 test files pass, 96 checks in total, plus 13 offline checks in `unit_domain_ports.py`. The two ICMP checks are skipped (see "Limits"). `agent_windows-host_test.py` needs the inference engine running on the Windows host.
+Result (2026-11-10): all 16 test files pass, 96 checks in total, plus 13 offline checks in `unit_domain_ports.py`. The two ICMP checks are skipped (see "Limits"). `agent_wsl-host_test.py` needs the inference engine running on the WSL host (Windows).
 
 Allowlist rule under test: every entry must name its ports. An entry without ports allows nothing.
 
@@ -40,9 +40,9 @@ remote container nrt-remote: 10.89.77.10, fd00:6e72:7400::10
 
 The second address pair is added with `ip addr add` (the container gets `NET_ADMIN`). The extra IPv6 address is marked deprecated (`preferred_lft 0`), so UDP replies keep coming from `fd00:6e72:7400::10`.
 
-`agent_windows-host_test.py` does not use the remote container. It calls the real inference engine on the Windows host through `<hostname>.local`.
+`agent_wsl-host_test.py` does not use the remote container. It calls the real inference engine on the WSL host (Windows) through `<hostname>.local`.
 
-`agent_wsl-host_test.py` uses two TCP servers that the runner starts on the WSL host itself (`remote_server_tcp.py 9301-9302`, listening on 0.0.0.0).
+`agent_container-host_test.py` uses two TCP servers that the runner starts on the container host itself (`remote_server_tcp.py 9301-9302`, listening on 0.0.0.0).
 
 The runner passes the names and addresses the gateway uses (from the gateway container's environment) to these two tests as arguments.
 
@@ -68,12 +68,12 @@ The multi-agent check starts two agents together, from two project folders it cr
 
 Each agent counts as one entry in the summary (10 checks each).
 
-### Why the servers do not run on the WSL host
+### Why the servers do not run on the container host
 
-The first plan was to run the servers on the WSL host. This did not work:
+The first plan was to run the servers on the container host. This did not work:
 
 - The gateway reaches the host only at `169.254.1.2` (`host.containers.internal`, provided by pasta). This address has no IPv6 equivalent.
-- The WSL host has no global IPv6 address, so IPv6 tests cannot reach it.
+- The container host has no global IPv6 address, so IPv6 tests cannot reach it.
 
 A separate container on a dual-stack podman network gives one test target for both IPv4 and IPv6.
 
@@ -94,7 +94,7 @@ A separate container on a dual-stack podman network gives one test target for bo
 [fd00:6e72:7400::10]:9201
 [fd00:6e72:7400::10]:9210-9212
 [fd00:6e72:7400::10]:9220,9222
-@wsl-host:9301
+@container-host:9301
 10.89.77.11
 [fd00:6e72:7400::11]
 ```
@@ -122,13 +122,13 @@ http.nrt.test:9463
 | `agent_ipv6_range-port_test.py` | `:9210-9212`: range allowed; 9209 and 9213 denied | 5 |
 | `agent_ipv6_multi-port_test.py` | `:9220,9222`: listed ports allowed; 9221 denied | 3 |
 | `agent_no-port-deny_test.py` | Entries without ports allow nothing: `noport.nrt.test`, `*.noport-wild.nrt.test`, `10.89.77.11`, `[fd00:6e72:7400::11]` are denied on every tested port. The same servers work where a port is listed (control) | 9 |
-| `agent_windows-host_test.py` | `/etc/hosts` holds only loopback names (`--no-hosts`); `<hostname>.local` resolves through the gateway to the Windows host; a real `GET http://<hostname>.local:8080/v1/models` returns the model (`@windows-host:8080` in the baseline); Windows host ports 8081, 445, 3389, 22 are denied | 7 |
-| `agent_wsl-host_test.py` | `host.containers.internal` and `host.docker.internal` resolve to the WSL host's stand-in address 198.18.0.2; `@wsl-host:9301` is allowed; 9302 and 22 are denied; the real address 169.254.1.2 does not work directly | 6 |
+| `agent_wsl-host_test.py` | `/etc/hosts` holds only loopback names (`--no-hosts`); `<hostname>.local` resolves through the gateway to the WSL host (Windows); a real `GET http://<hostname>.local:8080/v1/models` returns the model (`@wsl-host:8080` in the baseline); WSL host ports 8081, 445, 3389, 22 are denied | 7 |
+| `agent_container-host_test.py` | `host.containers.internal` and `host.docker.internal` resolve to the container host's stand-in address 198.18.0.2; `@container-host:9301` is allowed; 9302 and 22 are denied; the real address 169.254.1.2 does not work directly | 6 |
 | `agent_tunnel-bypass_test.py` | All traffic goes through the tunnel: default route is wg0; sending out of eth0 to the internet or Windows is refused; the podman bridge has no DNS server (`--disable-dns`) and refuses connections; the gateway does not answer on the agent network; 169.254.1.2 is not reachable; the agent user cannot change routes or take wg0 down | 11 |
 | `agent_domain_single-port_test.py` | `single.nrt.test:9443` allowed; wrong port, other domain and subdomain denied; `*.wild.nrt.test` allows `a.wild.nrt.test` but not `wild.nrt.test` | 6 |
 | `agent_domain_range-port_test.py` | `range.nrt.test:9450-9452`: range allowed; 9449 and 9453 denied; other domain denied | 6 |
 | `agent_domain_multi-port_test.py` | `multi.nrt.test:9460,9462`: listed ports allowed; 9461 denied; plain HTTP with Host header allowed and denied | 5 |
-| `agent_default-deny_test.py` | Everything unlisted is denied: unlisted ports, unlisted domains, the WSL host, the other agent, the gateway, the podman host network, example.com, 1.1.1.1. github.com (baseline allowlist) works as a control | 12 |
+| `agent_default-deny_test.py` | Everything unlisted is denied: unlisted ports, unlisted domains, the container host, the other agent, the gateway, the podman host network, example.com, 1.1.1.1. github.com (baseline allowlist) works as a control | 12 |
 | `agent_ipv6_disabled_test.py` | Agent started without `--ipv6`: an allowlisted IPv6 address is not reachable; IPv4 still works | 2 |
 | `agent_live-update_test.py` | A rule added while the agent runs takes effect, and removing it blocks the port again, without a restart. Each step must happen within 8 seconds | 3 |
 | `agent_category-files_test.py` | Category files and `allowed_domains.conf`, changed while the agent runs. The runner creates `allowed_domains.d/custom-test.conf` (`catfile.nrt.test:9443`) and `allowed_ips.d/custom-test.conf` (`10.89.77.10:9102`) in the project allowlist: both become allowed. Renaming them to `.conf.off` denies them, renaming back allows them again. A line `maintxt.nrt.test:9443` appended to `allowed_domains.conf` is allowed. Removing the files and restoring `allowed_domains.conf` denies all three. Each step must happen within 8 seconds | 15 |
@@ -144,7 +144,7 @@ http.nrt.test:9463
 | `remote_server_http.py` | Plain HTTP server; replies `https-ok <port> host=<Host>` |
 | `nrt_common.py` | Shared client checks (`tcp`, `udp`, `https`, `http`) and result output |
 | `run_network_tests.py` | Test runner (see "Test setup") |
-| `unit_domain_ports.py` | Offline check of the allowlist parsing in `controller.py`: ports for domains and IPs, entries without ports allow nothing, `@windows-host`, every generated rule has a port, category files (`allowed_*.d/*.conf` loaded; `.conf.off`, `.txt` and hidden files ignored). Needs no containers |
+| `unit_domain_ports.py` | Offline check of the allowlist parsing in `controller.py`: ports for domains and IPs, entries without ports allow nothing, `@wsl-host`, every generated rule has a port, category files (`allowed_*.d/*.conf` loaded; `.conf.off`, `.txt` and hidden files ignored). Needs no containers |
 | `diag_agent_probe.py` | Diagnostic: TCP probe to `host:port` arguments from inside the agent |
 | `bypass_egress_check.sh` | Manual check of `--bypass-egress` (no gateway): WSL services via `host.containers.internal` and via the default gateway, the Windows engine, the internet. Not part of `run_network_tests.py`. Result 2026-11-10: as designed (see `architecture.md`, section 10) |
 | `diag_udp6.sh` | Diagnostic: IPv6 UDP to the remote server right after agent start |
@@ -179,14 +179,14 @@ The egress image must be rebuilt after the `controller.py` changes. This was don
 
 In order of discovery:
 
-1. **Servers on the WSL host were not reachable.** The gateway reaches the host only at `169.254.1.2`, and there is no IPv6 path. Fix: run the servers in a separate dual-stack container (see "Test setup").
+1. **Servers on the container host were not reachable.** The gateway reaches the host only at `169.254.1.2`, and there is no IPv6 path. Fix: run the servers in a separate dual-stack container (see "Test setup").
 2. **HTTPS replies looked empty (test bug).** The client read only the first part of the reply, which contained the headers but not the body. Fix: read until the server closes the connection.
 3. **Tests failed after `--ipv6` was switched off or on (test bug).** The agent registered with new addresses, and the tests ran before the gateway had loaded them. Fix: the runner waits until the rule set contains the agent's current addresses.
 4. **sing-box did not load rule changes (gateway bug).** See "Live updates now take effect" above. This also explains the timing problems in item 3.
 5. **IPv6 UDP got no reply (test bug).** The IPv6 server bound to `::`, which also took the IPv4 port from the IPv4 server. Replies came from the wrong socket. Fix: the IPv6 servers set `IPV6_V6ONLY`.
 6. **IPv6 UDP got no reply again (test bug).** After the second address `fd00:6e72:7400::11` was added, the remote container sent UDP replies from it instead of `::10`, and the client dropped them. Fix: the extra address is marked deprecated (`preferred_lft 0`).
-7. **The inference engine refused the name `windows-host` (HTTP 403).** Strata accepts only Host names it knows, as protection against DNS rebinding. Final fix: the Windows host is `<hostname>.local`, which Strata accepts.
-8. **The WSL host was not reachable at 169.254.1.2 (gateway limitation).** sing-box's TUN drops link-local destinations before routing. Fix: agents get the stand-in address 198.18.0.2; sing-box rewrites it to 169.254.1.2 (`override_address`). The allowlist then matches the real address, so `@wsl-host` expands to 169.254.1.2.
+7. **The inference engine refused the name `windows-host` (HTTP 403).** Strata accepts only Host names it knows, as protection against DNS rebinding. Final fix: the WSL host is `<hostname>.local`, which Strata accepts.
+8. **The container host was not reachable at 169.254.1.2 (gateway limitation).** sing-box's TUN drops link-local destinations before routing. Fix: agents get the stand-in address 198.18.0.2; sing-box rewrites it to 169.254.1.2 (`override_address`). The allowlist then matches the real address, so `@container-host` expands to 169.254.1.2.
 9. **Podman's DNS server answered on every agent network.** It resolved container names such as `egress-gateway` at `10.90.N.1:53`. It did not forward internet names, but it was a second resolver. Fix: agent networks are created with `--disable-dns`. Found by `agent_tunnel-bypass_test.py`.
 10. **Allowlist changes were ignored after the test files were removed (gateway bug).** The gateway watched each project allowlist folder separately. When the runner removed the folder after a run and created it again in the next run, the old watch no longer worked, so live changes were missed. Fix: the gateway watches the whole `project-allowlist/` folder. Found by `agent_live-update_test.py`.
 
