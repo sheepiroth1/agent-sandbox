@@ -3,7 +3,6 @@
 #   pi/agent/models.json holds a real apiKey; track models.json.example instead.
 # =============================================================================
 pi/agent/auth.json
-pi/agent/models.json
 pi/agent/models-store.json
 pi/agent/trust.json
 pi/agent/web-search.json
