@@ -1,10 +1,24 @@
 {
-  "defaultProvider": "strata",
+  "defaultProvider": "strata-local-256k",
   "defaultModel": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-  "defaultThinkingLevel": "xhigh",
+  "defaultThinkingLevel": "medium",
+  "enabledModels": [
+    "strata-local-256k/qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+    "strata-local-204K/qwen3.8-flash-next-unsloth-ud-q4_k_xl"
+  ],
   "compaction": {
     "enabled": true,
-    "reserveTokens": 32768,
-    "keepRecentTokens": 32768
+    "reserveTokens": 16384,
+    "keepRecentTokens": 20000,
+    "modelOverrides": {
+      "strata-local-256k/qwen3.8-flash-next-unsloth-ud-q4_k_xl": {
+        "reserveTokens": 32768,
+        "keepRecentTokens": 24000
+      },
+      "strata-local-204K/qwen3.8-flash-next-unsloth-ud-q4_k_xl": {
+        "reserveTokens": 24576,
+        "keepRecentTokens": 20000
+      }
+    }
   }
 }
