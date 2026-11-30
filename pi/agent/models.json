@@ -3,7 +3,7 @@
     "strata-local-204K": {
       "baseUrl": "http://openet-pc.local:8080/v1",
       "api": "openai-completions",
-      "apiKey": "$STRATA-API-KEY",
+      "apiKey": "$STRATA_API_KEY",
       "compat": {
         "supportsDeveloperRole": false,
         "supportsReasoningEffort": true,
@@ -39,7 +39,7 @@
     "strata-local-256k": {
       "baseUrl": "http://openet-pc.local:8080/v1",
       "api": "openai-completions",
-      "apiKey": "$STRATA-API-KEY",
+      "apiKey": "$STRATA_API_KEY",
       "compat": {
         "supportsDeveloperRole": false,
         "supportsReasoningEffort": true,

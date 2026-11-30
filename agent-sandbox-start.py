@@ -605,8 +605,10 @@ def _parse_dotenv(path: Path) -> dict:
     Blank lines and lines starting with '#' are skipped. An optional leading
     'export ' is accepted. Values may be bare or wrapped in one layer of
     matching single/double quotes (no escape expansion, no shell variable
-    expansion, no inline comments). Malformed lines raise RuntimeError naming
-    file:line. Newlines never appear in values (each line is one entry)."""
+    expansion, no inline comments). Lines without '=' raise RuntimeError naming
+    file:line. Key names are not pattern-checked: any non-empty string left of
+    '=' is accepted (including hyphens, dots, etc.). Newlines never appear in
+    values (each line is one entry)."""
     result = {}
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
@@ -618,8 +620,6 @@ def _parse_dotenv(path: Path) -> dict:
             raise RuntimeError(f"{path}:{lineno}: malformed line (expected KEY=VALUE): {raw!r}")
         key, _, value = line.partition("=")
         key = key.strip()
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-            raise RuntimeError(f"{path}:{lineno}: invalid env key {key!r}")
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
@@ -671,6 +671,19 @@ def load_secrets(env: dict, args, project_dir: Path):
                     f"{path}; resolve the duplicate.")
             merged[key] = value
             sources[key] = path
+
+    if merged:
+        # Log the env-var names being passed to the container (values are never
+        # logged). Grouped by source file so it is clear where each came from.
+        by_source: dict[Path, list[str]] = {}
+        for key, src in sources.items():
+            by_source.setdefault(src, []).append(key)
+        parts = []
+        for src in (harness_file, project_file):
+            keys = by_source.get(src)
+            if keys:
+                parts.append(f"{src}({', '.join(sorted(keys))})")
+        log("Secrets env vars: " + "; ".join(parts))
 
     if example_file.is_file():
         for key in _parse_dotenv(example_file):
