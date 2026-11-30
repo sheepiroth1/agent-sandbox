@@ -1,0 +1,76 @@
+{
+  "providers": {
+    "strata-local-204K": {
+      "baseUrl": "http://openet-pc.local:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "$STRATA-API-KEY",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "thinkingLevelMap": {
+          "off": "none",
+          "minimal": null,
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": null,
+          "max": null
+        }
+      },
+      "models": [
+        {
+          "id": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+          "name": "Qwen3.8-Flash-Next (204K)",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 204800,
+          "maxTokens": 16384,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    },
+    "strata-local-256k": {
+      "baseUrl": "http://openet-pc.local:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "$STRATA-API-KEY",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "thinkingLevelMap": {
+          "off": "none",
+          "minimal": null,
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": null,
+          "max": null
+        }
+      },
+      "models": [
+        {
+          "id": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
+          "name": "Qwen3.8-Flash-Next (262K)",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    }
+  }
+}
