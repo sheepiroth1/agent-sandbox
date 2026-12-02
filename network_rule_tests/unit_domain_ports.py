@@ -12,7 +12,7 @@ import types
 from pathlib import Path
 
 # Importing controller.py would leave __pycache__/ in egress/gateway/scripts/,
-# which makes image-build/egress/build.sh fail (it copies files only).
+# which makes image_build/egress/build.sh fail (it copies files only).
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,7 +58,8 @@ for kind in ("domains", "ips"):
 (tmp / "proj/agent1/allowed_ips.d/proj-ip.conf").write_text("198.51.100.1:2222\n")
 
 agents = [{"id": "agent1", "project": "agent1", "wg_address": "10.100.0.9", "wg_public_key": "x", "wg6_address": None}]
-c.write_combined_rule_set(agents, c.compile_policies(agents))
+policies = c.compile_policies(agents)
+c.sl.write_rule_set(agents, policies, tmp / "rt" / "rules")
 rules = json.loads((tmp / "rt/rules/agent-allow.json").read_text())["rules"]
 for r in rules:
     print(json.dumps(r))
