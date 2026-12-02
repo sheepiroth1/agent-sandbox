@@ -24,8 +24,8 @@ COLS = ["SOURCE", "ENTRY", "PORTS", "CATEGORY", "OVERLAP"]
 @dataclass
 class _DisplayRow:
     bound_idx: int
-    rule: al.Rule | None   # None on a collapsed multi-bound (union row)
-    arrow: str             # ">" | "v" | " "
+    rule: al.Rule
+    arrow: str  # ">" | "v" | " "
 
 
 def _col_value(r: al.Rule, col: str, all_rules: list[al.Rule]) -> str:
@@ -198,17 +198,12 @@ class NetworkRules(DataTable):
                 )
                 for i, r in enumerate(members):
                     arrow = "v" if i == 0 else " "
-                    self._add_member_row(bi, b, r, arrow, all_rules)
+                    self._add_row(bi, b, r, arrow, all_rules)
                     if keep_bound == bi and i == 0:
                         target_row = len(self._row_map) - 1
-            elif b.is_multi:
-                # Collapsed multi-bound: show the union (effective merged rule).
-                self._add_union_row(bi, b, all_rules)
-                if keep_bound == bi:
-                    target_row = len(self._row_map) - 1
             else:
-                # Singleton: ordinary member row.
-                self._add_member_row(bi, b, b.superset, " ", all_rules)
+                arrow = ">" if b.is_multi else " "
+                self._add_row(bi, b, b.superset, arrow, all_rules)
                 if keep_bound == bi:
                     target_row = len(self._row_map) - 1
         if target_row is None:
@@ -219,22 +214,13 @@ class NetworkRules(DataTable):
             except Exception:
                 self.cursor_row = target_row
 
-    def _add_member_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
-                        all_rules: list[al.Rule]) -> None:
+    def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
+                 all_rules: list[al.Rule]) -> None:
         src = "[dim]baseline[/dim]" if r.source == "baseline" else "project"
         cat = r.category or "-"
         ov = al.overlap_for(r, all_rules)
         self.add_row(arrow, src, r.host, r.ports or "-", cat, ov)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
-
-    def _add_union_row(self, bi: int, b: al.Bound,
-                       all_rules: list[al.Rule]) -> None:
-        # Collapsed bound: the union (most-permissive / effective merged rule).
-        src = b.sources.replace("baseline", "[dim]baseline[/dim]")
-        cat = b.category or "-"
-        ov = al.overlap_for(b.superset, all_rules)
-        self.add_row(">", src, b.superset.host, b.union_ports, cat, ov)
-        self._row_map.append(_DisplayRow(bound_idx=bi, rule=None, arrow=">"))
 
     # ---- selection / navigation ----
 
@@ -261,20 +247,6 @@ class NetworkRules(DataTable):
             return
         self._expanded.add(b.id)
         self._render(keep_bound=dr.bound_idx)
-
-    def _expand_for_edit(self) -> bool:
-        """If the cursor is on a collapsed multi-bound, expand it for editing.
-        Returns True if expanded (caller should not proceed with the edit)."""
-        dr = self._current_row()
-        if not dr or dr.rule is not None:
-            return False
-        b = self._bounds[dr.bound_idx]
-        if b.is_multi and b.id not in self._expanded:
-            self._expanded.add(b.id)
-            self._render(keep_bound=dr.bound_idx)
-            self.app.notify("bound expanded — select a member to edit", severity="information")
-            return True
-        return False
 
     def action_collapse(self) -> None:
         dr = self._current_row()
@@ -314,8 +286,6 @@ class NetworkRules(DataTable):
         self.app.push_screen(RuleFormScreen(self._project_id, on_save=on_save))
 
     def action_edit_rule(self) -> None:
-        if self._expand_for_edit():
-            return
         r = self.selected_rule()
         if r is None or r.source != "project":
             self.app.notify("only project rows are editable here (press g for global)",
@@ -336,8 +306,6 @@ class NetworkRules(DataTable):
                                             ports=ports, editing=True, on_save=on_save))
 
     def action_delete_rule(self) -> None:
-        if self._expand_for_edit():
-            return
         r = self.selected_rule()
         if r is None or r.source != "project":
             self.app.notify("only project rows are editable here (press g for global)",
