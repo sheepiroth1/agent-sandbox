@@ -55,6 +55,9 @@ egress/squidproxy/runtime/
 # =============================================================================
 image_build/project_layer/--*/
 
+# Per-project allowlists (generated/runtime, one dir per project-id under project_rules/)
+network_rules/project_rules/--*/
+
 # =============================================================================
 # Build artifacts & dependencies
 # =============================================================================
