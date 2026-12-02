@@ -26,8 +26,41 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import idna
-import validators
+# Domain validation prefers the `idna` + `validators` libraries (pinned in the
+# gateway image and the TUI venv). When they are not importable (e.g. running
+# network_rule_tests with bare host python3), fall back to stdlib equivalents so
+# the merge logic — and the union-semantics oracle — stays host-runnable. The
+# fallback matches the original controller.py semantics.
+try:
+    import idna as _idna
+
+    _IDNAError = _idna.IDNAError
+
+    def _idna_encode(domain: str) -> str:
+        return _idna.encode(domain).decode("ascii")
+except ImportError:  # pragma: no cover - exercised only on bare host python3
+    _IDNAError = UnicodeError
+
+    def _idna_encode(domain: str) -> str:
+        return domain.encode("idna").decode("ascii")
+
+try:
+    import validators as _validators
+
+    def _domain_valid(domain: str) -> bool:
+        return bool(_validators.domain(domain))
+except ImportError:  # pragma: no cover
+    import re as _re
+
+    _LABEL = _re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
+
+    def _domain_valid(domain: str) -> bool:
+        if not domain or len(domain) > 253:
+            return False
+        labels = domain.split(".")
+        if any(not l or len(l) > 63 for l in labels):
+            return False
+        return all(_LABEL.fullmatch(l) for l in labels)
 
 log = logging.getLogger("allowlist-core")
 
@@ -87,12 +120,12 @@ def normalize_domain(value: str):
     if not domain:
         raise ValueError("Empty domain")
     try:
-        domain = idna.encode(domain).decode("ascii")
-    except idna.IDNAError:
+        domain = _idna_encode(domain)
+    except _IDNAError:
         raise ValueError(f"Invalid internationalized domain: {value}")
     if len(domain) > 253:
         raise ValueError(f"Domain too long: {value}")
-    if not validators.domain(domain):
+    if not _domain_valid(domain):
         raise ValueError(f"Invalid domain: {value}")
     return ("suffix" if wildcard else "exact", domain)
 
