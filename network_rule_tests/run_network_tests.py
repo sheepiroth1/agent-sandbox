@@ -20,6 +20,7 @@ Usage: run_network_tests.py [--keep] [--multi] [TEST_FILE ...]
   --multi: only the multi-agent check
 """
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -349,11 +350,60 @@ def start_container_host_servers():
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
 
 
+# Single source of truth for which test filenames get a dynamic handler.
+# A test is "dynamic" iff one of these keywords is in its filename. Both the
+# startup drift check (validate_dispatch) and the runtime dispatch in main()
+# read this, so they cannot drift from each other.
+DYNAMIC_HANDLERS = (
+    ("live_update", run_live_update),
+    ("category_files", run_category_files),
+)
+
+# Matches a print() that emits a WAITING_FOR_* marker, covering both literal
+# and f/r-string forms: print("WAITING_FOR_ADD"...) / print(f"WAITING_FOR_{x}"...).
+# We match only the prefix (not the marker name) so f-string interpolation like
+# {marker} after the prefix is still detected.
+_MARKER_PRINT_RE = re.compile(r'print\(\s*[frbu]*["\']WAITING_FOR_')
+
+
+def validate_dispatch():
+    """Static check, run before any test: catch dispatch/filename drift early.
+
+    Contract: an agent_*_test.py is dynamic iff its filename contains a
+    DYNAMIC_HANDLERS keyword, iff it prints WAITING_FOR_* markers its handler
+    acts on. A rename that changes the separator (e.g. -→_) breaks the keyword
+    match and would silently route a marker-emitting test to the static path —
+    the exact failure that once looked like a sing-box reload bug. Fail fast,
+    with the real cause, before starting the gateway or any agent.
+    """
+    keywords = [kw for kw, _ in DYNAMIC_HANDLERS]
+    problems = []
+    for path in sorted(HERE.glob("agent_*_test.py")):
+        test = path.name
+        src = path.read_text(errors="replace")
+        emits_markers = bool(_MARKER_PRINT_RE.search(src))
+        is_dynamic = any(kw in test for kw in keywords)
+        if emits_markers and not is_dynamic:
+            problems.append(
+                f"{test}: prints WAITING_FOR_* markers but no dispatch keyword "
+                f"({keywords}) is in its filename — it would run as a static test "
+                f"and its markers would be ignored. Fix the keyword or the filename.")
+        elif is_dynamic and not emits_markers:
+            problems.append(
+                f"{test}: matched a dispatch keyword but prints no WAITING_FOR_* "
+                f"markers — the handler would wait for markers that never arrive.")
+    if problems:
+        raise SystemExit(
+            "run_network_tests: dispatch/file drift detected (rename or keyword "
+            "mismatch):\n  " + "\n  ".join(problems))
+
+
 def main():
     args = sys.argv[1:]
     keep = "--keep" in args
     names = [a for a in args if a not in ("--keep", "--multi")]
     tests = names if names else ([] if "--multi" in args else sorted(p.name for p in HERE.glob("agent_*_test.py")))
+    validate_dispatch()  # fail fast on dispatch/filename drift before starting anything
     container_host_servers = start_container_host_servers()
     try:
         if not gateway_running():
@@ -366,21 +416,18 @@ def main():
             print(f"\n===== {test}", flush=True)
             ipv6 = "ipv6_disabled" not in test
             # Dynamic tests stream the agent's stdout and act on WAITING_FOR_*
-            # markers mid-run. The keyword match is on the filename, so a
-            # rename that changes the separator (e.g. -→_) silently breaks
-            # dispatch and the test falls through to the static path below —
-            # where the markers are printed but nobody acts on them, which
-            # looks like a sing-box reload failure. The safety net after the
-            # run catches that case loudly.
-            dynamic = True
-            if "live_update" in test:
-                print("[runner] dispatched: live_update handler", flush=True)
-                run = run_live_update(test)
-            elif "category_files" in test:
-                print("[runner] dispatched: category_files handler", flush=True)
-                run = run_category_files(test)
+            # markers mid-run. Dispatch is driven by DYNAMIC_HANDLERS (single
+            # source of truth, also used by validate_dispatch). A rename that
+            # changes the separator (e.g. -→_) would break the keyword match
+            # and silently route a marker-emitting test to the static path —
+            # validate_dispatch catches that at startup; the safety net below
+            # is the runtime backstop in case a test prints markers another way.
+            handler = next((fn for kw, fn in DYNAMIC_HANDLERS if kw in test), None)
+            dynamic = handler is not None
+            if dynamic:
+                print(f"[runner] dispatched: {handler.__name__}", flush=True)
+                run = handler(test)
             else:
-                dynamic = False
                 run = start_agent("python3", test, *test_args(test), ipv6=ipv6)
             if not dynamic:
                 unhandled = [l.strip() for l in run.stdout.splitlines()
