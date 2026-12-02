@@ -1,5 +1,5 @@
 """Project image: name, freshness check and build. Shared by
-image-build/build-sandbox-image.py (builds it) and agent-sandbox-start.py (only
+image-build/build_sandbox_image.py (builds it) and agent_sandbox_start.py (only
 checks that the up-to-date image exists, never builds).
 
 A project image is built from PROJECT_LAYER_DIR/<project-id>/Containerfile on

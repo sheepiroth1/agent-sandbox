@@ -24,7 +24,7 @@ else:
     print(f"delay={sys.argv[1]}s: NO reply after 8 sends")
 PY
 for delay in 0 1 0 1 0 1; do
-  python3 ../agent-sandbox-start.py --harness pi --bypass-sandbox-dir-check --ipv6 --exec "python3 diag_udp6_probe.py $delay" 2>&1 | grep -v '^\[agent\]'
+  python3 ../agent_sandbox_start.py --harness pi --bypass-sandbox-dir-check --ipv6 --exec "python3 diag_udp6_probe.py $delay" 2>&1 | grep -v '^\[agent\]'
 done
 echo "== gateway neighbor entry for remote"
 podman exec egress-gateway ip -6 neigh show fd00:6e72:7400::10

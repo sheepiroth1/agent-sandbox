@@ -80,7 +80,7 @@ COPY --from=host-settings settings.json /tmp/host-settings.json
 RUN <merge /tmp/host-settings.json into /opt/pi-agent/settings.json, keep "packages">
 ```
 
-`build-sandbox-image.py` passes the host file with
+`build_sandbox_image.py` passes the host file with
 `--build-context host-settings=<harness>/agent` (podman 5.7 supports it), so
 `pi/agent/` does not have to be inside `harness-layer/pi/`.
 
@@ -254,15 +254,15 @@ architecture.md for the signal handling.
 | File | Change |
 |---|---|
 | `image-build/harness-layer/pi/Containerfile` | `ENV PI_CODING_AGENT_DIR=/opt/pi-agent`; the current extensions as `RUN pi install ...`; merge of the host settings last; ownership and `chmod` as above |
-| `image-build/project-layer/Containerfile.example` | example `RUN pi install npm:...` line. Fix the comment: AGENT_IMAGE is passed by `build-sandbox-image.py`, not `agent-sandbox-start.py` |
-| `image-build/build-sandbox-image.py` | `--build-context host-settings=<harness>/agent` for the harness build |
-| `agent-sandbox-start.py` | `CONTAINER_AGENT_DIR = /opt/pi-agent`; single-entry mounts instead of temp-files plus read-only entries; drop the placeholder and temp-files code; stop if the host settings.json has `packages` (would be ignored) |
+| `image-build/project-layer/Containerfile.example` | example `RUN pi install npm:...` line. Fix the comment: AGENT_IMAGE is passed by `build_sandbox_image.py`, not `agent_sandbox_start.py` |
+| `image-build/build_sandbox_image.py` | `--build-context host-settings=<harness>/agent` for the harness build |
+| `agent_sandbox_start.py` | `CONTAINER_AGENT_DIR = /opt/pi-agent`; single-entry mounts instead of temp-files plus read-only entries; drop the placeholder and temp-files code; stop if the host settings.json has `packages` (would be ignored) |
 | `pi/agent/settings.json` | remove `packages`, `lastChangelogVersion`, `extensionChangelogVersions` (they come from the image now) |
 | `pi/agent/npm/`, `git/`, `bin/`, `tmp/`, `pi-web-access/` | delete (`npm/` is 259 MB) |
 | `project-mounts/<id>/pi/temp-files/` | no longer used; delete after migration (move `models-store.json` to `project-mounts/<id>/home//harness-store/` if it is listed in `pi/persist.conf`) |
 | `pi/persist.conf` | new: entries of `/opt/pi-agent` to keep per project in HOME (empty by default) |
-| `agent-sandbox-start.py` (persist) | read and check `pi/persist.conf`; create folder entries in `project-mounts/<id>/home//harness-store/`; pass the list to the container |
-| entrypoint in `agent-sandbox-start.py` | at start: symlinks `/opt/pi-agent/<entry>` -> `/harness-store/<entry>`; at exit: report what was written in `/opt/pi-agent` and not kept |
+| `agent_sandbox_start.py` (persist) | read and check `pi/persist.conf`; create folder entries in `project-mounts/<id>/home//harness-store/`; pass the list to the container |
+| entrypoint in `agent_sandbox_start.py` | at start: symlinks `/opt/pi-agent/<entry>` -> `/harness-store/<entry>`; at exit: report what was written in `/opt/pi-agent` and not kept |
 | `README.md`, `architecture.md` | how to add an extension; `/opt/pi-agent`; the new mounts table; settings changes need a rebuild; the tree |
 | `pi/agent/APPEND_SYSTEM.md` | update the paths table (`~/.pi/agent` -> `/opt/pi-agent`, what is kept) |
 
@@ -272,7 +272,7 @@ Add or remove an extension:
 
 1. Edit `image-build/harness-layer/pi/Containerfile` (every project) or
    `image-build/project-layer/<project-id>/Containerfile` (one project).
-2. `image-build/build-sandbox-image.py --harness pi [--project <dir>]`
+2. `image-build/build_sandbox_image.py --harness pi [--project <dir>]`
 3. Start the container again.
 
 Change the model, theme or other preferences:

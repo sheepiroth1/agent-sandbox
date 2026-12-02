@@ -3,7 +3,7 @@
 # runtime (Node, Python, ...) and tools.
 FROM docker.io/library/debian:bookworm-slim
 
-# wireguard-tools and iproute2: tunnel setup (agent-wg-up). ca-certificates:
+# wireguard-tools and iproute2: tunnel setup (agent_wg_up). ca-certificates:
 # TLS for every harness. util-linux provides setpriv, which drops root to the
 # host user at start.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -14,8 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY packages/boringtun-cli /usr/local/bin/boringtun-cli
-COPY agent-base/agent-wg-up.sh /usr/local/bin/agent-wg-up
-RUN chmod +x /usr/local/bin/boringtun-cli /usr/local/bin/agent-wg-up
+COPY agent-base/agent_wg_up.sh /usr/local/bin/agent_wg_up
+RUN chmod +x /usr/local/bin/boringtun-cli /usr/local/bin/agent_wg_up
 
 # No user is created here: the start script adds the host user (name, UID,
 # HOME path) to /etc/passwd at run time and mounts the project's HOME there.

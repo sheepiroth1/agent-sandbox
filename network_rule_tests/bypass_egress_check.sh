@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual check of agent-sandbox-start.py --bypass-egress (plain podman networking, no gateway).
+# Manual check of agent_sandbox_start.py --bypass-egress (plain podman networking, no gateway).
 # Starts two web servers on the WSL host (one on 0.0.0.0, one on 127.0.0.1), then probes
 # from a --bypass-egress agent. Run from anywhere: bash bypass_egress_check.sh
 set -u
@@ -41,4 +41,4 @@ for label, host, port in (
     print(f"{label:<55} -> {probe(host, port)}")
 PY
 cd "$HERE"
-python3 "$A/agent-sandbox-start.py" --harness pi --bypass-sandbox-dir-check --bypass-egress --exec "python3 _bypass_probe.py" </dev/null
+python3 "$A/agent_sandbox_start.py" --harness pi --bypass-sandbox-dir-check --bypass-egress --exec "python3 _bypass_probe.py" </dev/null

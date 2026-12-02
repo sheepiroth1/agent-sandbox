@@ -15,17 +15,19 @@ import time
 from pathlib import Path
 
 # Shared allowlist merge core (parsers / loaders / union-merge / conflict
-# detection). Sibling layout on host: egress/sing-box/scripts/allowlist_core.py;
-# in the gateway container both files are flattened into /opt/gateway/scripts/.
+# detection). Sibling layout on host: egress/sing-box/scripts/merge_allowlist.py;
+# in the gateway container all scripts are flattened into /opt/gateway/scripts/.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-# Host layout: egress/gateway/scripts/ -> egress/sing-box/scripts/ (up two, then in).
-_EGRESS = os.path.dirname(os.path.dirname(_HERE))
-_SIBLING = os.path.join(_EGRESS, "sing-box", "scripts")
-if os.path.isdir(_SIBLING) and _SIBLING not in sys.path:
-    sys.path.insert(0, _SIBLING)
-import allowlist_core as ac
+# Host layout: egress/gateway/scripts/ -> repo/helper-scripts (merge_allowlist)
+# and repo/egress/sing-box/scripts (singbox_loader).
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+for _sub in (os.path.join(_REPO, "helper-scripts"),
+             os.path.join(_REPO, "egress", "sing-box", "scripts")):
+    if os.path.isdir(_sub) and _sub not in sys.path:
+        sys.path.insert(0, _sub)
+import merge_allowlist as ac
 import singbox_loader as sl
 
 from watchdog.observers import Observer
@@ -33,8 +35,8 @@ from watchdog.events import FileSystemEventHandler
 
 
 AGENTS_FILE = Path(os.getenv("AGENTS_FILE", "/etc/egress/agents.json"))
-BASELINE_DIR = Path(os.getenv("BASELINE_DIR", "/etc/egress/baseline-allowlist"))
-PROJECT_DIR = Path(os.getenv("PROJECT_DIR", "/etc/egress/project-allowlist"))
+BASELINE_DIR = Path(os.getenv("BASELINE_DIR", "/etc/egress/global_rules"))
+PROJECT_DIR = Path(os.getenv("PROJECT_DIR", "/etc/egress/project_rules"))
 MERGED_DIR = Path(os.getenv("MERGED_DIR", "/etc/egress/merged"))
 RUNTIME_DIR = Path(os.getenv("RUNTIME_DIR", "/var/lib/egress"))
 WG_KEYS_DIR = Path(os.getenv("WG_KEYS_DIR", "/etc/egress/wg-keys"))
@@ -48,7 +50,7 @@ WG6_GATEWAY_IP = os.getenv("WG6_GATEWAY_IP", "fd10:100::1")
 WG6_SUBNET = os.getenv("WG6_SUBNET", "fd10:100::/64")
 SINGBOX_DNS_SERVER = os.getenv("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
 AGENT_NET_PREFIX = os.getenv("AGENT_NET_PREFIX", "10.90")
-# Local hosts the agents may reach, all set by start-gateway.py (empty when unknown).
+# Local hosts the agents may reach, all set by start_gateway.py (empty when unknown).
 # Each has an allowlist keyword (replaced by the address) and DNS names the gateway
 # answers. Agents run with --no-hosts, so these answers are the only mapping.
 # CONTAINER_HOST: ip or domain name of the host running the container (the podman
@@ -70,7 +72,7 @@ def agent_address(real):
     return CONTAINER_HOST_AGENT_IP if real and ipaddress.ip_address(real).is_link_local else real
 
 
-# @container-host / @wsl-host keyword table (shared with allowlist_core so the
+# @container-host / @wsl-host keyword table (shared with merge_allowlist so the
 # merge/load logic is identical). Computed from the same env vars.
 LOCAL_HOSTS = ac.LOCAL_HOSTS
 # Stand-in address -> real address. sing-box rewrites the destination first; the
@@ -153,7 +155,7 @@ def load_agents():
 
 
 def compile_project_policy(project):
-    """Merge baseline+project (allowlist_core) and format for sing-box (singbox_loader).
+    """Merge baseline+project (merge_allowlist) and format for sing-box (singbox_loader).
     Thin delegator: the merge is pure union (most-permissive); the source-tagged
     accounting is retained in the MergedResult. Behavior identical to the
     inlined version (unit_union_merge.py oracle passes)."""
@@ -318,13 +320,13 @@ def setup_wireguard(agents):
     subprocess.run(["wg", "setconf", "wg0", str(conf_path)], check=True)
     subprocess.run(["ip", "link", "set", "wg0", "up"], check=True)
 
-    # /proc/sys is read-only in the container; start-gateway.py sets these via --sysctl.
+    # /proc/sys is read-only in the container; start_gateway.py sets these via --sysctl.
     knobs = ["/proc/sys/net/ipv4/ip_forward"]
     if HAS_IPV6:
         knobs.append("/proc/sys/net/ipv6/conf/all/forwarding")
     for knob in knobs:
         if Path(knob).read_text().strip() != "1":
-            raise RuntimeError(f"{knob} is not 1; start the gateway with start-gateway.py (sets --sysctl)")
+            raise RuntimeError(f"{knob} is not 1; start the gateway with start_gateway.py (sets --sysctl)")
 
     conf_path.unlink()
     log.info("WireGuard interface wg0 (boringtun) configured with %d peer(s)", len(agents))
@@ -434,7 +436,7 @@ class PolicyChangeHandler(FileSystemEventHandler):
 
 
 def start_watcher():
-    # The whole project-allowlist folder is watched, not one folder per project:
+    # The whole project_rules folder is watched, not one folder per project:
     # a watch on a project folder stops working when that folder is removed and
     # created again, and new projects need no new watch.
     handler = PolicyChangeHandler()

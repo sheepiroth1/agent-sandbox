@@ -8,18 +8,18 @@ and drives the existing scripts — it adds **no new runtime contracts**.
 
 - **Reuse, don't duplicate.** Import the existing modules instead of
   re-parsing. Make them importable via `sys.path` shims rooted at the repo
-  (same pattern `agent-sandbox-start.py` uses for `helper-scripts/project_image.py`).
+  (same pattern `agent_sandbox_start.py` uses for `helper-scripts/project_image.py`).
   - `helper-scripts/project_image.py` → `project_identity`, `containerfile`,
     `expected_image`, `repository`, `_image_id`.
-  - `agent-sandbox-start.py` → `inside_sandbox_dir`, `load_paths_env`,
+  - `agent_sandbox_start.py` → `inside_sandbox_dir`, `load_paths_env`,
     `AGENT_DIR_NOT_READ_ONLY`, the mount-args logic, container-name pattern.
     (It's a script, not a package — import via `importlib.util.spec_from_file_location`
     or add its dir to `sys.path`; guard its `main()` under `if __name__`.)
-  - `egress/sing-box/scripts/merge-allowlists.py` → `normalize_domain`,
+  - `egress/sing-box/scripts/merge_allowlist.py` → `normalize_domain`,
     `parse_port_spec`, `parse_ip_port_entry`, `load_domain_set`,
     `load_ip_port_set`, `detect_domain_conflicts`, `detect_ip_conflicts`,
     `format_port_spec`.
-- **Don't break the gateway.** `merge-allowlists.py`'s merged output is read by
+- **Don't break the gateway.** `merge_allowlist.py`'s merged output is read by
   `egress/gateway/scripts/controller.py`. **Do not change the merged file
   format.** For the per-project `SOURCE` column / 2-row entries, compute source
   **in the TUI** by loading baseline + project sets independently with the
@@ -34,7 +34,7 @@ and drives the existing scripts — it adds **no new runtime contracts**.
   green, `blocked` = red, status icons ▶/■/● in color. Count badges max 3 chars
   (`99+`).
 - **Shell out for actions.** Starting a sandbox, building images, gateway
-  start/stop, `gc-instances` → run the existing scripts as subprocesses. The TUI
+  start/stop, `gc_instances` → run the existing scripts as subprocesses. The TUI
   never reimplements them.
 
 ## 1. Project layout
@@ -57,7 +57,7 @@ tui/
       images.py               # image inventory, freshness, build/rebuild, cascade set
       logs.py                 # per-sandbox egress log tail
       mounts.py               # derive mount table from start-script logic
-      admin.py                # gateway/gc-instances/prune subprocess wrappers
+      admin.py                # gateway/gc_instances/prune subprocess wrappers
     screens/
       main_layout.py          # sandbox list + right tabs (Network Log default)
       network_log.py
@@ -100,7 +100,7 @@ line. Must launch with `./agent-sandbox` and show the empty shell. Smoke-test:
 `~/.config/agent-sandbox/`). Populate the list from the cache + existing
 `project-mounts/<id>/` dirs. Status icons ▶/■/● via `podman inspect` of the
 container name (`<project>-<harness>-<instance>`). `enter` = start (shell out
-to `agent-sandbox-start.py` with cwd=project_path + stored flags; auto-build
+to `agent_sandbox_start.py` with cwd=project_path + stored flags; auto-build
 handled by the start script), then hand the terminal tty over (suspend TUI,
 run subprocess in foreground, redraw on return). `stop`/`info` via podman.
 `exec` does **not** hand the tty over: it copies the `podman exec -it
@@ -144,7 +144,7 @@ duplicates); `type` domain/ip/ip-cidr. Write-back preserves comments
 
 **M5 — Mounts tab.**
 `controllers/mounts.py`: derive the mount table from
-`agent-sandbox-start.py`'s `mount_args` construction + entrypoint persist-link
+`agent_sandbox_start.py`'s `mount_args` construction + entrypoint persist-link
 loop (`pi/persist.conf` + per-project `persist.conf`). Columns: CONTAINER PATH
 / HOST SOURCE / MODE / TYPE / single `*` persist flag. `/` filters.
 
@@ -153,7 +153,7 @@ loop (`pi/persist.conf` + per-project `persist.conf`). Columns: CONTAINER PATH
 `project_image.expected_image()` vs `podman image inspect`. `DataTable` in two
 sections: compulsory (agent-base / `<harness>` / egress-gateway) then
 project-level. In-focus row bold. Keys `b:build`, `r:rebuild`,
-`R:rebuild all stale`, `l:view log`. Build/rebuild → `build-sandbox-image.py`
+`R:rebuild all stale`, `l:view log`. Build/rebuild → `build_sandbox_image.py`
 subprocess. **Cascade confirmation dialog**: on build/rebuild/delete of an image
 with child layers, pop a dialog listing only affected child images (derive from
 layering: harness `FROM agent-base`; project `FROM <harness>`); omit
@@ -171,7 +171,7 @@ below the form; `enter:create` dims on error. `enter:create` registers profile
 + starts (auto-build) + hands tty over.
 
 **M8 — Admin `:` commands + polish.**
-`controllers/admin.py`: `:build …`, `:gateway start/stop/restart`, `:gc-instances`,
+`controllers/admin.py`: `:build …`, `:gateway start/stop/restart`, `:gc_instances`,
 `:image prune`, `:status` — subprocess wrappers, inline confirm for destructive.
 Top-right gateway indicator (`podman inspect egress-gateway`). Final polish
 pass: alignment, colors, bold focus, `99+` caps, new-count badge clear-on-view,

@@ -29,9 +29,9 @@ and deleting applies to **project rows only**; baseline rows are view-only
 
 ## Prerequisite: source tracking in the merge
 
-The merged rule set is a union, so today `merge-allowlists.py` cannot tell
+The merged rule set is a union, so today `merge_allowlist.py` cannot tell
 which entries came from baseline vs project. **Design requirement:** extend
-`merge-allowlists.py` so each merged entry carries its source(s) —
+`merge_allowlist.py` so each merged entry carries its source(s) —
 `baseline`, `project`, or `both`. The TUI reads that to render the `SOURCE`
 column and the 2-row merged entries below. (Not implemented in this design
 pass.)
@@ -149,7 +149,7 @@ with its type; adding is always allowed.
   `port, ip`) and the overlapping entry; `overlap: -` when none.
 - Adding is **never blocked** — overlap is informational only (union merge has
   no impact). `enter:save` appends to
-  `project-allowlist/<id>/allowed_domains.conf` (comments preserved), the list
+  `project_rules/<id>/allowed_domains.conf` (comments preserved), the list
   refreshes, and the merge/source/overlap recompute.
 
 ---

@@ -1,13 +1,13 @@
 """sing-box output formatting + writing.
 
 The only module that knows sing-box's rule/file schema. Turns a
-``allowlist_core.MergedResult`` into:
+``merge_allowlist.MergedResult`` into:
 - the merged allowlist ``.conf`` files (``write_merged_files``), and
 - the ``agent-allow.json`` rule set sing-box watches (``write_rule_set``).
 
-Sing-box-agnostic merge logic lives in ``allowlist_core``; if another stack
+Sing-box-agnostic merge logic lives in ``merge_allowlist``; if another stack
 were used it would get its own loader. ``controller.py`` (the daemon) calls
-``allowlist_core.merge`` then this module to regenerate outputs on a change.
+``merge_allowlist.merge`` then this module to regenerate outputs on a change.
 """
 from __future__ import annotations
 
@@ -18,9 +18,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-# allowlist_core is a sibling (egress/sing-box/scripts/).
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import allowlist_core as ac
+# merge_allowlist lives in helper-scripts/ (host) and is a flat sibling in the
+# gateway container (/opt/gateway/scripts/). Add both to sys.path.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+_HELP = os.path.join(_REPO, "helper-scripts")
+if os.path.isdir(_HELP) and _HELP not in sys.path:
+    sys.path.insert(0, _HELP)
+import merge_allowlist as ac
 
 
 # ---- file-write helpers (used for sing-box watched outputs) ----

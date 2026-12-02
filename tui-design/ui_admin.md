@@ -34,13 +34,13 @@ All commands shell out to existing scripts — no new operations.
 
 | Command | Runs | Notes |
 |---|---|---|
-| `:build agent-base` | `build-sandbox-image.py --agent-base` | cascades staleness to every harness/project image |
-| `:build harness <h>` | `build-sandbox-image.py --harness <h>` | |
-| `:build project <id>` | `build-sandbox-image.py --harness pi --project <id>` | |
-| `:gateway start` | `egress/gateway/start-gateway.py` | |
-| `:gateway stop` | `egress/gateway/stop-gateway.sh` | confirms inline |
+| `:build agent-base` | `build_sandbox_image.py --agent-base` | cascades staleness to every harness/project image |
+| `:build harness <h>` | `build_sandbox_image.py --harness <h>` | |
+| `:build project <id>` | `build_sandbox_image.py --harness pi --project <id>` | |
+| `:gateway start` | `egress/gateway/start_gateway.py` | |
+| `:gateway stop` | `egress/gateway/stop_gateway.sh` | confirms inline |
 | `:gateway restart` | stop + start | confirms inline |
-| `:gc-instances` | `egress/gc-instances.py` | removes stale WireGuard instances |
+| `:gc_instances` | `egress/gc_instances.py` | removes stale WireGuard instances |
 | `:image prune` | `podman image prune` | confirms; never removes images in use |
 | `:status` | prints gateway + image + sandbox summary to a lower popup | non-destructive |
 

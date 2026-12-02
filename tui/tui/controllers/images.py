@@ -8,7 +8,7 @@ from pathlib import Path
 from .. import paths, reuse
 
 REPO_ROOT = reuse.REPO_ROOT
-BUILD_SCRIPT = REPO_ROOT / "image-build" / "build-sandbox-image.py"
+BUILD_SCRIPT = REPO_ROOT / "image-build" / "build_sandbox_image.py"
 
 AGENT_BASE = "localhost/agent-base:latest"
 GATEWAY = "localhost/egress-gateway:latest"
@@ -137,7 +137,7 @@ def build_argv(image_ref: str, rebuild: bool) -> list[str] | None:
     if image_ref == AGENT_BASE:
         argv.append("--agent-base")
     elif image_ref == GATEWAY:
-        return None  # gateway built via egress/build.sh, not build-sandbox-image.py
+        return None  # gateway built via egress/build.sh, not build_sandbox_image.py
     else:
         hlist = list_harnesses()
         for h in hlist:

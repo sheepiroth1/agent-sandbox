@@ -12,7 +12,7 @@ from pathlib import Path
 from .. import reuse, state
 
 REPO_ROOT = reuse.REPO_ROOT
-START_SCRIPT = REPO_ROOT / "agent-sandbox-start.py"
+START_SCRIPT = REPO_ROOT / "agent_sandbox_start.py"
 
 # Status constants + glyphs.
 RUNNING = "running"   # ▶ green
@@ -39,7 +39,7 @@ def list_rows() -> list[SandboxRow]:
 
 
 def _container_prefix(project_name: str, harness: str) -> str:
-    # agent-sandbox-start.py: container = f"{project_name}-{harness}-{instance}"
+    # agent_sandbox_start.py: container = f"{project_name}-{harness}-{instance}"
     return f"{project_name}-{harness}-"
 
 
@@ -65,7 +65,7 @@ def _lookup(prof: state.Profile) -> tuple[str, str, str]:
 
 
 def start_argv(prof: state.Profile) -> list[str]:
-    """Build the agent-sandbox-start.py argv for this profile."""
+    """Build the agent_sandbox_start.py argv for this profile."""
     argv = ["python3", str(START_SCRIPT), "--harness", prof.harness]
     if prof.flags.get("ipv6"):
         argv.append("--ipv6")
@@ -75,7 +75,7 @@ def start_argv(prof: state.Profile) -> list[str]:
 
 
 def start(prof: state.Profile) -> None:
-    """Hand the tty to agent-sandbox-start.py (cwd = project_path)."""
+    """Hand the tty to agent_sandbox_start.py (cwd = project_path)."""
     state.update_last_started(prof.id)
     state.write_handover(start_argv(prof), prof.project_path)
 

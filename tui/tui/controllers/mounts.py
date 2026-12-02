@@ -1,6 +1,6 @@
 """Mounts controller: derive the container mount/symlink table.
 
-Replicates agent-sandbox-start.py's mount_args + entrypoint persist-link logic
+Replicates agent_sandbox_start.py's mount_args + entrypoint persist-link logic
 without running it. Reads pi/agent/ entries, persist.conf, and project-mounts.
 """
 from __future__ import annotations
