@@ -8,15 +8,17 @@ from textual.widgets import Static
 class KeyBar(Static):
     """A single line of contextual key hints, always at the bottom."""
 
-    keys: reactive[str] = reactive("")
+    renderable: reactive[str] = reactive("")
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__("")
         self._version = "v0.1"
+        self._keys = ""
 
     def set_keys(self, keys: str) -> None:
-        self.keys = keys
+        self._keys = keys
+        self.update(self._render_str())
 
-    def render(self) -> str:  # type: ignore[override]
-        k = self.keys or "^c quit   / search   ?:help"
+    def _render_str(self) -> str:
+        k = self._keys or "^c quit   / search   ?:help"
         return f"{k}   {self._version}"

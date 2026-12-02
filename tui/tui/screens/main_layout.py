@@ -10,6 +10,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import DataTable, Static, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
+from .network_log import NetworkLog
 
 # Status → colored glyph.
 _GLYPH = {
@@ -26,9 +27,9 @@ class SandboxList(VerticalScroll):
     DEFAULT_CSS = """
     SandboxList { width: 40; border: round $primary; padding: 0 1; }
     SandboxList #sandbox-table { height: 1fr; }
-    SandboxList #actions { color: $text-muted; }
-    SandboxList #legend { color: $text-muted; }
-    SandboxList #new-sb { color: $accent; }
+    SandboxList #actions { color: grey; }
+    SandboxList #legend { color: grey; }
+    SandboxList #new-sb { color: cyan; }
     """
 
     def compose(self) -> ComposeResult:
@@ -77,13 +78,16 @@ class MainLayout(Horizontal):
     MainLayout { height: 1fr; }
     MainLayout > VerticalScroll { width: 40; }
     MainLayout > TabbedContent { width: 1fr; }
+    #nl-header { height: 1; color: grey; }
+    #nl-table { height: 1fr; }
     """
 
     def compose(self) -> ComposeResult:
         yield SandboxList()
         with RightPane():
             with TabPane("Network Log", id="tab-netlog"):
-                yield Static("[dim]network log — selected sandbox traffic appears here[/dim]", id="netlog-placeholder")
+                yield Static("Network Log", id="nl-header")
+                yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
                 yield Static("[dim]network rules — merged baseline ∪ project[/dim]", id="rules-placeholder")
             with TabPane("Mounts", id="tab-mounts"):
@@ -95,3 +99,11 @@ class MainLayout(Horizontal):
 
     def selected(self) -> sbc.SandboxRow | None:
         return self.sandbox_list.selected()
+
+    def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        # Clear the Network Log unread badge when it becomes the active tab.
+        if event.tab and getattr(event.tab, "id", None) == "tab-netlog":
+            try:
+                self.query_one(NetworkLog).mark_viewed()
+            except Exception:
+                pass
