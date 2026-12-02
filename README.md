@@ -21,15 +21,15 @@ Both the agent and the gateway run rootless under the same user. No sudo is requ
 |---|---|
 | `image-build/boringtun-cli/build.sh` | `image-build/packages/boringtun-cli` |
 | `image-build/egress/build.sh` | the gateway image and its WireGuard key |
-| `image-build/build-sandbox-image.py` | the agent images: `agent-base`, a harness, a project |
+| `image-build/build_sandbox_image.py` | the agent images: `agent-base`, a harness, a project |
 
-`build-sandbox-image.py` options (`--help` lists the choices, taken from the folders in `image-build/harness-layer/` and `image-build/project-layer/`):
+`build_sandbox_image.py` options (`--help` lists the choices, taken from the folders in `image-build/harness-layer/` and `image-build/project-layer/`):
 
 | Command | Builds |
 |---|---|
-| `build-sandbox-image.py --agent-base` | `localhost/agent-base` |
-| `build-sandbox-image.py --harness pi` | `agent-base`, then `localhost/pi` on it |
-| `build-sandbox-image.py --harness pi --project <project-id or folder>` | `agent-base`, `localhost/pi`, then the project's image on it |
+| `build_sandbox_image.py --agent-base` | `localhost/agent-base` |
+| `build_sandbox_image.py --harness pi` | `agent-base`, then `localhost/pi` on it |
+| `build_sandbox_image.py --harness pi --project <project-id or folder>` | `agent-base`, `localhost/pi`, then the project's image on it |
 | add `--rebuild` to any of these | every image the command builds, without the build cache, so `apt-get` installs current package versions |
 
 The script builds the highest layer you name and every layer below it, from the bottom up. Layers that did not change come from podman's build cache, so this is quick. There is only one `agent-base`, so `--harness` builds it without being asked. There are several harnesses, so `--project` needs `--harness` to say which one; there is no default, and `--project` alone stops with an error.
@@ -52,12 +52,12 @@ The agent images are built in layers:
 
 | Image | Folder | Contents |
 |---|---|---|
-| `localhost/agent-base` | `image-build/agent-base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent-wg-up`). Shared by every harness. |
+| `localhost/agent-base` | `image-build/agent-base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent_wg_up`). Shared by every harness. |
 | `localhost/<harness>` | `image-build/harness-layer/<harness>/` | One per harness, `FROM localhost/agent-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
-| `localhost/<harness>/<project>-<3 hex>` | `image-build/project-layer/<project-id>/` | Optional, per project. Built with `build-sandbox-image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
+| `localhost/<harness>/<project>-<3 hex>` | `image-build/project-layer/<project-id>/` | Optional, per project. Built with `build_sandbox_image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
 
 ```bash
-~/agent-sandbox/image-build/build-sandbox-image.py --harness pi
+~/agent-sandbox/image-build/build_sandbox_image.py --harness pi
 ```
 
 This builds `agent-base` and then `localhost/pi`. After you change `agent-base`, run it again for each harness.
@@ -98,7 +98,7 @@ You can start the gateway and the agent in any order. The gateway can run before
 Run the gateway script.
 
 ```bash
-~/agent-sandbox/egress/gateway/start-gateway.py
+~/agent-sandbox/egress/gateway/start_gateway.py
 ```
 
 The script reads `paths.env` itself. You do not need to source it first.
@@ -111,7 +111,7 @@ Open another terminal. Go to your project directory. Run the start script.
 
 ```bash
 cd ~/myproject
-~/agent-sandbox/agent-sandbox-start.py --harness pi
+~/agent-sandbox/agent_sandbox_start.py --harness pi
 ```
 
 The script creates an isolated network for this agent, connects the gateway to it, and registers the WireGuard peer. The agent connects to the gateway through the tunnel and gains filtered network access.
@@ -123,8 +123,8 @@ Each agent runs on its own isolated network. The gateway joins all agent network
 Use the `--exec` option. Put the full command in quotes. The command must start with `pi`.
 
 ```bash
-~/agent-sandbox/agent-sandbox-start.py --harness pi --exec "pi --resume"
-~/agent-sandbox/agent-sandbox-start.py --harness pi --exec "pi -p 'explain this project'"
+~/agent-sandbox/agent_sandbox_start.py --harness pi --exec "pi --resume"
+~/agent-sandbox/agent_sandbox_start.py --harness pi --exec "pi -p 'explain this project'"
 ```
 
 `--exec` can also run other commands in the agent container, for example the network tests. The command has the same limits as Pi: the same network rules and the same read-only files. Pi uses the sessions of the project for each command, because the project's sessions are mounted at `/opt/pi-agent/sessions`.
@@ -142,7 +142,7 @@ python3 -m venv ~/agent-sandbox/tui/.venv
 ~/agent-sandbox/agent-sandbox
 ```
 
-From the TUI you can: list registered sandboxes and start/stop/exec/info on them; create a new sandbox (pick a project folder and harness; the agent-sandbox folder itself is refused); edit the per-project and baseline allowlists (add/edit/remove, with overlap info and collapsable bound groups); view the container's mounts; build/rebuild images; and run admin commands (gateway start/stop, `gc-instances`, image prune). The allowlist views are rendered from `merge-allowlists.py`'s JSON output, so the TUI shows exactly what the gateway will compute.
+From the TUI you can: list registered sandboxes and start/stop/exec/info on them; create a new sandbox (pick a project folder and harness; the agent-sandbox folder itself is refused); edit the per-project and baseline allowlists (add/edit/remove, with overlap info and collapsable bound groups); view the container's mounts; build/rebuild images; and run admin commands (gateway start/stop, `gc_instances`, image prune). The allowlist views are rendered from `merge_allowlist.py`'s JSON output, so the TUI shows exactly what the gateway will compute.
 
 The Network Log tab is a placeholder pending structured per-connection logging in the egress gateway.
 
@@ -160,7 +160,7 @@ Extensions are installed in the images, not on the host. Pi's agent folder in th
    ```
 
    The same applies to other commands that change extensions, for example `pi remove <source>` or a pinned `pi install npm:<package>@1.2.3`.
-2. Build: `image-build/build-sandbox-image.py --harness pi [--project <project>]`
+2. Build: `image-build/build_sandbox_image.py --harness pi [--project <project>]`
 3. Start the container again.
 
 The build runs on the host network, without the egress gateway.
@@ -169,7 +169,7 @@ The build runs on the host network, without the egress gateway.
 
 The Pi configuration on the host is in `~/agent-sandbox/pi/agent/`. It holds `settings.json`, `models.json`, `auth.json` and other files such as `APPEND_SYSTEM.md` and `web-search.json`.
 
-- `settings.json` (model, theme, thinking levels, ...) is copied into the image when it is built. After you change it, build again (`build-sandbox-image.py --harness pi`, with `--project` for a project image). Only the settings step and the project layer run again. `settings.json` must not have `packages`: the build and the start script stop with an error if it has. The image's `packages` come from the `pi install` lines.
+- `settings.json` (model, theme, thinking levels, ...) is copied into the image when it is built. After you change it, build again (`build_sandbox_image.py --harness pi`, with `--project` for a project image). Only the settings step and the project layer run again. `settings.json` must not have `packages`: the build and the start script stop with an error if it has. The image's `packages` come from the `pi install` lines.
 - The other files are mounted at `/opt/pi-agent/<name>` when the container starts. A change applies to the next container. No build is needed.
 
 An agent container cannot change the extensions or the settings. `settings.json`, `npm/` and `git/` in `/opt/pi-agent` belong to root, and the other files are mounted read-only. Do not use the Pi settings screens for global settings in an agent container. They fail because the global settings are read-only. Project-level settings and `/trust` work there (see below).
@@ -199,7 +199,7 @@ If the project folder has its own `.pi` (for example from running Pi on the host
 | `/opt/pi-agent/<entry>` listed in `persist.conf` | link to `/harness-store/<store-name>`, in `project-mounts/<project>/pi` | read-write, kept for this project |
 | rest of `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | none | read-write, lost when the container stops |
 
-The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next agent container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent-sandbox-start.py`.
+The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next agent container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent_sandbox_start.py`.
 
 ### How to keep extension state (persist)
 
@@ -232,7 +232,7 @@ A container cannot read or change the sessions, `.pi` or HOME of other projects.
 The agent cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image-build/project-layer/<project-id>/Containerfile`. Copy `image-build/project-layer/Containerfile.example` as a start. The project ID is the project's folder in `project-mounts/<id>/pi/`, for example `--home-user-my_project-photo_merge--`.
 
 ```dockerfile
-# AGENT_IMAGE is passed in by build-sandbox-image.py: the --harness image,
+# AGENT_IMAGE is passed in by build_sandbox_image.py: the --harness image,
 # for example localhost/pi:latest. Keep these two lines first.
 ARG AGENT_IMAGE
 FROM ${AGENT_IMAGE}
@@ -246,17 +246,17 @@ RUN pi install npm:<package>
 Build the project's image:
 
 ```bash
-~/agent-sandbox/image-build/build-sandbox-image.py --harness pi --project ~/my_project/photo_merge
+~/agent-sandbox/image-build/build_sandbox_image.py --harness pi --project ~/my_project/photo_merge
 ```
 
 The start script then runs the project on that image. It prints `Image: localhost/pi/<project>-<3 hex>:<tag>`. Projects without a `Containerfile` use `localhost/pi:latest`.
 
-- The start script never builds. If the project image is missing or out of date, it stops and prints the `build-sandbox-image.py` command to run.
+- The start script never builds. If the project image is missing or out of date, it stops and prints the `build_sandbox_image.py` command to run.
 - The image is out of date when a file in `image-build/project-layer/<project-id>/` changes or `localhost/pi` is rebuilt. Run the build command again.
 - `image-build/project-layer/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
 - The build runs on the host network, without the egress gateway.
 - The agent cannot change the `Containerfile`: `image-build/` is not mounted into any container.
-- `build-sandbox-image.py --harness pi --project ... --rebuild` builds `agent-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
+- `build_sandbox_image.py --harness pi --project ... --rebuild` builds `agent-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
 - `--base-image` starts the project with `localhost/pi:latest` instead, for example to check whether a problem comes from the project's image.
 
 ### How to enable IPv6
@@ -264,7 +264,7 @@ The start script then runs the project on that image. It prints `Image: localhos
 Use the `--ipv6` flag. IPv6 traffic goes through the tunnel and the same rules apply.
 
 ```bash
-~/agent-sandbox/agent-sandbox-start.py --harness pi --ipv6
+~/agent-sandbox/agent_sandbox_start.py --harness pi --ipv6
 ```
 
 By default, IPv6 is disabled inside the agent container. The agent cannot use IPv6 to bypass the gateway.
@@ -274,7 +274,7 @@ By default, IPv6 is disabled inside the agent container. The agent cannot use IP
 Use the `--bypass-egress` flag. The agent does not use the gateway. It uses plain podman networking and connects directly. No allowlist applies.
 
 ```bash
-~/agent-sandbox/agent-sandbox-start.py --harness pi --bypass-egress
+~/agent-sandbox/agent_sandbox_start.py --harness pi --bypass-egress
 ```
 
 **WARNING:** In this mode, the agent can reach the internet, the WSL host (Windows) and your LAN on all ports.
@@ -285,12 +285,12 @@ The container uses the pasta option `--no-map-gw`. Without this option, the defa
 
 ### Starting from inside the sandbox folder
 
-`agent-sandbox-start.py` refuses to start if the current folder is the sandbox folder (`AGENT_SANDBOX_ROOT` in `paths.env`) or any folder inside it. The project folder is mounted read-write in the container. From inside the sandbox folder, that mount can expose the Pi config, `auth.json`, the sessions, `.pi` and HOME folders of every project, and the gateway files.
+`agent_sandbox_start.py` refuses to start if the current folder is the sandbox folder (`AGENT_SANDBOX_ROOT` in `paths.env`) or any folder inside it. The project folder is mounted read-write in the container. From inside the sandbox folder, that mount can expose the Pi config, `auth.json`, the sessions, `.pi` and HOME folders of every project, and the gateway files.
 
 Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use it, because they start agents from `network_rule_tests/`.
 
 ```bash
-~/agent-sandbox/agent-sandbox-start.py --harness pi --bypass-sandbox-dir-check
+~/agent-sandbox/agent_sandbox_start.py --harness pi --bypass-sandbox-dir-check
 ```
 
 ### How to reach the container host and the WSL host
@@ -319,7 +319,7 @@ If a service rejects requests with HTTP 403 for an unknown host name, add the na
 ### How to stop the gateway
 
 ```bash
-~/agent-sandbox/egress/gateway/stop-gateway.sh
+~/agent-sandbox/egress/gateway/stop_gateway.sh
 ```
 
 The gateway stays active between agent sessions. You do not need to restart it to add a new agent. The gateway detects new agents automatically.
@@ -330,7 +330,7 @@ Start a new agent in another terminal. The gateway detects it within 2 seconds.
 
 ```bash
 cd ~/another-project
-~/agent-sandbox/agent-sandbox-start.py --harness pi
+~/agent-sandbox/agent_sandbox_start.py --harness pi
 ```
 
 The start script creates a new isolated network, connects the gateway to it, and registers the WireGuard peer. The gateway adds the peer and applies the new agent's rules. No restart is necessary.
@@ -356,8 +356,8 @@ The gateway uses allowlist files to control network access. Each agent gets its 
 These rules apply to all agents. Edit these files:
 
 ```
-egress/sing-box/baseline-allowlist/allowed_domains.conf
-egress/sing-box/baseline-allowlist/allowed_ips.conf
+network_rules/global_rules/allowed_domains.conf
+network_rules/global_rules/allowed_ips.conf
 ```
 
 ### Project allowlist
@@ -365,11 +365,11 @@ egress/sing-box/baseline-allowlist/allowed_ips.conf
 These rules apply to one agent only. The start script creates these files automatically.
 
 ```
-egress/sing-box/project-allowlist/<agent-id>/allowed_domains.conf
-egress/sing-box/project-allowlist/<agent-id>/allowed_ips.conf
+network_rules/project_rules/<agent-id>/allowed_domains.conf
+network_rules/project_rules/<agent-id>/allowed_ips.conf
 ```
 
-The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `egress/sing-box/scripts/allowlist_core.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge-allowlists.py` CLI both call `allowlist_core` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `egress/sing-box/scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
 
 ### Category files
 
@@ -379,16 +379,16 @@ Every `*.conf` file in it is loaded too, in the same format. Use one file
 per category, so that you can switch a category off by renaming it:
 
 ```
-mv allowed_domains.d/default-cloud-infrastructure.conf \
-   allowed_domains.d/default-cloud-infrastructure.conf.off   # disable
-mv allowed_domains.d/default-cloud-infrastructure.conf.off \
-   allowed_domains.d/default-cloud-infrastructure.conf       # enable
+mv allowed_domains.d/default_cloud_infrastructure.conf \
+   allowed_domains.d/default_cloud_infrastructure.conf.off   # disable
+mv allowed_domains.d/default_cloud_infrastructure.conf.off \
+   allowed_domains.d/default_cloud_infrastructure.conf       # enable
 ```
 
 The baseline domain categories are the rules of the Docker sbx "balanced"
-preset: `default-ai-services`, `default-package-managers`,
-`default-code-and-containers`, `default-cloud-infrastructure`,
-`default-os-packages` and `default-cert-validation`. The gateway reloads
+preset: `default_ai_services`, `default_package_managers`,
+`default_code_and_containers`, `default_cloud_infrastructure`,
+`default_os_packages` and `default_cert_validation`. The gateway reloads
 when a file is added, changed or renamed.
 
 
@@ -404,7 +404,7 @@ All agent traffic goes through the WireGuard tunnel to the gateway:
 - The agent network has no DNS server (`--disable-dns`). The gateway is the only DNS server for the agent.
 - Pi runs as a normal user. It cannot change routes, stop the tunnel or send packets out of another interface.
 
-The test `network_rule_tests/agent_tunnel-bypass_test.py` checks these points.
+The test `network_rule_tests/agent_tunnel_bypass_test.py` checks these points.
 
 If an agent network was created by an older version of the start script, the script stops with an error. Remove the network (`podman network rm agent-net-N`) when no agent uses it. Then start the agent again.
 

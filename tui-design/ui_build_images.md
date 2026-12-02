@@ -62,7 +62,7 @@ the bottom** and streams live; `esc` closes the popup (and, during a build,
 |  localhost/pi/...photo_merge-c15        building   3.01 GB 10 days ago    |
 |                                                                            |
 |  +-- BUILD LOG -------------------------------------+                      |
-|  | => build-sandbox-image.py --harness pi --project |                      |
+|  | => build_sandbox_image.py --harness pi --project |                      |
 |  |    --home-user-...--                             |                      |
 |  | => podman build --pull=never --build-arg         |                      |
 |  |    AGENT_IMAGE=localhost/pi:latest               |                      |
@@ -125,7 +125,7 @@ and to `rebuild` on a harness image (affects its project images).
 
 Rebuilds every image currently `stale`, in dependency order (agent-base →
 harness → projects). One confirmation dialog lists the stale set in build
-order. On `y`, each `build-sandbox-image.py` runs **in sequence**, streaming
+order. On `y`, each `build_sandbox_image.py` runs **in sequence**, streaming
 into one BUILD LOG popup (`job 1/N`, `job 2/N`, …). `esc` terminates the
 current build and **skips the remainder**. On completion the inventory
 refreshes. Images with no build command (e.g. `egress-gateway`, built via

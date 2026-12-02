@@ -6,7 +6,7 @@ Test layout (see network_tests.md for why):
     dual-stack podman network, nrt-remote-net (10.89.77.0/24, fd00:6e72:7400::/64).
     The gateway joins that network, so it plays the part of an internet server
     with both an IPv4 and an IPv6 address.
-  - The agent is started with the real agent-sandbox-start.py (--ipv6 --exec), and
+  - The agent is started with the real agent_sandbox_start.py (--ipv6 --exec), and
     each agent_*_test.py runs inside it. This folder is the agent's working folder (~/network_rule_tests).
 
 Steps:
@@ -30,6 +30,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SINGBOX = ROOT / "egress/sing-box"
+NETWORK_RULES = ROOT / "network_rules"
 GATEWAY_DIR = ROOT / "egress/gateway"
 GATEWAY = "egress-gateway"
 REMOTE = "nrt-remote"
@@ -39,8 +40,8 @@ REMOTE4, REMOTE6 = "10.89.77.10", "fd00:6e72:7400::10"
 NOPORT4, NOPORT6 = "10.89.77.11", "fd00:6e72:7400::11"
 PROJECT_ID = "--" + str(HERE).lstrip("/").replace("/", "-") + "--"
 # The test agents start from this folder (inside the sandbox folder), which
-# agent-sandbox-start.py refuses without this flag.
-START = [sys.executable, str(ROOT / "agent-sandbox-start.py"), "--harness", "pi",
+# agent_sandbox_start.py refuses without this flag.
+START = [sys.executable, str(ROOT / "agent_sandbox_start.py"), "--harness", "pi",
          "--bypass-sandbox-dir-check"]
 
 SERVERS = [
@@ -108,7 +109,7 @@ def stop_remote():
 
 
 def install_allowlist():
-    proj = SINGBOX / "project-allowlist" / PROJECT_ID
+    proj = NETWORK_RULES / "project_rules" / PROJECT_ID
     proj.mkdir(parents=True, exist_ok=True)
     for name in ("allowed_ips.conf", "allowed_domains.conf"):
         shutil.copy(HERE / "allowlist" / name, proj / name)
@@ -117,7 +118,7 @@ def install_allowlist():
 
 def run_live_update(test):
     """Adds a rule while the agent test runs, after it prints WAITING_FOR_UPDATE."""
-    ips = SINGBOX / "project-allowlist" / PROJECT_ID / "allowed_ips.conf"
+    ips = NETWORK_RULES / "project_rules" / PROJECT_ID / "allowed_ips.conf"
     command = f"sleep {GATEWAY_SETTLE} && exec python3 {test}"
     proc = subprocess.Popen(
         [*START, "--ipv6", "--exec", command],
@@ -137,7 +138,7 @@ def run_live_update(test):
 
 
 def project_dir():
-    return SINGBOX / "project-allowlist" / PROJECT_ID
+    return NETWORK_RULES / "project_rules" / PROJECT_ID
 
 
 def category_files(suffix):
@@ -148,8 +149,8 @@ def category_add():
     dom, ips = category_files(".conf")
     for f in (dom, ips):
         f.parent.mkdir(exist_ok=True)
-    dom.write_text("# Custom category created by agent_category-files_test.py\ncatfile.nrt.test:9443\n")
-    ips.write_text("# Custom category created by agent_category-files_test.py\n10.89.77.10:9102\n")
+    dom.write_text("# Custom category created by agent_category_files_test.py\ncatfile.nrt.test:9443\n")
+    ips.write_text("# Custom category created by agent_category_files_test.py\n10.89.77.10:9102\n")
 
 
 def category_rename(old, new):
@@ -203,7 +204,7 @@ def run_category_files(test):
 # under this folder, removed afterwards) with its own allowlist. TCP ports 9101 and
 # 9102 are served by the remote container; each project allows only one of them.
 MULTI_AGENTS = [("multi_agent_a", 9101, 9102), ("multi_agent_b", 9102, 9101)]
-MULTI_PROBE = "agent_multi-agent_probe.py"
+MULTI_PROBE = "agent_multi_agent_probe.py"
 # Marker file the runner puts in each project's HOME (project-mounts/<project-id>/home) so the
 # probe can check it reads its own HOME and cannot find the other agent's.
 HOME_MARKER = "nrt-home-marker-"
@@ -225,7 +226,7 @@ def run_multi_agent():
         folder.mkdir(exist_ok=True)
         shutil.copy(HERE / "nrt_common.py", folder)
         shutil.copy(HERE / MULTI_PROBE, folder)
-        allow = SINGBOX / "project-allowlist" / multi_project_id(name)
+        allow = NETWORK_RULES / "project_rules" / multi_project_id(name)
         allow.mkdir(parents=True, exist_ok=True)
         (allow / "allowed_ips.conf").write_text(f"{REMOTE4}:{own}\n")
         (allow / "allowed_domains.conf").write_text("")
@@ -279,41 +280,41 @@ def clean_up_files():
     for name, _, _ in MULTI_AGENTS:
         project = multi_project_id(name)
         for path in (HERE / name,
-                     SINGBOX / "project-allowlist" / project,
+                     NETWORK_RULES / "project_rules" / project,
                      SINGBOX / "merged" / project,
                      ROOT / "project-mounts" / project):          # home/, <harness>/
             shutil.rmtree(path, ignore_errors=True)
     for path in (
-        SINGBOX / "project-allowlist" / PROJECT_ID,   # test allowlist
+        NETWORK_RULES / "project_rules" / PROJECT_ID,   # test allowlist
         SINGBOX / "merged" / PROJECT_ID,              # written by the gateway
-        ROOT / "project-mounts" / PROJECT_ID,         # created by agent-sandbox-start.py
+        ROOT / "project-mounts" / PROJECT_ID,         # created by agent_sandbox_start.py
         HERE / "__pycache__",                         # nrt_common imported in agents
     ):
         shutil.rmtree(path, ignore_errors=True)
 
 
 def gateway_env(name):
-    """A value start-gateway.py passed to the gateway (CONTAINER_HOST_IP, WSL_HOST_NAME, ...)."""
+    """A value start_gateway.py passed to the gateway (CONTAINER_HOST_IP, WSL_HOST_NAME, ...)."""
     out = sh("podman", "exec", GATEWAY, "printenv", name, check=False).stdout.strip()
     if not out:
-        raise RuntimeError(f"gateway has no {name}; restart it with start-gateway.py")
+        raise RuntimeError(f"gateway has no {name}; restart it with start_gateway.py")
     return out
 
 
 def test_args(test):
     """Extra arguments some tests need: the names and addresses the gateway uses."""
     if "wsl-host" in test:
-        # agent_wsl-host_test.py: the WSL host (Windows). Gateway env WSL_HOST_NAME / WSL_HOST_IP.
+        # agent_wsl_host_test.py: the WSL host (Windows). Gateway env WSL_HOST_NAME / WSL_HOST_IP.
         return [gateway_env("WSL_HOST_NAME"), gateway_env("WSL_HOST_IP")]
     if "container-host" in test:
-        # agent_container-host_test.py: the container host. Agents see it at the stand-in (see controller.py).
+        # agent_container_host_test.py: the container host. Agents see it at the stand-in (see controller.py).
         real = gateway_env("CONTAINER_HOST_IP")
         return ["198.18.0.2" if real.startswith("169.254.") else real]
     return []
 
 
 def start_container_host_servers():
-    """TCP servers on the container host itself for agent_container-host_test.py (0.0.0.0, so the
+    """TCP servers on the container host itself for agent_container_host_test.py (0.0.0.0, so the
     pasta-mapped address reaches them): 9301 is listed as @container-host:9301, 9302 is not."""
     return subprocess.Popen([sys.executable, str(HERE / "remote_server_tcp.py"), "9301-9302"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
@@ -327,7 +328,7 @@ def main():
     container_host_servers = start_container_host_servers()
     try:
         if not gateway_running():
-            sh(sys.executable, str(GATEWAY_DIR / "start-gateway.py"))
+            sh(sys.executable, str(GATEWAY_DIR / "start_gateway.py"))
         start_remote()
         install_allowlist()
 

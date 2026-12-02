@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from .. import paths, reuse
 
 REPO_ROOT = reuse.REPO_ROOT
-BUILD_SCRIPT = REPO_ROOT / "image-build" / "build-sandbox-image.py"
-START_GATEWAY = REPO_ROOT / "egress" / "gateway" / "start-gateway.py"
-STOP_GATEWAY = REPO_ROOT / "egress" / "gateway" / "stop-gateway.sh"
-GC_INSTANCES = REPO_ROOT / "egress" / "gc-instances.py"
+BUILD_SCRIPT = REPO_ROOT / "image-build" / "build_sandbox_image.py"
+START_GATEWAY = REPO_ROOT / "egress" / "gateway" / "start_gateway.py"
+STOP_GATEWAY = REPO_ROOT / "egress" / "gateway" / "stop_gateway.sh"
+GC_INSTANCES = REPO_ROOT / "egress" / "gc_instances.py"
 
 
 @dataclass
@@ -59,8 +59,8 @@ def parse(line: str) -> AdminCmd | None:
             return AdminCmd(["sh", "-c", f"{STOP_GATEWAY} && python3 {START_GATEWAY}"],
                             confirm=True, description="gateway restart")
         return None
-    if cmd == "gc-instances":
-        return AdminCmd(["python3", str(GC_INSTANCES)], confirm=True, description="gc-instances")
+    if cmd == "gc_instances":
+        return AdminCmd(["python3", str(GC_INSTANCES)], confirm=True, description="gc_instances")
     if cmd == "image" and args and args[0] == "prune":
         return AdminCmd(["podman", "image", "prune", "-f"], confirm=True, description="image prune")
     if cmd == "status":

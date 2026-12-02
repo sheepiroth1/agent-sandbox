@@ -34,6 +34,9 @@ for SCRIPTS_SRC in "${GATEWAY_DIR}/scripts" "${SINGBOX_DIR}/scripts" "${WIREGUAR
     # Files only: skip folders such as __pycache__ left by running the scripts.
     find "$SCRIPTS_SRC" -maxdepth 1 -type f -exec cp {} "$SCRIPTS_DEST"/ \;
 done
+# Shared merge module lives in helper-scripts/ (not egress); copy it flat so
+# controller.py / singbox_loader.py import it as a sibling in /opt/gateway/scripts/.
+cp "${AGENT_SANDBOX_ROOT}/helper-scripts/merge_allowlist.py" "$SCRIPTS_DEST"/
 rm -rf "$SCRIPTS_DEST/__pycache__"
 
 echo "[build] Building egress gateway image: ${GATEWAY_IMAGE}"
@@ -62,7 +65,7 @@ if [[ -s "$GATEWAY_KEY" && -s "$GATEWAY_PUB" ]]; then
     echo "        The existing key is reused (gateway.key, gateway.pub)."
 else
     KEYPAIR="$(podman run --rm --network none \
-        --entrypoint /opt/gateway/scripts/wg-keygen.sh "${GATEWAY_IMAGE}")"
+        --entrypoint /opt/gateway/scripts/wg_keygen.sh "${GATEWAY_IMAGE}")"
     PRIV="$(sed -n 1p <<<"$KEYPAIR")"
     PUB="$(sed -n 2p <<<"$KEYPAIR")"
     if [[ -z "$PRIV" || -z "$PUB" ]]; then
@@ -86,4 +89,4 @@ echo "         each agent so it gets the new key."
 
 echo ""
 echo "To start the gateway:"
-echo "  ~/agent-sandbox/egress/gateway/start-gateway.py"
+echo "  ~/agent-sandbox/egress/gateway/start_gateway.py"

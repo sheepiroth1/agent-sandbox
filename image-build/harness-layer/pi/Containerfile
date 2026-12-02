@@ -27,7 +27,7 @@ RUN pi install npm:@juicesharp/rpiv-ask-user-question \
  && pi install git:github.com/sheepiroth1/pi-subagent
 
 # Set the user-level (global) settings.json: merge host preferences
-# (pi/agent/settings.json, passed by build-sandbox-image.py as the
+# (pi/agent/settings.json, passed by build_sandbox_image.py as the
 # "host-settings" build context) into the image's, keeping "packages" from the
 # installs above. Per-project overrides (~/<project>/.pi/settings.json, mounted
 # at run time from project-mounts/<id>/<harness>/.pi) apply on top at runtime.
@@ -38,8 +38,8 @@ RUN node /tmp/merge-settings.js && rm /tmp/merge-settings.js /tmp/host-settings.
 # Finalize /opt/pi-agent: remove install leftovers, root-own the config and
 # extensions, make the folder writable (sticky) for runtime state. Runtime
 # writes there are lost at exit unless listed in pi/persist.conf.
-COPY scripts/finalize-agent.sh /tmp/finalize-agent.sh
-RUN sh /tmp/finalize-agent.sh && rm /tmp/finalize-agent.sh
+COPY scripts/finalize_agent.sh /tmp/finalize_agent.sh
+RUN sh /tmp/finalize_agent.sh && rm /tmp/finalize_agent.sh
 
 # Build-time stamp, created last. At exit the entrypoint lists what is newer
 # than it in /opt/pi-agent (what was written there and is lost).

@@ -9,7 +9,7 @@ REPO_ROOT = reuse.REPO_ROOT
 
 
 def load_env() -> dict[str, str]:
-    """Load paths.env into a dict (reuses agent-sandbox-start.load_paths_env)."""
+    """Load paths.env into a dict (reuses agent_sandbox_start.load_paths_env)."""
     return reuse.load_paths_env()
 
 
@@ -33,6 +33,10 @@ def harness_layer_dir() -> Path:
 
 def singbox_dir() -> Path:
     return Path(env()["SINGBOX_DIR"])
+
+
+def network_rules_dir() -> Path:
+    return Path(env()["NETWORK_RULES_DIR"])
 
 
 def gateway_dir() -> Path:

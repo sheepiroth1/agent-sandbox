@@ -54,7 +54,7 @@ bind-mounted or symlinked into the selected sandbox. Replaces the sbx
   `/harness-store/<name>`) / `dev`.
 - `*` = persisted on the host after the container exits. Device-only rows
   (`/dev/net/tun`) carry no `*` and no persist flag — not tracked, per your note.
-- The list is derived from `agent-sandbox-start.py`'s `mount_args` + the
+- The list is derived from `agent_sandbox_start.py`'s `mount_args` + the
   entrypoint persist-link loop, so it cannot drift from reality.
 
 ---

@@ -70,7 +70,7 @@ No layout change; a **message box** appears below the form:
 ```
 
 `enter:create` is dimmed while the error is shown. The check reuses
-`agent-sandbox-start.py:inside_sandbox_dir()`. Other errors (invalid harness,
+`agent_sandbox_start.py:inside_sandbox_dir()`. Other errors (invalid harness,
 unreadable folder, etc.) surface in the same message box.
 
 ---
@@ -85,7 +85,7 @@ returns to the main screen.
 
 ```
 |  +-- starting --------------------------+                                  |
-|  | agent-sandbox-start.py --harness pi   |                                 |
+|  | agent_sandbox_start.py --harness pi   |                                 |
 |  | [●] container starting… handing tty   |                                 |
 |  |                       esc: dismiss    |                                 |
 |  +----------------------------------------+                                 |

@@ -54,7 +54,7 @@ The default screen and the shared chrome every other tab/page sits in.
 
 ## 2. Action: `enter` — start / enter the container  `[!CHANGE]`
 
-`enter` on the selected sandbox starts it (auto-building the image first if stale/missing — no separate build gate) and hands the terminal to the container's tty, exactly like `agent-sandbox-start.py --harness pi`. If already running, `enter` instead behaves like `exec` (§2b): copies the `podman exec` command to the clipboard for the user to paste.
+`enter` on the selected sandbox starts it (auto-building the image first if stale/missing — no separate build gate) and hands the terminal to the container's tty, exactly like `agent_sandbox_start.py --harness pi`. If already running, `enter` instead behaves like `exec` (§2b): copies the `podman exec` command to the clipboard for the user to paste.
 
 `[!COMMENT]`: do **not** change the layout to show the start log. Show a **popup in the lower third** (dismissible) or nothing. The main layout stays put:
 
@@ -62,7 +62,7 @@ The default screen and the shared chrome every other tab/page sits in.
 | ▶       photo_merge       pi      |  (right pane unchanged)                    |
 |                                   |                                            |
 |                                   |  +-- starting --------------------------+  |
-|                                   |  | agent-sandbox-start.py --harness pi   |  |
+|                                   |  | agent_sandbox_start.py --harness pi   |  |
 |                                   |  | [●] container starting… handing tty   |  |
 |                                   |  |                       esc: dismiss    |  |
 |                                   |  +----------------------------------------+  |

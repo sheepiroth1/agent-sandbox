@@ -2,9 +2,9 @@
 
 A terminal UI for managing sandbox lifecycle and egress allowlists. It runs **on
 the host** (not inside a container) and drives the existing scripts
-(`agent-sandbox-start.py`, `image-build/build-sandbox-image.py`,
-`egress/sing-box/scripts/merge-allowlists.py`, `egress/gc-instances.py`,
-`egress/gateway/{start-gateway.py,stop-gateway.sh}`). It adds **no new runtime
+(`agent_sandbox_start.py`, `image-build/build_sandbox_image.py`,
+`egress/sing-box/scripts/merge_allowlist.py`, `egress/gc_instances.py`,
+`egress/gateway/{start_gateway.py,stop_gateway.sh}`). It adds **no new runtime
 contracts** — every action maps to a command that already exists, plus one new
 **profile cache** file so a created sandbox can be re-started in one keystroke.
 
@@ -14,8 +14,8 @@ contracts** — every action maps to a command that already exists, plus one new
 
 | Requirement | How it is met |
 |---|---|
-| Add / edit / remove per-project allowlist | Network Rules — per-project tab (`ui_network_rule_per_project.md`); edits `egress/sing-box/project-allowlist/<id>/{allowed_domains,allowed_ips}.conf` |
-| Add / edit / remove baseline allowlist | Network Rules — global tab (`ui_network_rule_global.md`); edits `egress/sing-box/baseline-allowlist/{allowed_domains,allowed_ips}.conf` and the `.d/` category files (incl. new categories) |
+| Add / edit / remove per-project allowlist | Network Rules — per-project tab (`ui_network_rule_per_project.md`); edits `network_rules/project_rules/<id>/{allowed_domains,allowed_ips}.conf` |
+| Add / edit / remove baseline allowlist | Network Rules — global tab (`ui_network_rule_global.md`); edits `network_rules/global_rules/{allowed_domains,allowed_ips}.conf` and the `.d/` category files (incl. new categories) |
 | Create new sandbox at a project folder (agent-sandbox folder stays no-go) | New Sandbox page (`ui_create_sandbox.md`); reuses `inside_sandbox_dir()` to refuse paths inside `AGENT_SANDBOX_ROOT` |
 | Quick re-start of a created sandbox via cached startup settings | Profile registry `tui-design/sandboxes.json` (see §5); `<-run` on the left list starts it |
 | Administrative features (build-sandbox, etc.) | Build & Images tab (`ui_build_images.md`) + `:` admin command line (`ui_admin.md`) |
@@ -67,7 +67,7 @@ keybar**. One persistent frame; only the right pane's active tab changes.
      gap the sbx screenshot omits). Reached by `b` from the left list or as a
      right-tab.
 - **Bottom keybar**: contextual, always visible. A `:` command line accepts
-  admin commands (`:build agent-base`, `:gateway stop`, `:gc-instances`).
+  admin commands (`:build agent-base`, `:gateway stop`, `:gc_instances`).
 
 ### Change notes from the user (`docker_sbx_ui.md > [!CHANGE]`)
 These drove the shell choice and are reflected throughout the `ui_*.md`:
@@ -75,7 +75,7 @@ These drove the shell choice and are reflected throughout the `ui_*.md`:
 - Filesystem Rules → **docker mounts** (which files/folders are mounted or symlinked) → the **Mounts** tab (see `ui_4.md`).
 - Network log/rules/etc. are **only for the selected sandbox** on the left → right pane is selection-scoped.
 - New Sandbox lets the user pick **harness (populated from available Containerfiles) and project folder** → see `ui_3.md`.
-- Clicking a sandbox **enters the container** like `agent-sandbox-start.py --harness xx` → `←run` / `enter` hands the terminal over (see `ui_1.md`).
+- Clicking a sandbox **enters the container** like `agent_sandbox_start.py --harness xx` → `←run` / `enter` hands the terminal over (see `ui_1.md`).
 
 Design rules (unchanged):
 - **One primary selection (a sandbox on the left).** It drives the right pane.
@@ -125,7 +125,7 @@ this tab manages rules only, no sandbox evaluation.
 
 ### 4.5 Mounts (`ui_mounts.md`)
 Right tab. Container path → host source, MODE (ro/rw), TYPE (bind/link/dev),
-single `*` persist flag. Derived from `agent-sandbox-start.py` mount_args +
+single `*` persist flag. Derived from `agent_sandbox_start.py` mount_args +
 entrypoint persist-link loop.
 
 ### 4.6 Build & Images (`ui_build_images.md`)
@@ -147,7 +147,7 @@ agent-sandbox no-go path via `inside_sandbox_dir()`.
 
 ### 4.8 Admin (`ui_admin.md`)
 `:` command line (own bottom row): `:build …`, `:gateway start/stop/restart`,
-`:gc-instances`, `:image prune`, `:status`. Destructive ops confirm inline.
+`:gc_instances`, `:image prune`, `:status`. Destructive ops confirm inline.
 
 ## 5. Profile cache (`sandboxes.json`)
 
@@ -178,7 +178,7 @@ entry per created sandbox, keyed by project-id:
 - `id` is `project_image.project_identity(path)[1]` — the same key the
   allowlist dir and `project-mounts/<id>/` use, so the profile aligns with
   existing per-project state for free.
-- Starting a sandbox from the Sandboxes view = run `agent-sandbox-start.py`
+- Starting a sandbox from the Sandboxes view = run `agent_sandbox_start.py`
   with the stored `--harness` and flags, `cwd` set to `project_path`. No new
   process logic; the TUI shells out.
 - "Quick start" = `enter` on the row. The cache is the only thing that makes
@@ -192,11 +192,11 @@ The TUI imports the existing modules instead of re-parsing:
 |---|---|
 | Project id / path validity | `helper-scripts/project_image.py` (`project_identity`, `containerfile`) |
 | Image freshness / expected tag | `project_image.expected_image()` |
-| No-go area check | `agent-sandbox-start.py:inside_sandbox_dir()` |
-| Allowlist parse / format / conflicts | `egress/sing-box/scripts/merge-allowlists.py` (`normalize_domain`, `parse_ip_port_entry`, `parse_port_spec`, `detect_*_conflicts`) |
+| No-go area check | `agent_sandbox_start.py:inside_sandbox_dir()` |
+| Allowlist parse / format / conflicts | `egress/sing-box/scripts/merge_allowlist.py` (`normalize_domain`, `parse_ip_port_entry`, `parse_port_spec`, `detect_*_conflicts`) |
 | Paths (PROJECT_MOUNTS_DIR, SINGBOX_DIR, …) | `paths.env` via the same `load_paths_env()` shim |
 
-This means the TUI cannot drift from the CLI's rules. If `merge-allowlists.py`
+This means the TUI cannot drift from the CLI's rules. If `merge_allowlist.py`
 gains a new conflict type, the TUI shows it for free.
 
 ## 7. Allowlist write-back rules
@@ -220,7 +220,7 @@ gains a new conflict type, the TUI shows it for free.
   (union merge has no impact). The `detect_*_conflicts` helpers still compute
   the overlaps; only the wording and the no-block policy change in the UI.
 
-### 7.1 Required change to `merge-allowlists.py` — source tracking
+### 7.1 Required change to `merge_allowlist.py` — source tracking
 
 The per-project Network Rules tab shows the **merged** baseline∪project set
 with a `SOURCE` column and 2-row entries when the same rule exists in both
@@ -229,14 +229,14 @@ each rule came from. **Requirement:** extend the merge so each merged entry
 carries its source set — `baseline`, `project`, or `both` — plus the baseline
 category (for baseline-sourced rows). The TUI reads this to render `SOURCE`,
 the merged 2-row entries, and `CATEGORY` per source. This is a code change to
-`egress/sing-box/scripts/merge-allowlists.py` (and possibly its output format);
+`egress/sing-box/scripts/merge_allowlist.py` (and possibly its output format);
 tracked here as a design prerequisite, not done in this design pass.
 
 ## 8. Technology choice
 
 **Textual** (Python). Reasons:
-- The surrounding tooling is Python (`agent-sandbox-start.py`,
-  `build-sandbox-image.py`, `controller.py`), so importing the parsers and
+- The surrounding tooling is Python (`agent_sandbox_start.py`,
+  `build_sandbox_image.py`, `controller.py`), so importing the parsers and
   helpers above is zero-friction.
 - Textual gives the split-pane / list+detail / form / log widgets used here
   out of the box, and renders well in the same terminals already used.

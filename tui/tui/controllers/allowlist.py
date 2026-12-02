@@ -1,26 +1,23 @@
-"""Allowlist controller: baseline + per-project, sourced from the merge CLI.
+"""Allowlist controller: baseline + per-project, sourced from merge_allowlist.
 
-The TUI does NOT re-parse or re-merge allowlist files. It runs
-``egress/sing-box/scripts/merge-allowlists.py`` (a thin CLI over the shared
-``allowlist_core``, the same module the gateway's ``controller.py`` uses) and
-treats its JSON output as the single source of truth: the merged maps (union,
-most-permissive) + the source-tagged original rules + coverage bounds. This
-prevents TUI/CLI drift.
+The TUI does NOT re-parse or re-merge allowlist files. It imports
+``helper-scripts/merge_allowlist.py`` directly (the same module the gateway's
+``controller.py`` uses via ``singbox_loader``) and calls ``merge`` /
+``merged_to_json`` for its source-of-truth view: the merged maps (union,
+most-permissive) + the source-tagged original rules + coverage bounds. No
+subprocess, no CLI — so the TUI and gateway cannot drift.
 
-Form validation (normalize_domain / parse_port_spec / parse_ip_port_entry) still
-imports the parsers from ``allowlist_core`` via ``reuse.py`` — that is
-validation, not truth.
+Form validation (normalize_domain / parse_port_spec / parse_ip_port_entry) uses
+the parsers from ``merge_allowlist`` via ``reuse.py`` — that is validation, not
+truth.
 
 Write-back (add/edit/delete project + baseline rules, create category) is
 line-oriented, preserves comments, and writes the ``.conf`` files directly; the
-view is then refreshed by re-running the CLI.
+view is then refreshed by re-merging.
 """
 from __future__ import annotations
 
-import json
 import re
-import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,8 +28,6 @@ parse_port_spec = reuse.parse_port_spec
 parse_ip_port_entry = reuse.parse_ip_port_entry
 format_port_spec = reuse.format_port_spec
 read_entries = reuse.read_entries
-
-MERGE_SCRIPT = reuse.REPO_ROOT / "egress" / "sing-box" / "scripts" / "merge-allowlists.py"
 
 
 @dataclass
@@ -69,35 +64,20 @@ class Bound:
 # ---- locations ----
 
 def _baseline_dir() -> Path:
-    return paths.singbox_dir() / "baseline-allowlist"
+    return paths.network_rules_dir() / "global_rules"
 
 
 def _project_dir(project_id: str) -> Path:
-    return paths.singbox_dir() / "project-allowlist" / project_id
+    return paths.network_rules_dir() / "project_rules" / project_id
 
 
-# ---- run the merge CLI as the source of truth ----
+# ---- source of truth: merge_allowlist (direct import, no subprocess) ----
 
-def _run_merge_cli(project_id: str) -> dict:
-    """Run merge-allowlists.py and return its JSON dict. Uses the same Python
-    interpreter the TUI runs under (the venv, which has validators/idna)."""
-    argv = [
-        sys.executable, str(MERGE_SCRIPT),
-        f"--baseline-dir={_baseline_dir()}",
-        f"--project-dir={_project_dir(project_id)}",
-        f"--project-id={project_id}",
-        "--out=-",
-    ]
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-    except Exception as exc:
-        raise RuntimeError(f"failed to run merge-allowlists.py: {exc}") from exc
-    if proc.returncode != 0:
-        raise RuntimeError(f"merge-allowlists.py failed: {proc.stderr.strip()}")
-    try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"merge-allowlists.py produced invalid JSON: {exc}") from exc
+def _merge_json(project_id: str) -> dict:
+    """Call merge_allowlist directly (same module the gateway uses) and return
+    its JSON dict: merged maps + source-tagged rules + bounds."""
+    result = reuse.merge_allowlist.merge(_baseline_dir(), _project_dir(project_id))
+    return reuse.merge_allowlist.merged_to_json(result, project_id)
 
 
 def _rules_from_json(data: dict) -> list[Rule]:
@@ -113,20 +93,20 @@ def merged_view(project_id: str) -> list[Rule]:
     from the merge CLI's JSON."""
     if not project_id:
         return []
-    return _rules_from_json(_run_merge_cli(project_id))
+    return _rules_from_json(_merge_json(project_id))
 
 
 def load_baseline() -> list[Rule]:
     """Baseline rules only (for the global tab). Runs the CLI with project_id
     empty -> project dir has no allowlist files -> only baseline rules return."""
-    return [r for r in _rules_from_json(_run_merge_cli("")) if r.source == "baseline"]
+    return [r for r in _rules_from_json(_merge_json("")) if r.source == "baseline"]
 
 
 def bounds_for(project_id: str) -> list[Bound]:
     """Coverage bound units (collapsable groups) from the merge CLI's JSON."""
     if not project_id:
         return []
-    data = _run_merge_cli(project_id)
+    data = _merge_json(project_id)
     rules = _rules_from_json(data)
     out = []
     for b in data.get("bounds", []):
