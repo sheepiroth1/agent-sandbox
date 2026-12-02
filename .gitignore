@@ -86,3 +86,6 @@ Thumbs.db
 # Editor / IDE
 .vscode/
 .idea/
+tui/.venv/
+tui-design/sandboxes.json
+tui/*.egg-info/

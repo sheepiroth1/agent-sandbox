@@ -1,0 +1,4 @@
+#!/bin/sh
+# Repo-root wrapper: runs the TUI from the tui/.venv venv.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+exec "$HERE/tui/.venv/bin/agent-sandbox" "$@"
