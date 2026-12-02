@@ -105,15 +105,14 @@ badge + tally = new/unseen count, max 3 chars (`99+`), cleared on view; no
 
 ### 4.3 Network Rules — per-project (`ui_network_rule_per_project.md`)
 Right tab. Shows the **merged** baseline∪project set for the selected sandbox.
-`SOURCE` column (baseline / project). When the same entry exists in both
-sources, the two rows are **bound together as one selection unit** (no
-visually-merged cells): the pair has a distinct bound-selection color; `↑`/`↓`
-move between units, `←`/`→` sub-select an individual rule within the bound
-(baseline sub-row faded/view-only, project sub-row editable). Sorting operates
-on **units** using the primary sub-row (baseline) as the key, so bounds never
-split across the table. add/edit/delete apply to **project rows only**.
-`OVERLAP` column (type: domain/port/ip; `-` when none) — informational, never
-blocks adding. No extra tally lines. Requires
+`SOURCE` column (baseline / project). **Overlapping rules group into
+collapsable bound units**: collapsed shows only the most-permissive (superset)
+rule with a `>` gutter arrow and uses it as the sort key; `→` expands to show
+member rows (also sorted by the active column), `←` collapses back. A gutter
+column keeps columns aligned. Sorting orders units by their superset's value;
+a bound never splits across the table. add/edit/delete apply to **project
+rows only** (baseline faded). `OVERLAP` column (type: domain/port/ip; `-` when
+none) — informational, never blocks adding. No extra tally lines. Requires
 source tracking in the merge script (see §7.1).
 
 ### 4.4 Network Rules — global (`ui_network_rule_global.md`)
