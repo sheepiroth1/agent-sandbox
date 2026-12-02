@@ -21,18 +21,18 @@ Both the agent and the gateway run rootless under the same user. No sudo is requ
 |---|---|
 | `image-build/boringtun-cli/build.sh` | `image-build/packages/boringtun-cli` |
 | `image-build/egress/build.sh` | the gateway image and its WireGuard key |
-| `image-build/build_sandbox_image.py` | the agent images: `agent-base`, a harness, a project |
+| `image-build/build_sandbox_image.py` | the agent images: `sandbox-base`, a harness, a project |
 
 `build_sandbox_image.py` options (`--help` lists the choices, taken from the folders in `image-build/harness-layer/` and `image-build/project-layer/`):
 
 | Command | Builds |
 |---|---|
-| `build_sandbox_image.py --agent-base` | `localhost/agent-base` |
-| `build_sandbox_image.py --harness pi` | `agent-base`, then `localhost/pi` on it |
-| `build_sandbox_image.py --harness pi --project <project-id or folder>` | `agent-base`, `localhost/pi`, then the project's image on it |
+| `build_sandbox_image.py --sandbox-base` | `localhost/sandbox-base` |
+| `build_sandbox_image.py --harness pi` | `sandbox-base`, then `localhost/pi` on it |
+| `build_sandbox_image.py --harness pi --project <project-id or folder>` | `sandbox-base`, `localhost/pi`, then the project's image on it |
 | add `--rebuild` to any of these | every image the command builds, without the build cache, so `apt-get` installs current package versions |
 
-The script builds the highest layer you name and every layer below it, from the bottom up. Layers that did not change come from podman's build cache, so this is quick. There is only one `agent-base`, so `--harness` builds it without being asked. There are several harnesses, so `--project` needs `--harness` to say which one; there is no default, and `--project` alone stops with an error.
+The script builds the highest layer you name and every layer below it, from the bottom up. Layers that did not change come from podman's build cache, so this is quick. There is only one `sandbox-base`, so `--harness` builds it without being asked. There are several harnesses, so `--project` needs `--harness` to say which one; there is no default, and `--project` alone stops with an error.
 
 For a first setup, follow the steps below in order.
 
@@ -52,15 +52,15 @@ The agent images are built in layers:
 
 | Image | Folder | Contents |
 |---|---|---|
-| `localhost/agent-base` | `image-build/agent-base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent_wg_up`). Shared by every harness. |
-| `localhost/<harness>` | `image-build/harness-layer/<harness>/` | One per harness, `FROM localhost/agent-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
+| `localhost/sandbox-base` | `image-build/sandbox-base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent_wg_up`). Shared by every harness. |
+| `localhost/<harness>` | `image-build/harness-layer/<harness>/` | One per harness, `FROM localhost/sandbox-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
 | `localhost/<harness>/<project>-<3 hex>` | `image-build/project-layer/<project-id>/` | Optional, per project. Built with `build_sandbox_image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
 
 ```bash
 ~/agent-sandbox/image-build/build_sandbox_image.py --harness pi
 ```
 
-This builds `agent-base` and then `localhost/pi`. After you change `agent-base`, run it again for each harness.
+This builds `sandbox-base` and then `localhost/pi`. After you change `sandbox-base`, run it again for each harness.
 
 ### Step 3: Get the sing-box package
 
@@ -256,7 +256,7 @@ The start script then runs the project on that image. It prints `Image: localhos
 - `image-build/project-layer/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
 - The build runs on the host network, without the egress gateway.
 - The agent cannot change the `Containerfile`: `image-build/` is not mounted into any container.
-- `build_sandbox_image.py --harness pi --project ... --rebuild` builds `agent-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
+- `build_sandbox_image.py --harness pi --project ... --rebuild` builds `sandbox-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
 - `--base-image` starts the project with `localhost/pi:latest` instead, for example to check whether a problem comes from the project's image.
 
 ### How to enable IPv6

@@ -82,7 +82,7 @@ def build(env: dict, harness: str, project_id: str, rebuild: bool = False, log=p
             subprocess.run(["podman", "rmi", name], capture_output=True)
 
     # The project image must sit on top of the harness image: a Containerfile
-    # FROM agent-base (or anything else) builds fine but has no harness in it.
+    # FROM sandbox-base (or anything else) builds fine but has no harness in it.
     def layers(name):
         return subprocess.run(["podman", "image", "inspect", "--format",
                                "{{range .RootFS.Layers}}{{.}} {{end}}", name],

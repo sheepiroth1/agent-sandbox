@@ -151,13 +151,13 @@ loop (`pi/persist.conf` + per-project `persist.conf`). Columns: CONTAINER PATH
 **M6 — Build & Images tab.**
 `controllers/images.py`: inventory via `podman image ls`; freshness via
 `project_image.expected_image()` vs `podman image inspect`. `DataTable` in two
-sections: compulsory (agent-base / `<harness>` / egress-gateway) then
+sections: compulsory (sandbox-base / `<harness>` / egress-gateway) then
 project-level. In-focus row bold. Keys `b:build`, `r:rebuild`,
 `R:rebuild all stale`, `l:view log`. Build/rebuild → `build_sandbox_image.py`
 subprocess. **Cascade confirmation dialog**: on build/rebuild/delete of an image
 with child layers, pop a dialog listing only affected child images (derive from
-layering: harness `FROM agent-base`; project `FROM <harness>`); omit
-non-affected images (e.g. egress-gateway is not on agent-base). BUILD LOG as a
+layering: harness `FROM sandbox-base`; project `FROM <harness>`); omit
+non-affected images (e.g. egress-gateway is not on sandbox-base). BUILD LOG as a
 bottom popup (`l:view log` opens, `esc` closes; `esc:cancel build` during
 build sends SIGINT).
 

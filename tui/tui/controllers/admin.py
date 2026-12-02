@@ -37,9 +37,9 @@ def parse(line: str) -> AdminCmd | None:
         if not args:
             return None
         target = args[0]
-        if target == "agent-base":
-            return AdminCmd(["python3", str(BUILD_SCRIPT), "--agent-base"], stream=True,
-                            description="build agent-base")
+        if target == "sandbox-base":
+            return AdminCmd(["python3", str(BUILD_SCRIPT), "--sandbox-base"], stream=True,
+                            description="build sandbox-base")
         if target == "harness" and len(args) >= 2:
             return AdminCmd(["python3", str(BUILD_SCRIPT), "--harness", args[1]], stream=True,
                             description=f"build harness {args[1]}")

@@ -142,9 +142,9 @@ class ConfirmScreen(ModalScreen):
 
 
 def _order_for_queue(refs: list[str]) -> list[str]:
-    """Dependency order: agent-base -> harness (:latest) -> project images."""
+    """Dependency order: sandbox-base -> harness (:latest) -> project images."""
     return sorted(refs, key=lambda r: (
-        0 if "agent-base" in r else 1 if r.endswith(":latest") else 2,
+        0 if "sandbox-base" in r else 1 if r.endswith(":latest") else 2,
         r,
     ))
 
