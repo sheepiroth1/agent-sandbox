@@ -19,7 +19,6 @@ normalize_domain = reuse.normalize_domain
 parse_port_spec = reuse.parse_port_spec
 parse_ip_port_entry = reuse.parse_ip_port_entry
 read_entries = reuse.read_entries
-format_port_spec = reuse.format_port_spec
 
 
 @dataclass
@@ -158,14 +157,11 @@ def overlap_for(rule: Rule, all_rules: list[Rule]) -> str:
     return ", ".join(sorted(types)) if types else "-"
 
 
-# ---- collapsable bound units (union semantics, per merge-allowlists/controller) ----
+# ---- collapsable bound units ----
 
 @dataclass
 class Bound:
-    """A group of rules that share the rule-merging union key (same exact domain,
-    same wildcard suffix, or same IP network). `superset` is the most-permissive
-    member (broadest port set; baseline wins ties). Collapsed, the bound displays
-    the **union** (effective merged rule); expanded, the individual members."""
+    """A group of overlapping rules. `superset` is the most-permissive member."""
     members: list[Rule]
     superset: Rule
 
@@ -177,78 +173,75 @@ class Bound:
     def is_multi(self) -> bool:
         return len(self.members) > 1
 
-    @property
-    def union_ports(self) -> str:
-        """Effective port set = union of all members' ports (the merge result)."""
-        ports: set[int] = set()
-        for m in self.members:
-            if m.ports in ("", "-"):
-                continue
-            try:
-                ports |= set(parse_port_spec(m.ports))
-            except Exception:
-                pass
-        return format_port_spec(frozenset(ports)) if ports else "-"
 
-    @property
-    def sources(self) -> str:
-        return ", ".join(sorted({m.source for m in self.members}))
-
-    @property
-    def category(self) -> str:
-        for m in self.members:
-            if m.source == "baseline" and m.category:
-                return m.category
-        return ""
-
-
-def _union_key(r: Rule) -> tuple:
-    """The key the rule-merging union uses: exact-domain / wildcard-suffix / IP
-    network. Rules with the same key are unioned by the gateway (port sets merged);
-    rules with different keys (e.g. `*.github.com` vs `api.github.com`, or
-    overlapping-but-distinct CIDRs like `10.0.0.0/8` vs `10.1.0.0/16`) are separate.
-    This mirrors `controller.py`'s exact/suffix/ip_port maps + `union_port_maps`."""
-    if r.kind == "domain":
-        if r.host.startswith("*."):
-            return ("suffix", r.host[2:])
-        return ("exact", r.host)
-    return ("ip", r.host)
-
-
-def _port_count(spec: str) -> int:
+def _host_overlap(a: Rule, b: Rule) -> bool:
+    """True if a and b share a kind and their hosts overlap (wildcard/CIDR/exact)."""
+    if a.kind != b.kind:
+        return False
+    if a.kind == "domain":
+        if a.host == b.host:
+            return True
+        for x, y in ((a, b), (b, a)):
+            if x.host.startswith("*."):
+                base = x.host[1:]  # ".github.com"
+                if base and y.host.endswith(base) and y.host != base[1:]:
+                    return True
+        return False
     try:
-        return len(parse_port_spec(spec))
+        import ipaddress
+        na = ipaddress.ip_network(a.host, strict=False)
+        nb = ipaddress.ip_network(b.host, strict=False)
+        return na.overlaps(nb)
     except Exception:
-        return 0
+        return a.host == b.host
 
 
 def _permissiveness(r: Rule) -> tuple:
-    """Within a union bound all members share the same host/network, so the most
-    permissive member is the one with the broadest port set. Portless entries
-    (ports == ''/'-') allow nothing and rank least. baseline wins ties."""
-    if r.ports in ("", "-"):
-        ports_key = (2, 0)          # portless: least permissive
+    """Sort key: lower = more permissive. Wildcard > exact; broader CIDR > narrower;
+    all-ports > specific; baseline wins ties."""
+    if r.kind == "domain":
+        base = r.host[2:] if r.host.startswith("*.") else r.host
+        wild = 0 if r.host.startswith("*.") else 1
+        labels = base.count(".") + 1 if base else 0
+        host_key = (wild, labels)  # wildcard first; fewer labels = broader
     else:
-        ports_key = (1, -_port_count(r.ports))  # more ports = more permissive
+        try:
+            import ipaddress
+            host_key = (ipaddress.ip_network(r.host, strict=False).prefixlen,)
+        except Exception:
+            host_key = (128,)
+    ports_key = 0 if r.ports in ("", "-") else 1
     src_key = 0 if r.source == "baseline" else 1
-    return (ports_key, src_key)
+    return (host_key, ports_key, src_key)
 
 
 def bounds_for(project_id: str) -> list[Bound]:
-    """Group merged rules by their union key — the same grouping the rule-merging
-    union applies. Same key => one bound; different keys => separate bounds."""
+    """Group the merged baseline∪project rules into overlapping bound units."""
     rules = merged_view(project_id)
-    groups: dict[tuple, list[Rule]] = {}
-    order: list[tuple] = []
-    for r in rules:
-        k = _union_key(r)
-        if k not in groups:
-            groups[k] = []
-            order.append(k)
-        groups[k].append(r)
+    n = len(rules)
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _host_overlap(rules[i], rules[j]):
+                union(i, j)
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
     out = []
-    for k in order:
-        members = groups[k]
+    for idxs in groups.values():
+        members = [rules[i] for i in idxs]
         sup = min(members, key=_permissiveness)
         out.append(Bound(members=members, superset=sup))
     return out

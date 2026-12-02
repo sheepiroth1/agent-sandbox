@@ -105,17 +105,14 @@ badge + tally = new/unseen count, max 3 chars (`99+`), cleared on view; no
 
 ### 4.3 Network Rules — per-project (`ui_network_rule_per_project.md`)
 Right tab. Shows the **merged** baseline∪project set for the selected sandbox.
-`SOURCE` column (baseline / project). Rules group into **collapsable bound
-units** by the rule-merging union key (same exact domain / wildcard suffix / IP
-network — mirrors `controller.py`'s `union_port_maps`; different keys stay
-separate). Collapsed shows the **union** (host + unioned ports, contributing
-sources, baseline category) with a `>` gutter arrow; `→` expands to show member
-rows (also sorted by the active column), `←` collapses; `e`/`d` on a collapsed
-bound expands it first. The unit's sort key is its superset member's value
-(broadest port set; ties → baseline). A gutter column keeps columns aligned; a
-bound never splits across the table. add/edit/delete apply to **project rows
-only** (baseline faded). `OVERLAP` column (type: domain/port/ip; `-` when none)
-— informational, never blocks adding. No extra tally lines. Requires
+`SOURCE` column (baseline / project). **Overlapping rules group into
+collapsable bound units**: collapsed shows only the most-permissive (superset)
+rule with a `>` gutter arrow and uses it as the sort key; `→` expands to show
+member rows (also sorted by the active column), `←` collapses back. A gutter
+column keeps columns aligned. Sorting orders units by their superset's value;
+a bound never splits across the table. add/edit/delete apply to **project
+rows only** (baseline faded). `OVERLAP` column (type: domain/port/ip; `-` when
+none) — informational, never blocks adding. No extra tally lines. Requires
 source tracking in the merge script (see §7.1).
 
 ### 4.4 Network Rules — global (`ui_network_rule_global.md`)
