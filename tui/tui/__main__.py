@@ -17,13 +17,15 @@ def main(argv: list[str] | None = None) -> int:
 
     # Import lazily so --help is fast and import errors are surfaced cleanly.
     from .app import AgentSandboxApp
+    from . import state
 
     app = AgentSandboxApp()
-    textual_args = []
-    if args.no_color:
-        textual_args.append("--no-color")
-    # Textual's run() does not take extra argv; ignore `extra` beyond help.
-    return app.run()
+    app.run()
+    # If the app wrote a handover (start/exec), signal the wrapper to run it
+    # in the foreground and then relaunch the TUI.
+    if state.HANDOVER_FILE.exists():
+        return state.HANDOVER_EXIT_CODE
+    return 0
 
 
 if __name__ == "__main__":
