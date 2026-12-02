@@ -14,6 +14,19 @@ import time
 
 from pathlib import Path
 
+# Shared allowlist merge core (parsers / loaders / union-merge / conflict
+# detection). Sibling layout on host: egress/sing-box/scripts/allowlist_core.py;
+# in the gateway container both files are flattened into /opt/gateway/scripts/.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+# Host layout: egress/gateway/scripts/ -> egress/sing-box/scripts/ (up two, then in).
+_EGRESS = os.path.dirname(os.path.dirname(_HERE))
+_SIBLING = os.path.join(_EGRESS, "sing-box", "scripts")
+if os.path.isdir(_SIBLING) and _SIBLING not in sys.path:
+    sys.path.insert(0, _SIBLING)
+import allowlist_core as ac
+
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
@@ -56,11 +69,9 @@ def agent_address(real):
     return CONTAINER_HOST_AGENT_IP if real and ipaddress.ip_address(real).is_link_local else real
 
 
-LOCAL_HOSTS = [
-    # (allowlist keyword, real address, DNS names). DNS answers with agent_address().
-    ("@container-host", CONTAINER_HOST_IP, ["host.containers.internal", "host.docker.internal"]),
-    ("@wsl-host", WSL_HOST_IP, [WSL_HOST_NAME] if WSL_HOST_NAME else []),
-]
+# @container-host / @wsl-host keyword table (shared with allowlist_core so the
+# merge/load logic is identical). Computed from the same env vars.
+LOCAL_HOSTS = ac.LOCAL_HOSTS
 # Stand-in address -> real address. sing-box rewrites the destination first; the
 # allowlist then matches the real address, so keywords expand to the real address.
 ADDRESS_OVERRIDES = {agent_address(real): real for real in (CONTAINER_HOST_IP, WSL_HOST_IP)
@@ -131,351 +142,16 @@ def write_watched_json(path: Path, data):
         os.fsync(handle.fileno())
 
 
-def read_lines(path: Path):
-    if not path.exists():
-        return []
-    values = []
-    for line_number, raw in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1,
-    ):
-        value = raw.strip()
-        if not value or value.startswith("#"):
-            continue
-        values.append((line_number, value))
-    return values
 
 
-def normalize_domain(value: str):
-    value = value.strip().lower().rstrip(".")
-    if value == "*":
-        raise ValueError("Catch-all domain '*' is not allowed; list specific domains "
-                         "or '*.example.com'-style wildcards")
-    wildcard = value.startswith("*.")
-    if "*" in value and not wildcard:
-        raise ValueError(f"Unsupported wildcard syntax: {value}")
-    domain = value[2:] if wildcard else value
-    if not domain:
-        raise ValueError("Empty domain")
-    try:
-        domain = domain.encode("idna").decode("ascii")
-    except UnicodeError:
-        raise ValueError(f"Invalid internationalized domain: {value}")
-    if len(domain) > 253:
-        raise ValueError(f"Domain too long: {value}")
-    labels = domain.split(".")
-    for label in labels:
-        if (
-            not label
-            or len(label) > 63
-            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
-        ):
-            raise ValueError(f"Invalid domain: {value}")
-    return ("suffix" if wildcard else "exact", domain)
-
-
-def parse_port_spec(spec: str):
-    ports = []
-    for part in spec.split(","):
-        part = part.strip()
-        if "-" in part:
-            low_str, high_str = part.split("-", 1)
-            low, high = int(low_str.strip()), int(high_str.strip())
-            if not (1 <= low <= 65535 and 1 <= high <= 65535 and low <= high):
-                raise ValueError(f"Invalid port range: {part}")
-            ports.extend(range(low, high + 1))
-        else:
-            port = int(part)
-            if not 1 <= port <= 65535:
-                raise ValueError(f"Port out of range: {port}")
-            ports.append(port)
-    return sorted(set(ports))
-
-
-def parse_ip_port_entry(value: str):
-    if value.startswith("["):
-        bracket_end = value.find("]")
-        if bracket_end == -1:
-            raise ValueError(f"Unclosed bracket in: {value}")
-        addr_str = value[1:bracket_end]
-        rest = value[bracket_end + 1:]
-        if rest.startswith(":"):
-            ports = parse_port_spec(rest[1:])
-        elif rest == "":
-            ports = None
-        else:
-            raise ValueError(f"Invalid format after bracket: {value}")
-    else:
-        colon_count = value.count(":")
-        if colon_count > 1:
-            try:
-                addr = ipaddress.ip_address(value)
-                return str(addr), None
-            except ValueError:
-                pass
-            try:
-                network = ipaddress.ip_network(value, strict=False)
-                return str(network), None
-            except ValueError:
-                raise ValueError(f"Cannot parse IPv6 entry: {value}")
-        if colon_count == 0:
-            try:
-                network = ipaddress.ip_network(value, strict=False)
-                return str(network), None
-            except ValueError:
-                raise ValueError(f"Cannot parse IP entry: {value}")
-        last_colon = value.rfind(":")
-        addr_str = value[:last_colon]
-        port_spec = value[last_colon + 1:]
-        try:
-            int(port_spec.replace(",", "").replace("-", ""))
-        except ValueError:
-            try:
-                network = ipaddress.ip_network(value, strict=False)
-                return str(network), None
-            except ValueError:
-                raise ValueError(f"Cannot parse entry: {value}")
-        ports = parse_port_spec(port_spec)
-    try:
-        network = ipaddress.ip_network(addr_str, strict=False)
-    except ValueError:
-        raise ValueError(f"Invalid IP/CIDR: {addr_str}")
-    return str(network), ports
-
-
-def skip_without_ports(path: Path, line_number: int, value: str):
-    # Ports are mandatory: an entry without ports allows nothing (default deny).
-    log.warning("%s:%d: '%s' has no port and allows nothing; add ports, e.g. '%s:443'",
-                path, line_number, value, value)
-
-
-def parse_domain_entry(value: str):
-    """'example.com:443', 'example.com:9000-9005,9100' -> (kind, domain, ports). No ports -> None."""
-    name, sep, port_spec = value.partition(":")
-    ports = frozenset(parse_port_spec(port_spec)) if sep else None
-    kind, domain = normalize_domain(name)
-    return kind, domain, ports
-
-
-def load_domain_set(path: Path):
-    """Returns two dicts, exact and suffix, each mapping domain -> port set."""
-    exact, suffix = {}, {}
-    for line_number, value in read_lines(path):
-        try:
-            kind, domain, ports = parse_domain_entry(value)
-        except ValueError as exc:
-            raise ValueError(f"{path}:{line_number}: {exc}") from exc
-        if ports is None:
-            skip_without_ports(path, line_number, value)
-            continue
-        target = exact if kind == "exact" else suffix
-        target[domain] = target.get(domain, frozenset()) | ports
-    return exact, suffix
-
-
-def load_ip_port_map(path: Path):
-    entries = {}
-    for line_number, value in read_lines(path):
-        keyword = next((k for k, _, _ in LOCAL_HOSTS
-                        if value == k or value.startswith(k + ":")), None)
-        if keyword:
-            address = next(a for k, a, _ in LOCAL_HOSTS if k == keyword)
-            if not address:
-                log.warning("%s:%d: %s skipped; its address is unknown", path, line_number, keyword)
-                continue
-            value = address + value[len(keyword):]
-        elif value.startswith("@"):
-            raise ValueError(f"{path}:{line_number}: unknown keyword in '{value}' "
-                             f"(known: {', '.join(k for k, _, _ in LOCAL_HOSTS)})")
-        try:
-            network, ports = parse_ip_port_entry(value)
-        except ValueError as exc:
-            raise ValueError(f"{path}:{line_number}: {exc}") from exc
-        if ipaddress.ip_network(network).prefixlen == 0:
-            raise ValueError(
-                f"{path}:{line_number}: catch-all network '{network}' is not allowed; "
-                f"use specific CIDRs (0.0.0.0/0 and ::/0 would allow everything)")
-        if not ports:
-            skip_without_ports(path, line_number, value)
-            continue
-        # Several lines for one network add up.
-        entries[network] = entries.get(network, frozenset()) | frozenset(ports)
-    return entries
-
-
-def union_port_maps(a: dict, b: dict):
-    merged = dict(a)
-    for key, ports in b.items():
-        merged[key] = merged.get(key, frozenset()) | ports
-    return merged
-
-
-def allowlist_files(directory: Path, name: str):
-    """<name>.conf, then every <name>.d/*.conf in name order.
-
-    The drop-in folder holds one file per category. A category is disabled by
-    renaming its file so it no longer ends in .conf (e.g. 'x.conf.off').
-    Hidden files (editor swap files etc.) are ignored.
-    """
-    legacy = directory / f"{name}.txt"
-    if legacy.exists():
-        # The main files were renamed from .txt to .conf; an old file allows nothing.
-        log.warning("%s is ignored; rename it to %s.conf", legacy, name)
-    files = [directory / f"{name}.conf"]
-    drop_in = directory / f"{name}.d"
-    if drop_in.is_dir():
-        files += sorted(p for p in drop_in.iterdir()
-                        if p.is_file() and p.suffix == ".conf" and not p.name.startswith("."))
-    return files
-
-
-def load_domain_dir(directory: Path):
-    exact, suffix = {}, {}
-    for path in allowlist_files(directory, "allowed_domains"):
-        e, s = load_domain_set(path)
-        exact, suffix = union_port_maps(exact, e), union_port_maps(suffix, s)
-    return exact, suffix
-
-
-def load_ip_dir(directory: Path):
-    entries = {}
-    for path in allowlist_files(directory, "allowed_ips"):
-        entries = union_port_maps(entries, load_ip_port_map(path))
-    return entries
-
-
-def merge_domain_sets(base_exact, base_suffix, proj_exact, proj_suffix):
-    return union_port_maps(base_exact, proj_exact), union_port_maps(base_suffix, proj_suffix)
-
-
-def merge_ip_port_maps(baseline: dict, project: dict):
-    return union_port_maps(baseline, project)
-
-
-def normalize_ip_entries(entries: dict) -> dict:
-    """Collapse adjacent/overlapping CIDRs that share the same port set.
-
-    Pure dedup/normalization — no specificity-based precedence. A rule whose
-    address space is already covered by another rule with the identical port
-    set is dropped, and contiguous CIDRs with identical ports are merged into
-    their minimal covering CIDRs. Rules with different port sets are kept
-    separate: their union is the effective allowlist for the overlap, and
-    neither overrides the other."""
-    by_ports: dict = {}
-    for network, ports in entries.items():
-        by_ports.setdefault(frozenset(ports), []).append(ipaddress.ip_network(network))
-    normalized: dict = {}
-    for ports, nets in by_ports.items():
-        for version in (4, 6):
-            version_nets = [n for n in nets if n.version == version]
-            for collapsed in ipaddress.collapse_addresses(version_nets):
-                normalized[str(collapsed)] = ports
-    return normalized
-
-
-def _fmt_domain_rule(domain, ports, kind):
-    port_spec = format_port_spec(ports)
-    label = f"*.{domain}" if kind == "suffix" else domain
-    return f"{label}:{port_spec}" if port_spec else f"{label}:(no ports)"
-
-
-def _fmt_ip_rule(network, ports):
-    port_spec = format_port_spec(ports)
-    body = f"[{network}]" if ipaddress.ip_network(network).version == 6 else network
-    return f"{body}:{port_spec}" if port_spec else f"{body}:(no ports)"
-
-
-def _ip_target_dim(network_str):
-    """'ip' for a single host (/32 or /128), 'cidr' for a network."""
-    net = ipaddress.ip_network(network_str)
-    max_prefix = 128 if net.version == 6 else 32
-    return "ip" if net.prefixlen == max_prefix else "cidr"
-
-
-def detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix,
-                     base_ips, proj_ips):
-    """Return a table of overlapping rule pairs as a string (one row per
-    pair), or "" if none. Columns: global, project, overlap.
-
-    The overlap column lists the dimensions that apply to the pair:
-      domain - the domain targets overlap (same exact, exact under a
-               wildcard, or the same wildcard).
-      ip     - both rules are single hosts (/32 or /128) at the same address.
-      cidr   - at least one rule is a network and the IP/CIDR ranges overlap.
-      port   - the two rules' port sets intersect (share at least one port).
-
-    Pure duplicates (same target, same ports) are reported too, surfacing as
-    `domain, port` / `cidr, port` since identical port sets intersect. Rows
-    are sorted by overlap type, then by the global rule."""
-    rows = []  # (global_str, project_str, overlap_label)
-
-    def label(target_dim, a_ports, b_ports):
-        dims = [target_dim]
-        if a_ports & b_ports:
-            dims.append("port")
-        return ", ".join(dims)
-
-    # --- domain pairs ---
-    for d in set(base_exact) & set(proj_exact):
-        rows.append((_fmt_domain_rule(d, base_exact[d], "exact"),
-                     _fmt_domain_rule(d, proj_exact[d], "exact"),
-                     label("domain", base_exact[d], proj_exact[d])))
-    for d in set(base_suffix) & set(proj_suffix):
-        rows.append((_fmt_domain_rule(d, base_suffix[d], "suffix"),
-                     _fmt_domain_rule(d, proj_suffix[d], "suffix"),
-                     label("domain", base_suffix[d], proj_suffix[d])))
-    for exact in base_exact:
-        for sfx in proj_suffix:
-            if exact.endswith("." + sfx) or exact == sfx:
-                rows.append((_fmt_domain_rule(exact, base_exact[exact], "exact"),
-                             _fmt_domain_rule(sfx, proj_suffix[sfx], "suffix"),
-                             label("domain", base_exact[exact], proj_suffix[sfx])))
-    for exact in proj_exact:
-        for sfx in base_suffix:
-            if exact.endswith("." + sfx) or exact == sfx:
-                rows.append((_fmt_domain_rule(sfx, base_suffix[sfx], "suffix"),
-                             _fmt_domain_rule(exact, proj_exact[exact], "exact"),
-                             label("domain", base_suffix[sfx], proj_exact[exact])))
-
-    # --- ip pairs ---
-    for net in set(base_ips) & set(proj_ips):
-        dim = _ip_target_dim(net)
-        rows.append((_fmt_ip_rule(net, base_ips[net]),
-                     _fmt_ip_rule(net, proj_ips[net]),
-                     label(dim, base_ips[net], proj_ips[net])))
-    for bn in (ipaddress.ip_network(n) for n in base_ips):
-        for pn in (ipaddress.ip_network(n) for n in proj_ips):
-            if str(bn) == str(pn):
-                continue  # same CIDR: handled above
-            if bn.overlaps(pn):
-                bs, ps = str(bn), str(pn)
-                dim = "ip" if (_ip_target_dim(bs) == "ip"
-                               and _ip_target_dim(ps) == "ip") else "cidr"
-                rows.append((_fmt_ip_rule(bs, base_ips[bs]),
-                             _fmt_ip_rule(ps, proj_ips[ps]),
-                             label(dim, base_ips[bs], proj_ips[ps])))
-
-    if not rows:
-        return ""
-    rows.sort(key=lambda r: (r[2], r[0], r[1]))
-    gw = max(len("global"), max(len(r[0]) for r in rows))
-    pw = max(len("project"), max(len(r[1]) for r in rows))
-    lines = [f"{'global'.ljust(gw)}  {'project'.ljust(pw)}  overlap"]
-    for g, p, ov in rows:
-        lines.append(f"{g.ljust(gw)}  {p.ljust(pw)}  {ov}")
-    return "\n".join(lines)
-
-
-def format_port_spec(ports):
-    sorted_ports = sorted(ports)
-    ranges, start, end = [], sorted_ports[0], sorted_ports[0]
-    for p in sorted_ports[1:]:
-        if p == end + 1:
-            end = p
-        else:
-            ranges.append((start, end))
-            start = end = p
-    ranges.append((start, end))
-    return ",".join(str(s) if s == e else f"{s}-{e}" for s, e in ranges)
+# --- re-exports from allowlist_core (gateway behavior unchanged) ---
+load_domain_dir = ac.load_domain_dir
+load_ip_dir = ac.load_ip_dir
+detect_conflicts = ac.detect_conflicts
+merge_domain_sets = ac.merge_domain_sets
+merge_ip_port_maps = ac.merge_ip_port_maps
+normalize_ip_entries = ac.normalize_ip_entries
+format_port_spec = ac.format_port_spec
 
 
 def write_merged_output(agent_id, exact_domains, suffix_domains, ip_entries):
