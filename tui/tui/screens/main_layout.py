@@ -11,6 +11,7 @@ from textual.widgets import DataTable, Static, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
 from .network_log import NetworkLog
+from .network_rule_per_project import NetworkRules
 
 # Status → colored glyph.
 _GLYPH = {
@@ -89,7 +90,8 @@ class MainLayout(Horizontal):
                 yield Static("Network Log", id="nl-header")
                 yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
-                yield Static("[dim]network rules — merged baseline ∪ project[/dim]", id="rules-placeholder")
+                yield Static("Network Rules — merged baseline ∪ project", id="rules-header")
+                yield NetworkRules()
             with TabPane("Mounts", id="tab-mounts"):
                 yield Static("[dim]mounts — container bind mounts + symlinks[/dim]", id="mounts-placeholder")
 
@@ -107,3 +109,17 @@ class MainLayout(Horizontal):
                 self.query_one(NetworkLog).mark_viewed()
             except Exception:
                 pass
+        if event.tab and getattr(event.tab, "id", None) == "tab-rules":
+            self.sync_right_panes()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        # Sandbox selection changed -> scope the right panes.
+        self.sync_right_panes()
+
+    def sync_right_panes(self) -> None:
+        row = self.selected()
+        pid = row.profile.id if row else ""
+        try:
+            self.query_one(NetworkRules).set_project(pid)
+        except Exception:
+            pass
