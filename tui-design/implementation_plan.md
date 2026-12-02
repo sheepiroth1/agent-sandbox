@@ -125,16 +125,18 @@ chars, `99+`), cleared on view; `/` filters inline. See `ui_network_log.md`.
 `allowed_domains.d/*.conf`, same for ips) and project sets with the reused
 parsers; compute merged view with per-entry source (`baseline`/`project`/`both`)
 + per-source category. Per-project tab: `DataTable` with SOURCE / ENTRY / PORTS
-/ CATEGORY / OVERLAP. Group **overlapping** rules into **collapsable bound
-units**: the most-permissive rule (superset — wildcard over exact, broader
-CIDR, all-ports over specific) is the unit's representative. Collapsed shows
-only the superset with a `>` gutter arrow and uses it as the sort key; `→`
-expands to show member rows (also sorted by the active column); `←` collapses.
-A leading gutter column holds the arrow (`>`/`v`/blank) so columns stay
-aligned. Sorting orders units by their superset's value in the chosen column;
-expanded members are intra-sorted by the same column; a bound never splits
-across the table. add/edit/delete apply to **project rows only**. See
-`ui_network_rule_per_project.md` §1 "Sorting collapsable bound units".
+/ CATEGORY / OVERLAP. Group rules into **collapsable bound units** by the
+rule-merging union key (same exact domain / wildcard suffix / IP network —
+mirrors `controller.py`'s exact/suffix/ip_port maps + `union_port_maps`; rules
+with different keys, e.g. `*.github.com` vs `api.github.com` or overlapping
+distinct CIDRs, stay separate). Collapsed shows the **union** (host + unioned
+ports, contributing sources, baseline category) with a `>` gutter arrow; the
+unit's sort key is its superset member's value (broadest port set; ties →
+baseline). `→` expands to show member rows (also sorted by the active column);
+`←` collapses. `e`/`d` on a collapsed bound expands it first. A leading gutter
+column holds the arrow (`>`/`v`/blank) so columns stay aligned. A bound never
+splits across the table. add/edit/delete apply to **project rows only**. See
+`ui_network_rule_per_project.md` §1.
 Baseline rows faded. add/edit/delete project-only via a new-page form (`type`
 domain/ip/ip-cidr; `overlap:` with type, `-` when none; never blocks). Global
 tab: baseline-only editor; `CATEGORY` searchable dropdown (blank=catch-all,

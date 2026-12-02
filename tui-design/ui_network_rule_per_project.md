@@ -20,10 +20,13 @@ and deleting applies to **project rows only**; baseline rows are view-only
 - the `parsed:` line in the add form is removed.
 - **no extra elements**: no `effective for this sandbox: … domains/IPs` tally
   line — only what is asked for.
-- **collapsable bound units**: overlapping rules group into a bound; collapsed
-  shows the **most-permissive (superset)** rule with a `>` arrow and uses it as
-  the sort key; `→` expands to show members (also sorted by the active column),
-  `←` collapses back. A gutter column keeps alignment (see §1).
+- **collapsable bound units (union semantics)**: rules sharing the rule-merging
+  union key (same exact domain / wildcard suffix / IP network) group into a
+  bound; collapsed shows the **union** (effective merged rule: host + unioned
+  ports, contributing sources, baseline category) with a `>` arrow; `→` expands
+  to show the member rules (also sorted by the active column), `←` collapses
+  back. `e`/`d` on a collapsed bound expands it first. A gutter column keeps
+  alignment (see §1).
 
 ---
 
@@ -38,27 +41,37 @@ pass.)
 
 ---
 
-## 1. Resting layout — collapsable bound units
+## 1. Resting layout — collapsable bound units (union semantics)
 
-Rules that **overlap** form a **bound unit**: one rule is the **superset**
-(the most permissive — a wildcard over an exact host, a broader CIDR, an
-all-ports over specific ports). The unit is **collapsible**:
+A **bound unit** groups rules that the rule-merging union combines — i.e. rules
+with the **same union key**: same exact domain, same wildcard suffix (`*.X`), or
+same IP network. The gateway unions their port sets into one effective rule.
+Rules with *different* keys do **not** bind — so `*.github.com` (suffix) and
+`api.github.com` (exact) are separate bounds, and overlapping-but-distinct
+CIDRs (`10.0.0.0/8` vs `10.1.0.0/16`) are separate. This mirrors
+`controller.py`'s exact/suffix/ip_port maps + `union_port_maps`.
 
-- **Collapsed (default):** only the **most-permissive (superset)** rule is
-  shown, prefixed with a `>` arrow. The superset's value in the active sort
-  column is the unit's sort key for the whole table.
-- **`→` expands** the bound: the member rules appear below, each on its own
-  row, **also sorted by the selected column**. The arrow becomes `v`. The user
-  cycles through the members with `↑`/`↓`.
+The unit is **collapsible**:
+
+- **Collapsed (default):** one row shows the **union** — the effective merged
+  rule (host + unioned port set), `SOURCE` = the contributing sources, `CATEGORY`
+  = the baseline category if any. Prefixed with a `>` arrow. The bound's
+  sort key for the whole table is the superset member's value in the active
+  column.
+- **`→` expands** the bound: the individual member rules appear below, each on
+  its own row, **also sorted by the selected column**. The arrow becomes `v`.
+  The user cycles through the members with `↑`/`↓`.
 - **`←` collapses** the bound again; `↑`/`↓` return to cycling through the
   main table (unit to unit).
 
 A leading **gutter column** holds the arrow (`>` collapsed / `v` expanded / blank
 for single-entry rows) so the rest of the columns stay aligned. Single-entry
-rows have a blank gutter and behave as ordinary rows.
+rules (no other rule shares their union key) have a blank gutter and behave as
+ordinary rows.
 
 Within an expanded bound, the **project** sub-rows are editable; **baseline**
-sub-rows are faded/view-only (edit them on the global tab).
+sub-rows are faded/view-only (edit them on the global tab). Pressing `e`/`d` on
+a collapsed bound **expands it first** so you can pick a member to edit.
 
 ```
 +----------------------------------------------------------------------------+
@@ -88,30 +101,29 @@ sub-rows are faded/view-only (edit them on the global tab).
 +----------------------------------------------------------------------------+
 ```
 
-Reading the collapsed `*.github.com` bound: the wildcard is the superset (it
-covers any project exact like `api.github.com`), so it is the row shown and the
-sort key. Press `→` to expand and see the exact-host members beneath, sorted by
+Reading the collapsed `*.docker.com` bound: baseline defines `*.docker.com:443`
+and `*.docker.com:80`; the union is `*.docker.com:80,443`, which is the row
+shown. Press `→` to expand and see each contributing rule beneath, sorted by
 the active column.
 
 ### Sorting collapsable bound units
 
 Sorting operates on **units**, never splitting a bound across the table.
 
-- **Collapsed unit** sorts by its **superset** row's value in the chosen column
-  (the most-permissive rule — the one already shown). This is the natural key
-  because the superset is the representative rule.
+- **Collapsed unit** sorts by its **superset** member's value in the chosen
+  column. The superset is the most-permissive member (broadest port set; ties
+  → baseline) — the bound's representative for ordering. (The collapsed *row*
+  displays the union ports, but the unit's sort position uses the superset
+  member's column value.)
 - **Expanded unit**: the member rows inside the bound are **also sorted by the
   selected column** (intra-unit sort), and the unit as a whole still occupies
-  one contiguous block, positioned by its superset's value. So the table sort
-  orders units by their superset; the intra-bound sort orders members within
-  each block by the same column.
-- "Most permissive = superset" is determined by: wildcard > exact; larger CIDR
-  > smaller; all-ports > a port set; more ports > fewer. Ties (e.g. the same
-  entry in both baseline and project — identical host+ports) pick baseline as
-  the representative (stable/shared layer).
+  one contiguous block, positioned by its superset's value.
+- "Most permissive member" = broadest port set (more ports > fewer; portless
+  entries allow nothing and rank least). Ties pick baseline (the stable/shared
+  layer).
 
-This matches your idea: the most-permissive rule is the visible row and the
-sort key for the table; expanding reveals the rest, also sorted by the chosen
+This matches your idea: the most-permissive (union) is the visible row and the
+unit's sort key; expanding reveals the member rules, also sorted by the chosen
 column; `→`/`←` expand/collapse and cycle.
 
 ---
