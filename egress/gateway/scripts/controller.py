@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 
 # Shared allowlist merge core (parsers / loaders / union-merge / conflict
-# detection). Sibling layout on host: egress/sing-box/scripts/merge_allowlist.py;
-# in the gateway container all scripts are flattened into /opt/gateway/scripts/.
+# detection). Host path: helper-scripts/merge_allowlist.py (added to sys.path
+# below); in the gateway container all scripts are flattened into /opt/gateway/scripts/.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)

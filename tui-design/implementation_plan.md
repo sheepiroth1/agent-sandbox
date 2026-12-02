@@ -15,7 +15,7 @@ and drives the existing scripts — it adds **no new runtime contracts**.
     `AGENT_DIR_NOT_READ_ONLY`, the mount-args logic, container-name pattern.
     (It's a script, not a package — import via `importlib.util.spec_from_file_location`
     or add its dir to `sys.path`; guard its `main()` under `if __name__`.)
-  - `egress/sing-box/scripts/merge_allowlist.py` → `normalize_domain`,
+  - `helper-scripts/merge_allowlist.py` → `normalize_domain`,
     `parse_port_spec`, `parse_ip_port_entry`, `load_domain_set`,
     `load_ip_port_set`, `detect_domain_conflicts`, `detect_ip_conflicts`,
     `format_port_spec`.

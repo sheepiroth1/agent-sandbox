@@ -3,7 +3,7 @@
 A terminal UI for managing sandbox lifecycle and egress allowlists. It runs **on
 the host** (not inside a container) and drives the existing scripts
 (`agent_sandbox_start.py`, `image-build/build_sandbox_image.py`,
-`egress/sing-box/scripts/merge_allowlist.py`, `egress/gc_instances.py`,
+`helper-scripts/merge_allowlist.py`, `egress/gc_instances.py`,
 `egress/gateway/{start_gateway.py,stop_gateway.sh}`). It adds **no new runtime
 contracts** — every action maps to a command that already exists, plus one new
 **profile cache** file so a created sandbox can be re-started in one keystroke.
@@ -193,7 +193,7 @@ The TUI imports the existing modules instead of re-parsing:
 | Project id / path validity | `helper-scripts/project_image.py` (`project_identity`, `containerfile`) |
 | Image freshness / expected tag | `project_image.expected_image()` |
 | No-go area check | `agent_sandbox_start.py:inside_sandbox_dir()` |
-| Allowlist parse / format / conflicts | `egress/sing-box/scripts/merge_allowlist.py` (`normalize_domain`, `parse_ip_port_entry`, `parse_port_spec`, `detect_*_conflicts`) |
+| Allowlist parse / format / conflicts | `helper-scripts/merge_allowlist.py` (`normalize_domain`, `parse_ip_port_entry`, `parse_port_spec`, `detect_*_conflicts`) |
 | Paths (PROJECT_MOUNTS_DIR, SINGBOX_DIR, …) | `paths.env` via the same `load_paths_env()` shim |
 
 This means the TUI cannot drift from the CLI's rules. If `merge_allowlist.py`
@@ -229,7 +229,7 @@ each rule came from. **Requirement:** extend the merge so each merged entry
 carries its source set — `baseline`, `project`, or `both` — plus the baseline
 category (for baseline-sourced rows). The TUI reads this to render `SOURCE`,
 the merged 2-row entries, and `CATEGORY` per source. This is a code change to
-`egress/sing-box/scripts/merge_allowlist.py` (and possibly its output format);
+`helper-scripts/merge_allowlist.py` (and possibly its output format);
 tracked here as a design prerequisite, not done in this design pass.
 
 ## 8. Technology choice

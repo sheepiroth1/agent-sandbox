@@ -40,7 +40,7 @@ for the milestone plan.
 ## Notes
 
 - Reuses the repo's existing Python modules (`helper-scripts/project_image.py`,
-  `agent_sandbox_start.py`, `egress/sing-box/scripts/merge_allowlist.py`) —
+  `agent_sandbox_start.py`, `helper-scripts/merge_allowlist.py`) —
   imported by path, never re-implemented.
 - Shells out to the existing scripts for all actions (start/build/gateway/etc.).
 - Profile cache: `~/.config/agent-sandbox/sandboxes.json`.
