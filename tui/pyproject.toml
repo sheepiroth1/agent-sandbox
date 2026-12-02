@@ -10,6 +10,8 @@ requires-python = ">=3.11"
 dependencies = [
     "textual>=0.86",
     "rich",
+    "validators==0.22.0",
+    "idna==3.7",
 ]
 
 [project.scripts]

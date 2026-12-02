@@ -26,6 +26,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import idna
+import validators
+
 log = logging.getLogger("allowlist-core")
 
 # ---- local-host keywords (@container-host / @wsl-host) ----
@@ -67,7 +70,12 @@ def read_entries(path: Path):
 # ---- parsers ----
 
 def normalize_domain(value: str):
-    """Return (kind, domain) where kind is 'exact' or 'suffix' (wildcard *.X)."""
+    """Return (kind, domain) where kind is 'exact' or 'suffix' (wildcard *.X).
+
+    Validation uses the ``idna`` library (RFC 3490) for internationalization and
+    ``validators.domain`` for label format, instead of a hand-rolled label regex.
+    Semantics match the previous implementation for the existing allowlists
+    (verified against the full baseline corpus)."""
     value = value.strip().lower().rstrip(".")
     if value == "*":
         raise ValueError("Catch-all domain '*' is not allowed; list specific domains "
@@ -79,19 +87,13 @@ def normalize_domain(value: str):
     if not domain:
         raise ValueError("Empty domain")
     try:
-        domain = domain.encode("idna").decode("ascii")
-    except UnicodeError:
+        domain = idna.encode(domain).decode("ascii")
+    except idna.IDNAError:
         raise ValueError(f"Invalid internationalized domain: {value}")
     if len(domain) > 253:
         raise ValueError(f"Domain too long: {value}")
-    labels = domain.split(".")
-    for label in labels:
-        if (
-            not label
-            or len(label) > 63
-            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
-        ):
-            raise ValueError(f"Invalid domain: {value}")
+    if not validators.domain(domain):
+        raise ValueError(f"Invalid domain: {value}")
     return ("suffix" if wildcard else "exact", domain)
 
 
@@ -570,48 +572,59 @@ def coverage_bounds(rules: list[Rule]) -> list[Bound]:
     return out
 
 
-def _merged_for_accounting(baseline_dir, project_dir) -> dict:
-    """The union (most-permissive) merged view, for reference in the accounting JSON."""
-    be, bs = load_domain_dir(Path(baseline_dir))
-    pi = load_ip_dir(Path(baseline_dir))
-    pe, ps = load_domain_dir(Path(project_dir))
-    pip = load_ip_dir(Path(project_dir))
+# =====================================================================
+# MergedResult: the one canonical merge output.
+# Sing-box-agnostic: the merged maps (union, most-permissive) PLUS the
+# source-tagged original rules and coverage bounds (accounting — the merge
+# destroys source/identity, so it is retained alongside). singbox_loader turns
+# the merged maps into sing-box's rule format; the TUI reads the JSON form.
+# =====================================================================
+
+@dataclass
+class MergedResult:
+    exact_domains: dict       # domain -> frozenset(ports)
+    suffix_domains: dict      # domain -> frozenset(ports)
+    ip_port_entries: dict     # network -> frozenset(ports), normalized
+    rules: list               # source-tagged original Rules (accounting)
+    bounds: list              # coverage Bounds over `rules` (accounting)
+    conflicts: str = ""       # conflict-report string ("" if none)
+
+
+def merge(baseline_dir, project_dir) -> MergedResult:
+    """Pure union merge (most-permissive) + source-tagged accounting. The single
+    entry point used by the gateway (via singbox_loader) and the CLI/TUI."""
+    bdir, pdir = Path(baseline_dir), Path(project_dir)
+    be, bs = load_domain_dir(bdir)
+    bi = load_ip_dir(bdir)
+    pe, ps = load_domain_dir(pdir)
+    pi = load_ip_dir(pdir)
+    conflicts = detect_conflicts(be, bs, pe, ps, bi, pi)
     me, ms = merge_domain_sets(be, bs, pe, ps)
-    mip = normalize_ip_entries(merge_ip_port_maps(pi, pip))
-    return {
-        "exact_domains": {d: format_port_spec(p) for d, p in me.items()},
-        "suffix_domains": {d: format_port_spec(p) for d, p in ms.items()},
-        "ip_port_entries": {n: format_port_spec(p) for n, p in mip.items()},
-    }
-
-
-def accounting_json(baseline_dir, project_dir, project_id: str = "") -> dict:
-    """Full accounting view: original source-tagged rules + coverage bounds +
-    the merged union (most-permissive) for reference. This is the TUI's truth."""
-    rules = load_rules_with_source(baseline_dir, project_dir)
+    mip = normalize_ip_entries(merge_ip_port_maps(bi, pi))
+    rules = load_rules_with_source(bdir, pdir)
     bounds = coverage_bounds(rules)
+    return MergedResult(me, ms, mip, rules, bounds, conflicts)
+
+
+def merged_to_json(result: MergedResult, project_id: str = "") -> dict:
+    """The one JSON representation: merged maps + source-tagged rules + bounds.
+    Consumed by the TUI as truth; singbox_loader consumes the MergedResult
+    directly for sing-box outputs."""
     return {
         "project_id": project_id,
+        "exact_domains": {d: format_port_spec(p) for d, p in result.exact_domains.items()},
+        "suffix_domains": {d: format_port_spec(p) for d, p in result.suffix_domains.items()},
+        "ip_port_entries": {n: format_port_spec(p) for n, p in result.ip_port_entries.items()},
         "rules": [
             {"source": r.source, "kind": r.kind, "raw": r.raw,
              "host": r.host, "ports": r.ports, "category": r.category}
-            for r in rules
+            for r in result.rules
         ],
         "bounds": [
             {"superset_index": b.superset_index, "member_indices": b.member_indices,
              "id": b.id, "is_multi": b.is_multi}
-            for b in bounds
+            for b in result.bounds
         ],
-        "merged": _merged_for_accounting(baseline_dir, project_dir),
+        "conflicts": result.conflicts,
     }
 
-
-if __name__ == "__main__":
-    # Tiny self-check: print accounting JSON for dirs passed on argv.
-    import argparse
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--baseline-dir", required=True)
-    ap.add_argument("--project-dir", required=True)
-    ap.add_argument("--project-id", default="")
-    args = ap.parse_args()
-    print(json.dumps(accounting_json(args.baseline_dir, args.project_id, args.project_id), indent=2))

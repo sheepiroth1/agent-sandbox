@@ -21,7 +21,7 @@ RUN dpkg --unpack /tmp/sing-box.deb \
     && dpkg --configure sing-box \
     && rm -f /tmp/sing-box.deb
 
-RUN pip3 install --no-cache-dir --break-system-packages watchdog
+RUN pip3 install --no-cache-dir --break-system-packages watchdog validators==0.22.0 idna==3.7
 
 RUN sing-box version
 
