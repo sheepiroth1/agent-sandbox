@@ -1,4 +1,21 @@
 #!/bin/sh
 # Repo-root wrapper: runs the TUI from the tui/.venv venv.
+# When the TUI exits with code 42, it wrote a foreground handover
+# (~/.config/agent-sandbox/handover.sh) — run it on the real tty, then
+# relaunch the TUI.
 HERE="$(cd "$(dirname "$0")" && pwd)"
-exec "$HERE/tui/.venv/bin/agent-sandbox" "$@"
+TUI="$HERE/tui/.venv/bin/agent-sandbox"
+ACTION_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/agent-sandbox"
+ACTION="$ACTION_DIR/handover.sh"
+
+while true; do
+    "$TUI" "$@"
+    code=$?
+    if [ "$code" -eq 42 ] && [ -f "$ACTION" ]; then
+        # Hand the terminal to the foreground command, then clean up.
+        sh "$ACTION"
+        rm -f "$ACTION"
+        continue
+    fi
+    exit "$code"
+done

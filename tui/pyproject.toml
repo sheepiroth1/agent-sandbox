@@ -16,7 +16,7 @@ dependencies = [
 agent-sandbox = "tui.__main__:main"
 
 [tool.setuptools]
-packages = ["tui", "tui.widgets", "tui.screens"]
+packages = ["tui", "tui.widgets", "tui.screens", "tui.controllers"]
 
 [tool.setuptools.package-dir]
 "" = "."
