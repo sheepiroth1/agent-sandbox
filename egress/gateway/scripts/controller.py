@@ -26,6 +26,7 @@ _SIBLING = os.path.join(_EGRESS, "sing-box", "scripts")
 if os.path.isdir(_SIBLING) and _SIBLING not in sys.path:
     sys.path.insert(0, _SIBLING)
 import allowlist_core as ac
+import singbox_loader as sl
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -103,75 +104,6 @@ signal.signal(signal.SIGTERM, stop_handler)
 signal.signal(signal.SIGINT, stop_handler)
 
 
-def atomic_write(path: Path, content: str):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    except Exception:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
-
-
-def atomic_json(path: Path, data):
-    atomic_write(path, json.dumps(data, indent=2) + "\n")
-
-
-def write_watched_json(path: Path, data):
-    """Rewrites a file that sing-box watches, in place.
-
-    sing-box (1.14.4) inotify-watches the directory, but in testing it never
-    reloaded a rule set that was replaced by rename; an in-place write is picked
-    up within ~1 s. One write() keeps the window for a partial read small.
-    """
-    content = (json.dumps(data, indent=2) + "\n").encode()
-    if not path.exists():
-        atomic_write(path, content.decode())
-        return
-    with open(path, "r+b") as handle:
-        handle.write(content)
-        handle.truncate()
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-
-
-# --- re-exports from allowlist_core (gateway behavior unchanged) ---
-load_domain_dir = ac.load_domain_dir
-load_ip_dir = ac.load_ip_dir
-detect_conflicts = ac.detect_conflicts
-merge_domain_sets = ac.merge_domain_sets
-merge_ip_port_maps = ac.merge_ip_port_maps
-normalize_ip_entries = ac.normalize_ip_entries
-format_port_spec = ac.format_port_spec
-
-
-def write_merged_output(agent_id, exact_domains, suffix_domains, ip_entries):
-    out_dir = MERGED_DIR / agent_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-    domain_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
-    for prefix, domains in (("", exact_domains), ("*.", suffix_domains)):
-        for d in sorted(domains):
-            domain_lines.append(f"{prefix}{d}:{format_port_spec(domains[d])}\n")
-    atomic_write(out_dir / "allowed_domains.conf", "".join(domain_lines))
-    ip_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
-    for network, ports in sorted(ip_entries.items()):
-        ps = format_port_spec(ports)
-        if ipaddress.ip_network(network).version == 6:
-            ip_lines.append(f"[{network}]:{ps}\n")
-        else:
-            ip_lines.append(f"{network}:{ps}\n")
-    atomic_write(out_dir / "allowed_ips.conf", "".join(ip_lines))
-
-
 def load_agents():
     if not AGENTS_FILE.exists():
         return []
@@ -221,22 +153,16 @@ def load_agents():
 
 
 def compile_project_policy(project):
-    base_exact, base_suffix = load_domain_dir(BASELINE_DIR)
-    base_ips = load_ip_dir(BASELINE_DIR)
+    """Merge baseline+project (allowlist_core) and format for sing-box (singbox_loader).
+    Thin delegator: the merge is pure union (most-permissive); the source-tagged
+    accounting is retained in the MergedResult. Behavior identical to the
+    inlined version (unit_union_merge.py oracle passes)."""
     proj_dir = PROJECT_DIR / project
-    proj_exact, proj_suffix = load_domain_dir(proj_dir)
-    proj_ips = load_ip_dir(proj_dir)
-    conflicts = detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix, base_ips, proj_ips)
-    if conflicts:
-        log.warning("Project %s: network rule conflicts:\n%s", project, conflicts)
-    merged_exact, merged_suffix = merge_domain_sets(base_exact, base_suffix, proj_exact, proj_suffix)
-    merged_ips = normalize_ip_entries(merge_ip_port_maps(base_ips, proj_ips))
-    write_merged_output(project, merged_exact, merged_suffix, merged_ips)
-    return {
-        "exact_domains": merged_exact,
-        "domain_suffixes": merged_suffix,
-        "ip_port_entries": [(net, sorted(ports)) for net, ports in sorted(merged_ips.items())],
-    }
+    result = ac.merge(BASELINE_DIR, proj_dir)
+    if result.conflicts:
+        log.warning("Project %s: network rule conflicts:\n%s", project, result.conflicts)
+    sl.write_merged_files(project, result, MERGED_DIR)
+    return sl.policy_dict(result)
 
 
 def compile_policies(agents):
@@ -248,40 +174,6 @@ def compile_policies(agents):
             cache[project] = compile_project_policy(project)
         result[agent["id"]] = cache[project]
     return result
-
-
-def agent_source_cidrs(agent):
-    cidrs = [f"{agent['wg_address']}/32"]
-    if agent.get("wg6_address"):
-        cidrs.append(f"{agent['wg6_address']}/128")
-    return cidrs
-
-
-def write_combined_rule_set(agents, policies):
-    all_rules = []
-    for agent in agents:
-        policy = policies[agent["id"]]
-        source = agent_source_cidrs(agent)
-        # One rule per distinct port set, so each entry only gets its own ports.
-        # Every rule has a port condition: entries without ports were dropped.
-        domain_groups = {}
-        for d, ports in policy["exact_domains"].items():
-            domain_groups.setdefault(tuple(sorted(ports)), ([], []))[0].append(d)
-        for d, ports in policy["domain_suffixes"].items():
-            domain_groups.setdefault(tuple(sorted(ports)), ([], []))[1].append("." + d)
-        for ports, (exact, suffixes) in sorted(domain_groups.items()):
-            rule = {"source_ip_cidr": source, "port": list(ports)}
-            if exact:
-                rule["domain"] = sorted(exact)
-            if suffixes:
-                rule["domain_suffix"] = sorted(suffixes)
-            all_rules.append(rule)
-        port_groups = {}
-        for network, ports in policy["ip_port_entries"]:
-            port_groups.setdefault(tuple(ports), []).append(network)
-        for ports, networks in sorted(port_groups.items()):
-            all_rules.append({"source_ip_cidr": source, "ip_cidr": sorted(networks), "port": list(ports)})
-    write_watched_json(RULE_DIR / "agent-allow.json", {"version": 3, "rules": all_rules})
 
 
 def dns_server_config(spec):
@@ -574,10 +466,10 @@ def main():
     setup_wireguard(agents)
 
     policies = compile_policies(agents)
-    write_combined_rule_set(agents, policies)
+    sl.write_rule_set(agents, policies, RULE_DIR)
 
     config = generate_static_config()
-    atomic_json(CONFIG_FILE, config)
+    sl.atomic_json(CONFIG_FILE, config)
 
     apply_nftables()
 
@@ -636,7 +528,7 @@ def main():
                     log.info("Agent list updated (%d agents)", len(agents))
 
                 policies = compile_policies(agents)
-                write_combined_rule_set(agents, policies)
+                sl.write_rule_set(agents, policies, RULE_DIR)
                 log.info("Combined rule set updated; sing-box will reload automatically")
             except Exception:
                 log.exception("Update rejected; previous policy remains active")

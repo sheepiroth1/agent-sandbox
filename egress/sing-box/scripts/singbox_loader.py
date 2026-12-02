@@ -1,0 +1,139 @@
+"""sing-box output formatting + writing.
+
+The only module that knows sing-box's rule/file schema. Turns a
+``allowlist_core.MergedResult`` into:
+- the merged allowlist ``.conf`` files (``write_merged_files``), and
+- the ``agent-allow.json`` rule set sing-box watches (``write_rule_set``).
+
+Sing-box-agnostic merge logic lives in ``allowlist_core``; if another stack
+were used it would get its own loader. ``controller.py`` (the daemon) calls
+``allowlist_core.merge`` then this module to regenerate outputs on a change.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+# allowlist_core is a sibling (egress/sing-box/scripts/).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import allowlist_core as ac
+
+
+# ---- file-write helpers (used for sing-box watched outputs) ----
+
+def atomic_write(path: Path, content: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def atomic_json(path: Path, data):
+    atomic_write(path, json.dumps(data, indent=2) + "\n")
+
+
+def write_watched_json(path: Path, data):
+    """Rewrite a file sing-box inotify-watches, in place.
+
+    sing-box (1.14.4) watches the directory but in testing never reloaded a
+    rule set replaced by rename; an in-place write is picked up within ~1s.
+    """
+    content = (json.dumps(data, indent=2) + "\n").encode()
+    if not path.exists():
+        atomic_write(path, content.decode())
+        return
+    with open(path, "r+b") as handle:
+        handle.write(content)
+        handle.truncate()
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+# ---- merged .conf output ----
+
+def write_merged_files(agent_id, result: ac.MergedResult, merged_dir: Path):
+    """Write the merged allowlist .conf files (the union, most-permissive)."""
+    out_dir = Path(merged_dir) / agent_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    domain_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
+    for d in sorted(result.exact_domains):
+        domain_lines.append(f"{d}:{ac.format_port_spec(result.exact_domains[d])}\n")
+    for d in sorted(result.suffix_domains):
+        domain_lines.append(f"*.{d}:{ac.format_port_spec(result.suffix_domains[d])}\n")
+    atomic_write(out_dir / "allowed_domains.conf", "".join(domain_lines))
+    ip_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
+    for network, ports in sorted(result.ip_port_entries.items()):
+        ps = ac.format_port_spec(ports)
+        body = f"[{network}]" if ipaddress.ip_network(network).version == 6 else network
+        ip_lines.append(f"{body}:{ps}\n")
+    atomic_write(out_dir / "allowed_ips.conf", "".join(ip_lines))
+
+
+# ---- policy dict (the shape compile_project_policy returned) ----
+
+def policy_dict(result: ac.MergedResult) -> dict:
+    """The policy dict the gateway's rule-builder and tests expect:
+    {exact_domains, domain_suffixes, ip_port_entries: [(net, sorted_ports), ...]}."""
+    return {
+        "exact_domains": result.exact_domains,
+        "domain_suffixes": result.suffix_domains,
+        "ip_port_entries": [(net, sorted(ports))
+                            for net, ports in sorted(result.ip_port_entries.items())],
+    }
+
+
+# ---- sing-box rule set ----
+
+def agent_source_cidrs(agent):
+    cidrs = [f"{agent['wg_address']}/32"]
+    if agent.get("wg6_address"):
+        cidrs.append(f"{agent['wg6_address']}/128")
+    return cidrs
+
+
+def build_all_rules(agents, policies) -> list:
+    """Turn per-agent policies into sing-box rule objects (one per distinct
+    port set per agent). Mirrors the original controller.py construction."""
+    all_rules = []
+    for agent in agents:
+        policy = policies[agent["id"]]
+        source = agent_source_cidrs(agent)
+        domain_groups = {}
+        for d, ports in policy["exact_domains"].items():
+            domain_groups.setdefault(tuple(sorted(ports)), ([], []))[0].append(d)
+        for d, ports in policy["domain_suffixes"].items():
+            domain_groups.setdefault(tuple(sorted(ports)), ([], []))[1].append("." + d)
+        for ports, (exact, suffixes) in sorted(domain_groups.items()):
+            rule = {"source_ip_cidr": source, "port": list(ports)}
+            if exact:
+                rule["domain"] = sorted(exact)
+            if suffixes:
+                rule["domain_suffix"] = sorted(suffixes)
+            all_rules.append(rule)
+        port_groups = {}
+        for network, ports in policy["ip_port_entries"]:
+            port_groups.setdefault(tuple(ports), []).append(network)
+        for ports, networks in sorted(port_groups.items()):
+            all_rules.append({"source_ip_cidr": source,
+                              "ip_cidr": sorted(networks), "port": list(ports)})
+    return all_rules
+
+
+def write_rule_set(agents, policies, rule_dir: Path):
+    rules = build_all_rules(agents, policies)
+    write_watched_json(Path(rule_dir) / "agent-allow.json",
+                       {"version": 3, "rules": rules})
