@@ -262,12 +262,12 @@ Each agent's effective policy is the union of the global allowlist and the per-p
 > The more permissive rule will take effect as it encompasses the less permissive rule
 
 
-- **`egress/sing-box/scripts/merge_allowlist.py`** — sing-box-agnostic merge logic. Parsers (domain via `idna`+`validators`, IP/CIDR via stdlib `ipaddress`, port specs), source-tagged loaders, `union_port_maps`/`merge_domain_sets`/`merge_ip_port_maps`, `normalize_ip_entries` (collapse same-port-set CIDRs only — no precedence), conflict detection, `coverage_bounds` (groups overlapping rules for display), and `merge() → MergedResult` (merged maps + source-tagged original rules + bounds). The source-tagged originals + bounds are retained for accounting, since the merged maps discard source.
+- **`helper-scripts/merge_allowlist.py`** — sing-box-agnostic merge logic. Parsers (domain via `idna`+`validators`, IP/CIDR via stdlib `ipaddress`, port specs), source-tagged loaders, `union_port_maps`/`merge_domain_sets`/`merge_ip_port_maps`, `normalize_ip_entries` (collapse same-port-set CIDRs only — no precedence), conflict detection, `coverage_bounds` (groups overlapping rules for display), and `merge() → MergedResult` (merged maps + source-tagged original rules + bounds). The source-tagged originals + bounds are retained for accounting, since the merged maps discard source.
 - **`egress/sing-box/scripts/singbox_loader.py`** — sing-box-specific formatting only: turns a `MergedResult` into the `all_rules` structure and writes `runtime/rules/agent-allow.json` (the combined rule set sing-box watches) and the human-readable `merged/<project-id>/` inspection files. Other enforcement stacks would get their own loader.
 - **`egress/gateway/scripts/controller.py`** — the daemon. It runs WireGuard/sing-box/nftables and `watchdog`-watches the allowlist dirs; on change it calls `merge_allowlist.merge()` then `singbox_loader` to regenerate `agent-allow.json` + `merged/`, and sing-box reloads automatically. No merge or sing-box-formatting logic lives in `controller.py` itself.
-- **`egress/sing-box/scripts/merge_allowlist.py`** — a thin CLI over `merge_allowlist` that writes one JSON output (merged maps + source-tagged originals + bounds). The TUI runs this as a subprocess and parses the JSON as its single source of truth.
+- **`helper-scripts/merge_allowlist.py`** — a thin CLI over `merge_allowlist` that writes one JSON output (merged maps + source-tagged originals + bounds). The TUI runs this as a subprocess and parses the JSON as its single source of truth.
 
-The build (`image-build/egress/build.sh`) copies `gateway/scripts`, `sing-box/scripts`, and `wireguard/scripts` as **flat files** into `/opt/gateway/scripts/` in the image, so `controller.py` imports `merge_allowlist` and `singbox_loader` as flat siblings there.
+The build (`image-build/egress/build.sh`) copies `gateway/scripts`, `sing-box/scripts`, and `wireguard/scripts` as **flat files** into `/opt/gateway/scripts/` in the image, and also copies `helper-scripts/merge_allowlist.py` in flat (it lives outside `egress/`), so `controller.py` imports `merge_allowlist` and `singbox_loader` as flat siblings there.
 
 ## Data flow
 From the source allowlists to sing-box enforcement:
@@ -640,7 +640,7 @@ Agents can reach services on two local hosts. Access is opt-in per port through 
 The container names keep their usual meaning: `host.*.internal` is the machine that runs the containers. The WSL host (Windows) gets its own mDNS name, the one WSL itself uses for it.
 
 ### Addresses
-Start-gateway.py detects the platform (`is_wsl()` checks `/proc/sys/kernel/osrelease` for `microsoft`) and the addresses, and passes them to the gateway container (`CONTAINER_HOST_IP`, `WSL_HOST_IP`, `WSL_HOST_NAME`). Each can be fixed in `settings.conf`.
+start_gateway.py detects the platform (`is_wsl()` checks `/proc/sys/kernel/osrelease` for `microsoft`) and the addresses, and passes them to the gateway container (`CONTAINER_HOST_IP`, `WSL_HOST_IP`, `WSL_HOST_NAME`). Each can be fixed in `settings.conf`.
 - WSL host (Windows): detected only under WSL, as the WSL default gateway (`ip -4 route show default`). On plain Linux the default gateway is the LAN router, not a WSL host, so `@wsl-host` is not detected and its allowlist entries are skipped unless `WSL_HOST_IP` is set in `settings.conf`. In WSL2 NAT mode it can change after a WSL or Windows restart.
 - WSL host name: `<WSL hostname>.local`, derived only under WSL. WSL takes its hostname from the Windows computer name, and Windows answers this mDNS name.
 - Container host (the box running podman; on plain Linux this is the Linux host itself): 169.254.1.2, the address pasta (podman's rootless network) maps to it, detected when pasta is present. A service on it must listen on 0.0.0.0 to be reachable; 127.0.0.1-only services are not.
