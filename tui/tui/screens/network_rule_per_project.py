@@ -1,5 +1,14 @@
-"""Network Rules — per-project right tab + add/edit form."""
+"""Network Rules — per-project right tab + add/edit form.
+
+Renders the merged baseline∪project allowlist as **collapsable bound units**:
+overlapping rules group into a bound; collapsed shows only the most-permissive
+(superset) rule with a `>` gutter arrow; `→` expands to show the members
+(also sorted by the active column); `←` collapses. Sorting orders units by
+their superset's value; a bound never splits across the table.
+"""
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
@@ -9,12 +18,36 @@ from textual.widgets import DataTable, Input, Label, Static
 from ..controllers import allowlist as al
 
 
+COLS = ["SOURCE", "ENTRY", "PORTS", "CATEGORY", "OVERLAP"]
+
+
+@dataclass
+class _DisplayRow:
+    bound_idx: int
+    rule: al.Rule
+    arrow: str  # ">" | "v" | " "
+
+
+def _col_value(r: al.Rule, col: str, all_rules: list[al.Rule]) -> str:
+    if col == "SOURCE":
+        return r.source
+    if col == "ENTRY":
+        return r.host
+    if col == "PORTS":
+        return r.ports or ""
+    if col == "CATEGORY":
+        return r.category or ""
+    if col == "OVERLAP":
+        return al.overlap_for(r, all_rules)
+    return ""
+
+
 class RuleFormScreen(ModalScreen):
     """Add/edit a project rule. type = domain | ip | ip-cidr."""
 
     DEFAULT_CSS = """
     RuleFormScreen { align: center middle; }
-    RuleFormScreen VerticalScroll { width: 64; height: auto; max-height: 80%; border: round $primary; padding: 1 2; }
+    RuleFormScreen VerticalScroll { width: 64; height: auto; max-height: 80%; border: round cyan; padding: 1 2; }
     """
 
     def __init__(self, project_id: str, kind: str = "domain", entry: str = "", ports: str = "",
@@ -55,7 +88,6 @@ class RuleFormScreen(ModalScreen):
             self.query_one("#rf-overlap", Label).update("overlap: -")
             return
         full = f"{entry}:{ports}" if ports else entry
-        # Build a transient rule and check overlap against the merged set.
         rules = al.merged_view(self.project_id)
         try:
             if k in ("ip", "ip-cidr"):
@@ -86,7 +118,6 @@ class RuleFormScreen(ModalScreen):
             self.app.notify("entry is empty", severity="warning")
             return
         full = f"{entry}:{ports}" if ports else entry
-        # validate
         try:
             if k in ("ip", "ip-cidr"):
                 al.parse_ip_port_entry(full)
@@ -102,25 +133,32 @@ class RuleFormScreen(ModalScreen):
 
 
 class NetworkRules(DataTable):
-    """Per-project merged allowlist: SOURCE / ENTRY / PORTS / CATEGORY / OVERLAP."""
+    """Per-project merged allowlist with collapsable bound units."""
 
     BINDINGS = [
         ("a", "add_rule", "add"),
         ("e", "edit_rule", "edit"),
         ("d", "delete_rule", "delete"),
+        ("right", "expand", "expand"),
+        ("left", "collapse", "collapse"),
     ]
 
     def __init__(self) -> None:
         super().__init__(cursor_type="row", id="rules-table")
         self._project_id = ""
-        self._rules: list[al.Rule] = []
+        self._bounds: list[al.Bound] = []
+        self._row_map: list[_DisplayRow] = []
+        self._expanded: set[str] = set()
+        self._sort_col = "ENTRY"
+        self._sort_rev = False
 
     def on_mount(self) -> None:
-        self.add_column("SOURCE", width=9)
-        self.add_column("ENTRY", width=26)
-        self.add_column("PORTS", width=10)
-        self.add_column("CATEGORY", width=14)
-        self.add_column("OVERLAP", width=12)
+        self.add_column(" ", width=1, key="arrow")
+        self.add_column("SOURCE", width=9, key="SOURCE")
+        self.add_column("ENTRY", width=26, key="ENTRY")
+        self.add_column("PORTS", width=10, key="PORTS")
+        self.add_column("CATEGORY", width=14, key="CATEGORY")
+        self.add_column("OVERLAP", width=12, key="OVERLAP")
 
     def set_project(self, project_id: str) -> None:
         self._project_id = project_id
@@ -129,23 +167,112 @@ class NetworkRules(DataTable):
     def refresh_rules(self) -> None:
         if not self._project_id:
             self.clear()
-            self._rules = []
+            self._bounds = []
+            self._row_map = []
             return
-        self._rules = al.merged_view(self._project_id)
+        # Remember current bound so we can keep the cursor on it after reload.
+        cur_bound = self._current_bound_idx()
+        self._bounds = al.bounds_for(self._project_id)
+        self._render(keep_bound=cur_bound)
+
+    def _all_rules(self) -> list[al.Rule]:
+        return [r for b in self._bounds for r in b.members]
+
+    def _render(self, keep_bound: int | None = None) -> None:
+        all_rules = self._all_rules()
+        rev = self._sort_rev
+        # Order units by their superset's value in the active sort column.
+        self._bounds.sort(
+            key=lambda b: _col_value(b.superset, self._sort_col, all_rules),
+            reverse=rev,
+        )
+        self._row_map = []
         self.clear()
-        for r in self._rules:
-            src = "[dim]baseline[/dim]" if r.source == "baseline" else "project"
-            cat = r.category or "-"
-            ov = al.overlap_for(r, self._rules)
-            self.add_row(src, r.host, r.ports or "-", cat, ov)
+        target_row = None
+        for bi, b in enumerate(self._bounds):
+            if b.is_multi and b.id in self._expanded:
+                members = sorted(
+                    b.members,
+                    key=lambda r: _col_value(r, self._sort_col, all_rules),
+                    reverse=rev,
+                )
+                for i, r in enumerate(members):
+                    arrow = "v" if i == 0 else " "
+                    self._add_row(bi, b, r, arrow, all_rules)
+                    if keep_bound == bi and i == 0:
+                        target_row = len(self._row_map) - 1
+            else:
+                arrow = ">" if b.is_multi else " "
+                self._add_row(bi, b, b.superset, arrow, all_rules)
+                if keep_bound == bi:
+                    target_row = len(self._row_map) - 1
+        if target_row is None:
+            target_row = 0
+        if self._row_map:
+            try:
+                self.move_cursor(row=target_row)
+            except Exception:
+                self.cursor_row = target_row
+
+    def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
+                 all_rules: list[al.Rule]) -> None:
+        src = "[dim]baseline[/dim]" if r.source == "baseline" else "project"
+        cat = r.category or "-"
+        ov = al.overlap_for(r, all_rules)
+        self.add_row(arrow, src, r.host, r.ports or "-", cat, ov)
+        self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
+
+    # ---- selection / navigation ----
+
+    def _current_row(self) -> _DisplayRow | None:
+        idx = self.cursor_row
+        if idx is None or idx < 0 or idx >= len(self._row_map):
+            return None
+        return self._row_map[idx]
+
+    def _current_bound_idx(self) -> int | None:
+        dr = self._current_row()
+        return dr.bound_idx if dr else None
 
     def selected_rule(self) -> al.Rule | None:
-        idx = self.cursor_row
-        if idx is None or idx < 0 or idx >= len(self._rules):
-            return None
-        return self._rules[idx]
+        dr = self._current_row()
+        return dr.rule if dr else None
 
-    # ---- actions ----
+    def action_expand(self) -> None:
+        dr = self._current_row()
+        if not dr:
+            return
+        b = self._bounds[dr.bound_idx]
+        if not b.is_multi or b.id in self._expanded:
+            return
+        self._expanded.add(b.id)
+        self._render(keep_bound=dr.bound_idx)
+
+    def action_collapse(self) -> None:
+        dr = self._current_row()
+        if not dr:
+            return
+        b = self._bounds[dr.bound_idx]
+        if not b.is_multi or b.id not in self._expanded:
+            return
+        self._expanded.discard(b.id)
+        self._render(keep_bound=dr.bound_idx)
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        if event.column_key is None:
+            return
+        key = str(event.column_key.value)
+        if key not in COLS:
+            return
+        if self._sort_col == key:
+            self._sort_rev = not self._sort_rev
+        else:
+            self._sort_col = key
+            self._sort_rev = False
+        self._render(keep_bound=self._current_bound_idx())
+
+    # ---- CRUD (project rows only) ----
+
     def action_add_rule(self) -> None:
         if not self._project_id:
             self.app.notify("select a sandbox first", severity="warning")
@@ -161,9 +288,9 @@ class NetworkRules(DataTable):
     def action_edit_rule(self) -> None:
         r = self.selected_rule()
         if r is None or r.source != "project":
-            self.app.notify("only project rows are editable here", severity="warning")
+            self.app.notify("only project rows are editable here (press g for global)",
+                            severity="warning")
             return
-        # parse the raw into kind/entry/ports
         kind = r.kind
         parts = r.raw.split(":", 1)
         entry = parts[0]
@@ -181,9 +308,9 @@ class NetworkRules(DataTable):
     def action_delete_rule(self) -> None:
         r = self.selected_rule()
         if r is None or r.source != "project":
-            self.app.notify("only project rows are editable here", severity="warning")
+            self.app.notify("only project rows are editable here (press g for global)",
+                            severity="warning")
             return
         al.delete_project(self._project_id, r.kind, r.raw)
         self.refresh_rules()
         self.app.notify("rule deleted")
-
