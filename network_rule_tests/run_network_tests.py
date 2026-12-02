@@ -303,10 +303,10 @@ def gateway_env(name):
 
 def test_args(test):
     """Extra arguments some tests need: the names and addresses the gateway uses."""
-    if "wsl-host" in test:
+    if "wsl_host" in test:
         # agent_wsl_host_test.py: the WSL host (Windows). Gateway env WSL_HOST_NAME / WSL_HOST_IP.
         return [gateway_env("WSL_HOST_NAME"), gateway_env("WSL_HOST_IP")]
-    if "container-host" in test:
+    if "container_host" in test:
         # agent_container_host_test.py: the container host. Agents see it at the stand-in (see controller.py).
         real = gateway_env("CONTAINER_HOST_IP")
         return ["198.18.0.2" if real.startswith("169.254.") else real]
