@@ -1,7 +1,7 @@
 """Allowlist controller: baseline + per-project, sourced from merge_allowlist.
 
 The TUI does NOT re-parse or re-merge allowlist files. It imports
-``helper-scripts/merge_allowlist.py`` directly (the same module the gateway's
+``helper_scripts/merge_allowlist.py`` directly (the same module the gateway's
 ``controller.py`` uses via ``singbox_loader``) and calls ``merge`` /
 ``merged_to_json`` for its source-of-truth view: the merged maps (union,
 most-permissive) + the source-tagged original rules + coverage bounds. No

@@ -1,5 +1,5 @@
 # Base image of every agent harness: the network plumbing only.
-# Each harness in harness-layer/<name>/ builds FROM this image and adds its own
+# Each harness in harness_layer/<name>/ builds FROM this image and adds its own
 # runtime (Node, Python, ...) and tools. Image tag: localhost/sandbox-base.
 FROM docker.io/library/debian:bookworm-slim
 
@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY packages/boringtun-cli /usr/local/bin/boringtun-cli
-COPY sandbox-base/agent_wg_up.sh /usr/local/bin/agent_wg_up
+COPY sandbox_base/agent_wg_up.sh /usr/local/bin/agent_wg_up
 RUN chmod +x /usr/local/bin/boringtun-cli /usr/local/bin/agent_wg_up
 
 # No user is created here: the start script adds the host user (name, UID,

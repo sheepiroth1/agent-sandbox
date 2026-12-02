@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .. import paths, reuse
 
 REPO_ROOT = reuse.REPO_ROOT
-BUILD_SCRIPT = REPO_ROOT / "image-build" / "build_sandbox_image.py"
+BUILD_SCRIPT = REPO_ROOT / "image_build" / "build_sandbox_image.py"
 START_GATEWAY = REPO_ROOT / "egress" / "gateway" / "start_gateway.py"
 STOP_GATEWAY = REPO_ROOT / "egress" / "gateway" / "stop_gateway.sh"
 GC_INSTANCES = REPO_ROOT / "egress" / "gc_instances.py"

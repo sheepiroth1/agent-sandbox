@@ -18,13 +18,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-# merge_allowlist lives in helper-scripts/ (host) and is a flat sibling in the
+# merge_allowlist lives in helper_scripts/ (host) and is a flat sibling in the
 # gateway container (/opt/gateway/scripts/). Add both to sys.path.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
-_HELP = os.path.join(_REPO, "helper-scripts")
+_HELP = os.path.join(_REPO, "helper_scripts")
 if os.path.isdir(_HELP) and _HELP not in sys.path:
     sys.path.insert(0, _HELP)
 import merge_allowlist as ac

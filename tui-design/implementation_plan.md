@@ -8,14 +8,14 @@ and drives the existing scripts — it adds **no new runtime contracts**.
 
 - **Reuse, don't duplicate.** Import the existing modules instead of
   re-parsing. Make them importable via `sys.path` shims rooted at the repo
-  (same pattern `agent_sandbox_start.py` uses for `helper-scripts/project_image.py`).
-  - `helper-scripts/project_image.py` → `project_identity`, `containerfile`,
+  (same pattern `agent_sandbox_start.py` uses for `helper_scripts/project_image.py`).
+  - `helper_scripts/project_image.py` → `project_identity`, `containerfile`,
     `expected_image`, `repository`, `_image_id`.
   - `agent_sandbox_start.py` → `inside_sandbox_dir`, `load_paths_env`,
     `AGENT_DIR_NOT_READ_ONLY`, the mount-args logic, container-name pattern.
     (It's a script, not a package — import via `importlib.util.spec_from_file_location`
     or add its dir to `sys.path`; guard its `main()` under `if __name__`.)
-  - `helper-scripts/merge_allowlist.py` → `normalize_domain`,
+  - `helper_scripts/merge_allowlist.py` → `normalize_domain`,
     `parse_port_spec`, `parse_ip_port_entry`, `load_domain_set`,
     `load_ip_port_set`, `detect_domain_conflicts`, `detect_ip_conflicts`,
     `format_port_spec`.
@@ -98,7 +98,7 @@ line. Must launch with `./agent-sandbox` and show the empty shell. Smoke-test:
 **M2 — Sandbox list + lifecycle.**
 `state.py` profile cache (`sandboxes.json` at `tui-design/sandboxes.json` or
 `~/.config/agent-sandbox/`). Populate the list from the cache + existing
-`project-mounts/<id>/` dirs. Status icons ▶/■/● via `podman inspect` of the
+`project_mounts/<id>/` dirs. Status icons ▶/■/● via `podman inspect` of the
 container name (`<project>-<harness>-<instance>`). `enter` = start (shell out
 to `agent_sandbox_start.py` with cwd=project_path + stored flags; auto-build
 handled by the start script), then hand the terminal tty over (suspend TUI,

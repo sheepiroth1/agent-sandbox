@@ -9,7 +9,7 @@ specificity precedence. Imported by:
   ``MergedResult`` into sing-box's rule format; the daemon watches the allowlist
   dirs and reruns merge → load on change.
 - the TUI — imports this module directly (``tui/tui/reuse.py`` puts
-  ``helper-scripts`` on ``sys.path``) and calls ``write_json`` / ``merge`` /
+  ``helper_scripts`` on ``sys.path``) and calls ``write_json`` / ``merge`` /
   ``merged_to_json`` for its source-of-truth view. No CLI subprocess.
 
 Because the gateway and the TUI share this one module, they cannot drift.
@@ -20,7 +20,7 @@ merge destroys, so the TUI can show collapsable bound units with source
 attribution. It does NOT change the merged output sing-box receives.
 
 This module is not sing-box- or egress-specific, so it lives in
-``helper-scripts/`` (the gateway image build copies it flat into
+``helper_scripts/`` (the gateway image build copies it flat into
 ``/opt/gateway/scripts/`` alongside ``controller.py`` and ``singbox_loader.py``).
 """
 from __future__ import annotations

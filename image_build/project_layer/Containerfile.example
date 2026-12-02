@@ -1,7 +1,7 @@
-# Example project image. Copy it to project-layer/<project-id>/Containerfile.
+# Example project image. Copy it to project_layer/<project-id>/Containerfile.
 #
-# AGENT_IMAGE is passed in by image-build/build-sandbox-image.py --project
-# (helper-scripts/project_image.py, podman build --build-arg AGENT_IMAGE=...).
+# AGENT_IMAGE is passed in by image_build/build-sandbox-image.py --project
+# (helper_scripts/project_image.py, podman build --build-arg AGENT_IMAGE=...).
 # It is the image of the harness chosen with --harness, for example
 # localhost/pi:latest, so this one file works with every harness.
 # agent-sandbox-start.py never builds; it only runs the built image.

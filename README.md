@@ -19,11 +19,11 @@ Both the agent and the gateway run rootless under the same user. No sudo is requ
 
 | Script | Builds |
 |---|---|
-| `image-build/boringtun-cli/build.sh` | `image-build/packages/boringtun-cli` |
-| `image-build/egress/build.sh` | the gateway image and its WireGuard key |
-| `image-build/build_sandbox_image.py` | the agent images: `sandbox-base`, a harness, a project |
+| `image_build/boringtun_cli/build.sh` | `image_build/packages/boringtun-cli` |
+| `image_build/egress/build.sh` | the gateway image and its WireGuard key |
+| `image_build/build_sandbox_image.py` | the agent images: `sandbox-base`, a harness, a project |
 
-`build_sandbox_image.py` options (`--help` lists the choices, taken from the folders in `image-build/harness-layer/` and `image-build/project-layer/`):
+`build_sandbox_image.py` options (`--help` lists the choices, taken from the folders in `image_build/harness_layer/` and `image_build/project_layer/`):
 
 | Command | Builds |
 |---|---|
@@ -41,10 +41,10 @@ For a first setup, follow the steps below in order.
 boringtun is a userspace WireGuard client. Both the agent and gateway containers use it to create a network tunnel.
 
 ```bash
-~/agent-sandbox/image-build/boringtun-cli/build.sh
+~/agent-sandbox/image_build/boringtun_cli/build.sh
 ```
 
-This command compiles boringtun from source. It puts the binary at `image-build/packages/boringtun-cli`.
+This command compiles boringtun from source. It puts the binary at `image_build/packages/boringtun-cli`.
 
 ### Step 2: Build the agent images
 
@@ -52,12 +52,12 @@ The agent images are built in layers:
 
 | Image | Folder | Contents |
 |---|---|---|
-| `localhost/sandbox-base` | `image-build/sandbox-base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent_wg_up`). Shared by every harness. |
-| `localhost/<harness>` | `image-build/harness-layer/<harness>/` | One per harness, `FROM localhost/sandbox-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
-| `localhost/<harness>/<project>-<3 hex>` | `image-build/project-layer/<project-id>/` | Optional, per project. Built with `build_sandbox_image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
+| `localhost/sandbox-base` | `image_build/sandbox_base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent_wg_up`). Shared by every harness. |
+| `localhost/<harness>` | `image_build/harness_layer/<harness>/` | One per harness, `FROM localhost/sandbox-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
+| `localhost/<harness>/<project>-<3 hex>` | `image_build/project_layer/<project-id>/` | Optional, per project. Built with `build_sandbox_image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
 
 ```bash
-~/agent-sandbox/image-build/build_sandbox_image.py --harness pi
+~/agent-sandbox/image_build/build_sandbox_image.py --harness pi
 ```
 
 This builds `sandbox-base` and then `localhost/pi`. After you change `sandbox-base`, run it again for each harness.
@@ -67,13 +67,13 @@ This builds `sandbox-base` and then `localhost/pi`. After you change `sandbox-ba
 Download the sing-box `.deb` package for linux-amd64. Put it at:
 
 ```
-image-build/packages/sing-box_1.14.4_linux_amd64.deb
+image_build/packages/sing-box_1.14.4_linux_amd64.deb
 ```
 
 ### Step 4: Build the gateway image
 
 ```bash
-~/agent-sandbox/image-build/egress/build.sh
+~/agent-sandbox/image_build/egress/build.sh
 ```
 
 This script also creates the gateway WireGuard key. It writes the key to `egress/wireguard/keys/` (`gateway.key` and `gateway.pub`). The key is not stored in the image.
@@ -84,7 +84,7 @@ To generate a new gateway key, delete the old key. Then run `egress/build.sh` ag
 
 ```bash
 rm ~/agent-sandbox/egress/wireguard/keys/gateway.key ~/agent-sandbox/egress/wireguard/keys/gateway.pub
-~/agent-sandbox/image-build/egress/build.sh
+~/agent-sandbox/image_build/egress/build.sh
 ```
 
 **WARNING:** A new gateway key breaks the WireGuard connection of agent containers that are running. Restart the gateway. Then restart each agent so that it gets the new key.
@@ -151,8 +151,8 @@ The Network Log tab is a placeholder pending structured per-connection logging i
 Extensions are installed in the images, not on the host. Pi's agent folder in the container is `/opt/pi-agent` (`PI_CODING_AGENT_DIR`). The images install the extensions there.
 
 1. Add the install command, with `RUN ` in front, to one of the two Containerfiles:
-   - `image-build/harness-layer/pi/Containerfile`: every project gets it.
-   - `image-build/project-layer/<project-id>/Containerfile`: only that project (see "How to add system packages to one project").
+   - `image_build/harness_layer/pi/Containerfile`: every project gets it.
+   - `image_build/project_layer/<project-id>/Containerfile`: only that project (see "How to add system packages to one project").
 
    ```dockerfile
    RUN pi install npm:<package>
@@ -160,7 +160,7 @@ Extensions are installed in the images, not on the host. Pi's agent folder in th
    ```
 
    The same applies to other commands that change extensions, for example `pi remove <source>` or a pinned `pi install npm:<package>@1.2.3`.
-2. Build: `image-build/build_sandbox_image.py --harness pi [--project <project>]`
+2. Build: `image_build/build_sandbox_image.py --harness pi [--project <project>]`
 3. Start the container again.
 
 The build runs on the host network, without the egress gateway.
@@ -178,9 +178,9 @@ An agent container cannot change the extensions or the settings. `settings.json`
 
 HOME in the container is your own `$HOME` path (for example `/home/user`), the project is `~/<project folder name>` (the working folder), the global config is `/opt/pi-agent`, and the project config is `~/<project>/.pi`.
 
-Each project has its own Pi config in `project-mounts/<project-id>/pi/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in an agent container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
+Each project has its own Pi config in `project_mounts/<project-id>/pi/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in an agent container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
 
-Project trust is also per project: `project-mounts/<project-id>/pi/trust.json`, seen as `/opt/pi-agent/trust.json`. Whether you trust or decline a project in Pi, the answer is kept for every later container of that project, and no other project sees it.
+Project trust is also per project: `project_mounts/<project-id>/pi/trust.json`, seen as `/opt/pi-agent/trust.json`. Whether you trust or decline a project in Pi, the answer is kept for every later container of that project, and no other project sees it.
 
 If the project folder has its own `.pi` (for example from running Pi on the host), the container does not see it. The start script prints a NOTE when it hides one.
 
@@ -188,15 +188,15 @@ If the project folder has its own `.pi` (for example from running Pi on the host
 
 | Path in the container | Host location | Access |
 |---|---|---|
-| `~` (your `$HOME` path) | `project-mounts/<project>/home` | read-write (HOME of this project only: extension caches, npm cache, shell history) |
+| `~` (your `$HOME` path) | `project_mounts/<project>/home` | read-write (HOME of this project only: extension caches, npm cache, shell history) |
 | `~/<project>` (working folder) | the project folder | read-write |
-| `~/<project>/.pi` | `project-mounts/<project>/pi/.pi` | read-write (project-level Pi config; the project's own `.pi` is hidden) |
+| `~/<project>/.pi` | `project_mounts/<project>/pi/.pi` | read-write (project-level Pi config; the project's own `.pi` is hidden) |
 | `/opt/pi-agent/<entry>` for each file and folder in `pi/agent/`, except the ones below | `pi/agent/<entry>` | read-only (`models.json`, `APPEND_SYSTEM.md`, `web-search.json`, ...) |
 | `/opt/pi-agent/auth.json` | `pi/agent/auth.json` | read-write (for the OAuth refresh) |
-| `/opt/pi-agent/sessions` | `project-mounts/<project>/pi/sessions` | read-write (the sessions of this project only) |
-| `/opt/pi-agent/trust.json` | `project-mounts/<project>/pi/trust.json` | read-write (project trust of this project only) |
+| `/opt/pi-agent/sessions` | `project_mounts/<project>/pi/sessions` | read-write (the sessions of this project only) |
+| `/opt/pi-agent/trust.json` | `project_mounts/<project>/pi/trust.json` | read-write (project trust of this project only) |
 | `/opt/pi-agent/settings.json`, `npm/`, `git/` | in the image | read-only (owned by root) |
-| `/opt/pi-agent/<entry>` listed in `persist.conf` | link to `/harness-store/<store-name>`, in `project-mounts/<project>/pi` | read-write, kept for this project |
+| `/opt/pi-agent/<entry>` listed in `persist.conf` | link to `/harness-store/<store-name>`, in `project_mounts/<project>/pi` | read-write, kept for this project |
 | rest of `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | none | read-write, lost when the container stops |
 
 The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next agent container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent_sandbox_start.py`.
@@ -212,14 +212,14 @@ What Pi and the extensions write in `/opt/pi-agent` (caches, state) is lost when
         To keep them for the next starts of this project, add them to pi/persist.conf.
 ```
 
-To keep an entry, add a line to `pi/persist.conf` (the harness-level default) or `project-mounts/<project-id>/pi/persist.conf` (per-project override). Each line is `<store-name> <container-path>`; add a `/` to either token for a folder:
+To keep an entry, add a line to `pi/persist.conf` (the harness-level default) or `project_mounts/<project-id>/pi/persist.conf` (per-project override). Each line is `<store-name> <container-path>`; add a `/` to either token for a folder:
 
 ```
 pi-web-access/    /opt/pi-agent/pi-web-access/
 models-store.json /opt/pi-agent/models-store.json
 ```
 
-At each start, `<container-path>` becomes a link to `/harness-store/<store-name>`, a read-write mount of `project-mounts/<project-id>/pi/`. Each project keeps its own copy there. The harness-level list applies to every project; the per-project list adds or overrides, and a conflict (same store-name or container-path with a different mapping) errors.
+At each start, `<container-path>` becomes a link to `/harness-store/<store-name>`, a read-write mount of `project_mounts/<project-id>/pi/`. Each project keeps its own copy there. The harness-level list applies to every project; the per-project list adds or overrides, and a conflict (same store-name or container-path with a different mapping) errors.
 
 - If a file is saved by writing a temp file and renaming it over the old one, the rename replaces the link, and the file is not kept. The exit report says so. Keep its folder instead, if it has one.
 - The start script stops with an error if a container-path ends in `npm`, `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`, `auth.json`, `models.json`, a mounted entry, or a malformed line.
@@ -229,7 +229,7 @@ A container cannot read or change the sessions, `.pi` or HOME of other projects.
 
 ### How to add system packages to one project
 
-The agent cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image-build/project-layer/<project-id>/Containerfile`. Copy `image-build/project-layer/Containerfile.example` as a start. The project ID is the project's folder in `project-mounts/<id>/pi/`, for example `--home-user-my_project-photo_merge--`.
+The agent cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image_build/project_layer/<project-id>/Containerfile`. Copy `image_build/project_layer/Containerfile.example` as a start. The project ID is the project's folder in `project_mounts/<id>/pi/`, for example `--home-user-my_project-photo_merge--`.
 
 ```dockerfile
 # AGENT_IMAGE is passed in by build_sandbox_image.py: the --harness image,
@@ -246,16 +246,16 @@ RUN pi install npm:<package>
 Build the project's image:
 
 ```bash
-~/agent-sandbox/image-build/build_sandbox_image.py --harness pi --project ~/my_project/photo_merge
+~/agent-sandbox/image_build/build_sandbox_image.py --harness pi --project ~/my_project/photo_merge
 ```
 
 The start script then runs the project on that image. It prints `Image: localhost/pi/<project>-<3 hex>:<tag>`. Projects without a `Containerfile` use `localhost/pi:latest`.
 
 - The start script never builds. If the project image is missing or out of date, it stops and prints the `build_sandbox_image.py` command to run.
-- The image is out of date when a file in `image-build/project-layer/<project-id>/` changes or `localhost/pi` is rebuilt. Run the build command again.
-- `image-build/project-layer/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
+- The image is out of date when a file in `image_build/project_layer/<project-id>/` changes or `localhost/pi` is rebuilt. Run the build command again.
+- `image_build/project_layer/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
 - The build runs on the host network, without the egress gateway.
-- The agent cannot change the `Containerfile`: `image-build/` is not mounted into any container.
+- The agent cannot change the `Containerfile`: `image_build/` is not mounted into any container.
 - `build_sandbox_image.py --harness pi --project ... --rebuild` builds `sandbox-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
 - `--base-image` starts the project with `localhost/pi:latest` instead, for example to check whether a problem comes from the project's image.
 
@@ -369,7 +369,7 @@ network_rules/project_rules/<agent-id>/allowed_domains.conf
 network_rules/project_rules/<agent-id>/allowed_ips.conf
 ```
 
-The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper-scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
 
 ### Category files
 
@@ -474,7 +474,7 @@ The controller writes a merged view to `egress/sing-box/merged/<agent-id>/`. Use
 
 For the folders and files of the sandbox, see [Directory layout in architecture.md](architecture.md#2-directory-layout).
 
-The gateway image puts the scripts from all three `scripts/` folders in one folder, `/opt/gateway/scripts/`. `image-build/egress/build.sh` copies them. Rebuild the gateway image after you change any of these scripts.
+The gateway image puts the scripts from all three `scripts/` folders in one folder, `/opt/gateway/scripts/`. `image_build/egress/build.sh` copies them. Rebuild the gateway image after you change any of these scripts.
 
 ## Troubleshooting
 

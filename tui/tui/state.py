@@ -2,7 +2,7 @@
 
 The cache (`~/.config/agent-sandbox/sandboxes.json`) holds one entry per
 created sandbox, keyed by project-id (the same id `project_identity` produces,
-which also keys `project-mounts/<id>/` and the allowlist dir).
+which also keys `project_mounts/<id>/` and the allowlist dir).
 
 Handover: to run an interactive subprocess (start / exec) on the real tty, the
 TUI writes `handover.sh` and exits with code 42; the `agent-sandbox` wrapper

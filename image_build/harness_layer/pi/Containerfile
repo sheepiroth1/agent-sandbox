@@ -20,7 +20,7 @@ ENV PI_CODING_AGENT_DIR=/opt/pi-agent
 
 # Extensions every project gets. Pi writes them to /opt/pi-agent/npm (or git)
 # and adds them to "packages" in /opt/pi-agent/settings.json. A project adds
-# its own in project-layer/<project-id>/Containerfile.
+# its own in project_layer/<project-id>/Containerfile.
 RUN pi install npm:@juicesharp/rpiv-ask-user-question \
  && pi install npm:pi-web-access \
  && pi install npm:pi-lens \
@@ -30,7 +30,7 @@ RUN pi install npm:@juicesharp/rpiv-ask-user-question \
 # (pi/agent/settings.json, passed by build_sandbox_image.py as the
 # "host-settings" build context) into the image's, keeping "packages" from the
 # installs above. Per-project overrides (~/<project>/.pi/settings.json, mounted
-# at run time from project-mounts/<id>/<harness>/.pi) apply on top at runtime.
+# at run time from project_mounts/<id>/<harness>/.pi) apply on top at runtime.
 COPY --from=host-settings settings.json /tmp/host-settings.json
 COPY scripts/merge-settings.js /tmp/merge-settings.js
 RUN node /tmp/merge-settings.js && rm /tmp/merge-settings.js /tmp/host-settings.json

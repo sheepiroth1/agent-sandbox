@@ -17,10 +17,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-# Project image naming, shared with image-build/build_sandbox_image.py. This script
+# Project image naming, shared with image_build/build_sandbox_image.py. This script
 # only uses it to find the image; it never builds.
-sys.path.insert(0, str(SCRIPT_DIR / "helper-scripts"))
-sys.dont_write_bytecode = True  # no __pycache__ in helper-scripts/
+sys.path.insert(0, str(SCRIPT_DIR / "helper_scripts"))
+sys.dont_write_bytecode = True  # no __pycache__ in helper_scripts/
 import project_image  # noqa: E402
 WG_SUBNET_PREFIX = "10.100.0."
 WG6_SUBNET_PREFIX = "fd10:100::"
@@ -43,7 +43,7 @@ CONTAINER_PATH = ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:
 # web-search.json, skills, prompts, ...) is.
 #   settings.json, npm, git: come from the image
 #   auth.json:  mounted read-write (OAuth refresh)
-#   sessions, trust.json: per project, from <project-mounts>/<id>/<harness>/ (read-write)
+#   sessions, trust.json: per project, from <project_mounts>/<id>/<harness>/ (read-write)
 #   tmp, bin, models-store.json: Pi writes them at run time, in the image's folder
 AGENT_DIR_NOT_READ_ONLY = {"settings.json", "npm", "git", "auth.json", "sessions",
                            "trust.json", "tmp", "bin", "models-store.json"}
@@ -52,7 +52,7 @@ AGENT_DIR_NOT_READ_ONLY = {"settings.json", "npm", "git", "auth.json", "sessions
 # the per-project harness dir), so Pi's writes under /opt/pi-agent/<entry> persist
 # on the host per project without making the config dir writable. PERSIST_FILE is
 # the harness-level default list (in <harness>/); a per-project override lives at
-# <project-mounts>/<id>/<harness>/persist.conf. The two are merged; a conflict
+# <project_mounts>/<id>/<harness>/persist.conf. The two are merged; a conflict
 # errors. The merged list goes to the entrypoint in PERSIST_ENV as name=path pairs.
 PERSIST_FILE = "persist.conf"
 HARNESS_STORE = "/harness-store"
@@ -540,7 +540,7 @@ def select_image(env: dict, args, project_dir: Path) -> str:
     Without a project layer (or with --base-image) the image is the
     harness, localhost/<harness>:latest. With PROJECT_LAYER_DIR/<project-id>/
     Containerfile it is the project image, which must be up to date with that
-    folder and with the harness image (see helper-scripts/project_image.py).
+    folder and with the harness image (see helper_scripts/project_image.py).
     """
     harness_image = f"localhost/{args.harness}:latest"
     build_dev = f"{env['IMAGE_BUILD_DIR']}/build_sandbox_image.py"
@@ -753,7 +753,7 @@ def main() -> int:
         raise RuntimeError(f"{agent_sessions} is not empty (old layout). Move each "
                            f"sessions/<project-id> to {harness_proj_dir}/sessions.")
     # Per-project state, keyed by project id. Host -> container
-    # (PM = <project-mounts>/<id>):
+    # (PM = <project_mounts>/<id>):
     #   PM/home                  HOME                    -> ~ (the host's $HOME path)
     #   PM/<harness>/sessions    Pi sessions             -> /opt/pi-agent/sessions
     #   PM/<harness>/trust.json  Pi project trust        -> /opt/pi-agent/trust.json
@@ -858,7 +858,7 @@ def main() -> int:
         cidfile_path = Path(env["GATEWAY_DIR"]) / "instances" / instance_id / "cidfile"
 
     # Each container sees only its own state (HOME, sessions, trust, .pi).
-    # project-mounts/<id>/ is never mounted as a whole; only its home/ and
+    # project_mounts/<id>/ is never mounted as a whole; only its home/ and
     # <harness>/ subfolders are.
     # /opt/pi-agent itself is the image's (extensions in npm/ and git/,
     # settings.json), so it is never mounted as a whole; that would hide them.

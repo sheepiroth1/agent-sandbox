@@ -41,14 +41,14 @@ bind-mounted or symlinked into the selected sandbox. Replaces the sbx
 |                                   |  /etc/wireguard/wg0.conf       gateway/instances/<i>/.. ro  bind
 |                                   |  /dev/net/tun                  device                  -   dev
 |                                   |                                            |
-|                                   |  PM = ~/agent-sandbox/project-mounts/<id>  * = persisted on host
+|                                   |  PM = ~/agent-sandbox/project_mounts/<id>  * = persisted on host
 +-----------------------------------+--------------------------------------------+
 | ^c quit   / search   ?:help                                      v0.1        |
 | > _                                                                          |
 +----------------------------------------------------------------------------+
 ```
 
-- `HOST SOURCE` = host path. `PM/<id>/...` = `project-mounts/<id>/...` (resolved
+- `HOST SOURCE` = host path. `PM/<id>/...` = `project_mounts/<id>/...` (resolved
   live from `paths.env`).
 - `MODE` = `ro` / `rw` / `-`. `TYPE` = `bind` / `link` (symlink to
   `/harness-store/<name>`) / `dev`.
