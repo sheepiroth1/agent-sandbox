@@ -84,6 +84,11 @@ HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
 
 DEBOUNCE_SECONDS = 0.5
 AGENT_POLL_SECONDS = 2.0
+# Fallback re-merge interval. Recursive inotify watches on bind-mounted trees
+# don't auto-watch subdirectories created AFTER the watch started (a new
+# project's <id>/ folder, created mid-run); a periodic re-merge catches those.
+# Re-merging is idempotent — it only picks up changes the watchdog missed.
+REMERGE_FALLBACK_SECONDS = 3.0
 
 logging.basicConfig(
     level=logging.INFO,
@@ -483,6 +488,7 @@ def main():
     except FileNotFoundError:
         agents_mtime = 0
     last_agent_poll = time.monotonic()
+    last_remerge = time.monotonic()
 
     log.info("Gateway started with %d agent(s) — DNS upstream: %s", len(agents), SINGBOX_DNS_SERVER)
 
@@ -512,6 +518,12 @@ def main():
             handler.clear()
             need_policy_update = True
 
+        # Fallback: periodically re-merge even without an inotify event, so
+        # changes inside newly-created project subdirs (not auto-watched) are
+        # picked up and written to agent-allow.json.
+        if now - last_remerge >= REMERGE_FALLBACK_SECONDS:
+            need_policy_update = True
+
         if need_policy_update:
             try:
                 if agents_changed:
@@ -531,6 +543,7 @@ def main():
 
                 policies = compile_policies(agents)
                 sl.write_rule_set(agents, policies, RULE_DIR)
+                last_remerge = time.monotonic()
                 log.info("Combined rule set updated; sing-box will reload automatically")
             except Exception:
                 log.exception("Update rejected; previous policy remains active")
