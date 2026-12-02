@@ -10,6 +10,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import DataTable, Static, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
+from .mounts import MountsTable
 from .network_log import NetworkLog
 from .network_rule_per_project import NetworkRules
 
@@ -93,7 +94,8 @@ class MainLayout(Horizontal):
                 yield Static("Network Rules — merged baseline ∪ project", id="rules-header")
                 yield NetworkRules()
             with TabPane("Mounts", id="tab-mounts"):
-                yield Static("[dim]mounts — container bind mounts + symlinks[/dim]", id="mounts-placeholder")
+                yield Static("Mounts — container bind mounts + symlinks", id="mounts-header")
+                yield MountsTable()
 
     @property
     def sandbox_list(self) -> SandboxList:
@@ -121,5 +123,9 @@ class MainLayout(Horizontal):
         pid = row.profile.id if row else ""
         try:
             self.query_one(NetworkRules).set_project(pid)
+        except Exception:
+            pass
+        try:
+            self.query_one(MountsTable).set_profile(pid)
         except Exception:
             pass
