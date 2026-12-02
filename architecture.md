@@ -95,9 +95,9 @@ Legend
 │  │  │     ├─ wg.pub                      # Instance WireGuard public key
 │  │  │     └─ wg0.conf ------------- ▣ro  # /etc/wireguard/wg0.conf
 │  │  ├─ logs/ ---------------------- ⇄rw  # boringtun.log
-│  │  └─ scripts/                          # Baked into the gateway image
+│  │  └─ scripts/                          # Baked into the gateway image (flat /opt/gateway/scripts/)
 │  │     ├─ entrypoint.sh                  # Gateway entrypoint (checks wg + sing-box)
-│  │     └─ controller.py                  # Runs WireGuard, sing-box and nftables
+│  │     └─ controller.py                  # Daemon: WireGuard, sing-box, nftables; watches allowlists → merge → load → reload
 │  │
 │  ├─ sing-box/                            # sing-box only (SINGBOX_DIR)
 │  │  ├─ baseline-allowlist/ -------- ⇄ro  # Baseline network ACL
@@ -117,7 +117,9 @@ Legend
 │  │  │  ├─ config.json
 │  │  │  └─ rules/
 │  │  └─ scripts/
-│  │     └─ merge-allowlists.py
+│  │     ├─ allowlist_core.py              # Pure merge logic (union, source-tagged originals, coverage bounds). Shared by controller, CLI, TUI
+│  │     ├─ singbox_loader.py              # Loads merged rules into sing-box format (agent-allow.json, merged/ .conf)
+│  │     └─ merge-allowlists.py            # CLI over allowlist_core; emits merged JSON (the TUI's source of truth)
 │  │
 │  └─ wireguard/                            # WireGuard only (WIREGUARD_DIR)
 │     ├─ keys/ ---------------------- ⇄ro  # Gateway keypair. Generated during image build
@@ -254,27 +256,39 @@ The controller watches these folders and reloads at once.
 The baseline categories are the rules of the Docker sbx "balanced" preset (`sbx_policy.txt`)
 
 ## Allowlist merge
-Each agent's effective policy is the merging of baseline allowlist and project's allowlist.
-The merge happens inside `controller.py` at startup and again whenever source files change.
+Each agent's effective policy is the union of the baseline allowlist and the project's allowlist. The merge is **pure union (most-permissive)** — no rule overrides another; overlapping rules keep their separate scopes and sing-box evaluates all of them.
+
+The merge logic lives in three layers so the gateway and the management TUI share one implementation and cannot drift:
+
+- **`egress/sing-box/scripts/allowlist_core.py`** — sing-box-agnostic merge logic. Parsers (domain via `idna`+`validators`, IP/CIDR via stdlib `ipaddress`, port specs), source-tagged loaders, `union_port_maps`/`merge_domain_sets`/`merge_ip_port_maps`, `normalize_ip_entries` (collapse same-port-set CIDRs only — no precedence), conflict detection, `coverage_bounds` (groups overlapping rules for display), and `merge() → MergedResult` (merged maps + source-tagged original rules + bounds). The source-tagged originals + bounds are retained for accounting, since the merged maps discard source.
+- **`egress/sing-box/scripts/singbox_loader.py`** — sing-box-specific formatting only: turns a `MergedResult` into the `all_rules` structure and writes `runtime/rules/agent-allow.json` (the combined rule set sing-box watches) and the human-readable `merged/<project-id>/` inspection files. Other enforcement stacks would get their own loader.
+- **`egress/gateway/scripts/controller.py`** — the daemon. It runs WireGuard/sing-box/nftables and `watchdog`-watches the allowlist dirs; on change it calls `allowlist_core.merge()` then `singbox_loader` to regenerate `agent-allow.json` + `merged/`, and sing-box reloads automatically. No merge or sing-box-formatting logic lives in `controller.py` itself.
+- **`egress/sing-box/scripts/merge-allowlists.py`** — a thin CLI over `allowlist_core` that writes one JSON output (merged maps + source-tagged originals + bounds). The TUI runs this as a subprocess and parses the JSON as its single source of truth.
+
+The build (`image-build/egress/build.sh`) copies `gateway/scripts`, `sing-box/scripts`, and `wireguard/scripts` as **flat files** into `/opt/gateway/scripts/` in the image, so `controller.py` imports `allowlist_core` and `singbox_loader` as flat siblings there.
 
 ## Data flow
-From the source allowlists to sing-box enforcement, the controller reads the source directories, merges them, writes the combined result to `merged/` for inspection, and generates the rules sing-box enforces.
-The `merged/` directory is output only — the controller never reads from it.
+From the source allowlists to sing-box enforcement:
 ```
 baseline-allowlist/ + project-allowlist/   (source, human-authored)
         │
-        ▼  
-    controller.py                          (merges, writes inspection output, generates rules)
+        ▼
+    allowlist_core.merge()                 (pure union; retains source-tagged originals + bounds)
+        │
+        ▼
+    singbox_loader                         (formats for sing-box; writes merged/ + agent-allow.json)
     merged/<project-id>/                   (combined, human-readable — output only)
     runtime/config.json                    (static — written once at startup)
     runtime/rules/agent-allow.json         (combined rule set — all instances)
         │
-        ▼  
+        ▼
     sing-box TUN                           (reads config, reloads rule set on change)
     enforcement                            (source IP → project policy → allow/reject)
 ```
+`controller.py` orchestrates: watch → `allowlist_core.merge()` → `singbox_loader` → sing-box reloads.
+`merge-allowlists.py` (the CLI) and the TUI call `allowlist_core` directly for the merged view; neither touches `agent-allow.json`.
 
-The sing-box main config is static. It references a single combined rule set file (`agent-allow.json`) that contains all instances' allow rules with `source_ip_cidr` to scope each rule to its instance. When the combined rule set changes, sing-box reloads it automatically. No sing-box restart is needed for policy changes or new instances.
+The `merged/` directory is output only — nothing reads from it. The sing-box main config is static. It references a single combined rule set file (`agent-allow.json`) that contains all instances' allow rules with `source_ip_cidr` to scope each rule to its instance. When the combined rule set changes, sing-box reloads it automatically. No sing-box restart is needed for policy changes or new instances.
 
 Step by step:
 1. `image-build/egress/build.sh`
@@ -288,12 +302,9 @@ Step by step:
     - Ceates a WireGuard keypair in `egress/gateway/instances/<instance-id>/` and registers the instance in `agents.json` with both `id` (instance) and `project` (directory path)
     - Creates an isolated podman network (`agent-net-N`) and connects the gateway container to it. The container is named `<project>-<harness>-<instance-id>` and starts with a WireGuard tunnel configured. A `--cidfile` inside the instance. Directory tracks the container's podman ID.
   5. `controller.py` polls `agents.json` every 2 seconds and detects the new instance. It hot-adds the WireGuard peer and regenerates the combined rule set.
-  6. For each project with at least one instance, `controller.py` merges the baseline and per-project allow list together. 
-      - `egress/sing-box/baseline-allowlist/*`
-      - `egress/sing-box/project-allowlist/<project-id>/*`
-  7. `controller.py` writes the merged result to `merged/<project-id>/*`
-  8. `controller.py` generates the static sing-box config and the combined rule set with `source_ip_cidr` per instance.
-  9. `controller.py` watches `baseline-allowlist/` and `project-allowlist/` for changes (inotify via watchdog). When a source file changes, it re-merges, updates `merged/`, regenerates the combined rule set. Sing-box reloads it automatically.
+  6. For each project with at least one instance, `controller.py` calls `allowlist_core.merge(baseline, project)` — the pure union of `egress/sing-box/baseline-allowlist/*` and `egress/sing-box/project-allowlist/<project-id>/*`.
+  7. `singbox_loader` writes the merged result to `merged/<project-id>/*` (inspection) and generates the combined rule set with `source_ip_cidr` per instance.
+  8. `controller.py` watches `baseline-allowlist/` and `project-allowlist/` for changes (inotify via watchdog). When a source file changes, it re-merges via `allowlist_core`, updates `merged/` + `agent-allow.json` via `singbox_loader`. Sing-box reloads it automatically.
 10. When the agent container exits (`--rm`), `agent-sandbox-start` performs cleanup and removes the instance from `agents.json` and deletes the instance directory. The cidfile is also removed by podman's `--rm`. If the process is killed before cleanup runs, run `egress/gc-instances.py` to remove stale instances (see Instance lifecycle and garbage collection).
 To dynamically add rules, edit the files in `project-allowlist/<project-id>/` on the host.
 
@@ -329,15 +340,12 @@ The nftables output rule (`oifname "wg0" ct state new drop`) provides defense in
 - No proxy env vars; transparent interception of all protocols.
 - Both agent and gateway use `boringtun-cli` (userspace) because Rootless podman cannot use the kernel WireGuard module.
 
-### Policy controller
+### Policy controller (`controller.py`, the daemon)
 - Starts `boringtun-cli` and waits for the wg0 interface.
 - Configures WireGuard peers on startup.
-- Reads `baseline-allowlist/` and `project-allowlist/` directly.
-- Merges allowlists per project (union semantics with conflict warnings). instances of the same project share one compiled policy.
-- Writes combined human-readable output to `merged/` for inspection.
-- Validates domains, IPs, CIDRs and ports.
-- Generates sing-box TUN-mode config with source_ip_cidr routing.
-- Generates sing-box local rule sets in runtime/.
+- Orchestrates the merge: on change, calls `allowlist_core.merge(baseline, project)` (pure union, with conflict warnings) then `singbox_loader` to format for sing-box. Instances of the same project share one compiled policy.
+- `allowlist_core` validates domains, IPs, CIDRs and ports (`idna`+`validators` for domains, stdlib `ipaddress` for IPs/CIDRs); a stdlib fallback keeps it host-runnable without the libraries.
+- `singbox_loader` writes combined human-readable output to `merged/` for inspection, generates the sing-box TUN-mode config with `source_ip_cidr` routing, and the local rule sets in `runtime/`.
 - Writes generated files atomically (`merged/` and `config.json` via rename); the combined rule set is overwritten in place, because sing-box reloads an in-place write but not a renamed file.
 - Watches source allowlist files for changes (inotify).
 - Polls `agents.json` every 2 seconds for new instances.

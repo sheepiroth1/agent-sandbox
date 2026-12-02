@@ -129,6 +129,23 @@ Use the `--exec` option. Put the full command in quotes. The command must start 
 
 `--exec` can also run other commands in the agent container, for example the network tests. The command has the same limits as Pi: the same network rules and the same read-only files. Pi uses the sessions of the project for each command, because the project's sessions are mounted at `/opt/pi-agent/sessions`.
 
+### Manage sandboxes and allowlists with the TUI
+
+There is a terminal UI, `agent-sandbox`, for managing sandboxes and allowlists without retyping flags. It runs on the host (not in a container) and drives the existing scripts — it adds no new operations.
+
+```bash
+# one-time install (creates tui/.venv and the agent-sandbox command)
+python3 -m venv ~/agent-sandbox/tui/.venv
+~/agent-sandbox/tui/.venv/bin/pip install -e ~/agent-sandbox/tui
+
+# run it
+~/agent-sandbox/agent-sandbox
+```
+
+From the TUI you can: list registered sandboxes and start/stop/exec/info on them; create a new sandbox (pick a project folder and harness; the agent-sandbox folder itself is refused); edit the per-project and baseline allowlists (add/edit/remove, with overlap info and collapsable bound groups); view the container's mounts; build/rebuild images; and run admin commands (gateway start/stop, `gc-instances`, image prune). The allowlist views are rendered from `merge-allowlists.py`'s JSON output, so the TUI shows exactly what the gateway will compute.
+
+The Network Log tab is a placeholder pending structured per-connection logging in the egress gateway.
+
 ### How to add an extension
 
 Extensions are installed in the images, not on the host. Pi's agent folder in the container is `/opt/pi-agent` (`PI_CODING_AGENT_DIR`). The images install the extensions there.
@@ -352,7 +369,7 @@ egress/sing-box/project-allowlist/<agent-id>/allowed_domains.conf
 egress/sing-box/project-allowlist/<agent-id>/allowed_ips.conf
 ```
 
-The effective policy is the union of the baseline and the project allowlists.
+The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `egress/sing-box/scripts/allowlist_core.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge-allowlists.py` CLI both call `allowlist_core` directly, so the gateway and the TUI share one merge implementation and cannot drift.
 
 ### Category files
 
