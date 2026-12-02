@@ -550,8 +550,8 @@ def select_image(env: dict, args, project_dir: Path) -> str:
 
     missing = []
     only_project_missing = False
-    if not image_exists(env["AGENT_BASE_IMAGE"]):
-        missing.append(f"{env['AGENT_BASE_IMAGE']} (base of every harness)")
+    if not image_exists(env["SANDBOX_BASE_IMAGE"]):
+        missing.append(f"{env['SANDBOX_BASE_IMAGE']} (base of every harness)")
     if not image_exists(harness_image):
         missing.append(f"{harness_image} (the {args.harness} harness)")
     image = harness_image
@@ -653,7 +653,7 @@ def load_secrets(env: dict, args, project_dir: Path):
     a second harness following the same layout works without changes."""
     # Harness-level runtime config dir (<AGENT_SANDBOX_ROOT>/<harness>/). Not
     # HARNESS_LAYER_DIR, which is build-only (the layered image build:
-    # agent-base -> harness -> project).
+    # sandbox-base -> harness -> project).
     harness_dir = Path(env["AGENT_SANDBOX_ROOT"]) / args.harness
     harness_file = harness_dir / "secrets.env"
     project_file = project_dir / "secrets.env"

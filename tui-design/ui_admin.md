@@ -34,7 +34,7 @@ All commands shell out to existing scripts — no new operations.
 
 | Command | Runs | Notes |
 |---|---|---|
-| `:build agent-base` | `build_sandbox_image.py --agent-base` | cascades staleness to every harness/project image |
+| `:build sandbox-base` | `build_sandbox_image.py --sandbox-base` | cascades staleness to every harness/project image |
 | `:build harness <h>` | `build_sandbox_image.py --harness <h>` | |
 | `:build project <id>` | `build_sandbox_image.py --harness pi --project <id>` | |
 | `:gateway start` | `egress/gateway/start_gateway.py` | |

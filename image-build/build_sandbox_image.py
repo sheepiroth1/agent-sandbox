@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build the dev sandbox images: agent-base, a harness, a project.
+"""Build the dev sandbox images: sandbox-base, a harness, a project.
 
 Layers, always in this order:
-  localhost/agent-base         image-build/agent-base/Containerfile
-  localhost/<harness>            image-build/harness-layer/<harness>/Containerfile (FROM agent-base)
+  localhost/sandbox-base       image-build/sandbox-base/Containerfile
+  localhost/<harness>            image-build/harness-layer/<harness>/Containerfile (FROM sandbox-base)
   project image (optional)     image-build/project-layer/<project-id>/Containerfile
                                (FROM ${AGENT_IMAGE}, the --harness image)
 
@@ -73,15 +73,15 @@ def remove_replaced(old_ids: list):
             subprocess.run(["podman", "rmi", old], capture_output=True)
 
 
-def build_agent_base(env: dict, rebuild: bool):
+def build_sandbox_base(env: dict, rebuild: bool):
     if not (Path(env["IMAGE_BUILD_DIR"]) / "packages" / "boringtun-cli").is_file():
         sys.exit("ERROR: packages/boringtun-cli not found. Build it first: "
                  f"{env['IMAGE_BUILD_DIR']}/boringtun-cli/build.sh")
-    log(f"{'Rebuilding (no cache) ' if rebuild else ''}{env['AGENT_BASE_IMAGE']}")
+    log(f"{'Rebuilding (no cache) ' if rebuild else ''}{env['SANDBOX_BASE_IMAGE']}")
     # --pull=newer on rebuild: also fetch a newer debian:bookworm-slim if there is one.
     subprocess.run(["podman", "build", *(["--no-cache", "--pull=newer"] if rebuild else []),
-                    "-t", env["AGENT_BASE_IMAGE"],
-                    "-f", str(Path(env["AGENT_BASE_BUILD_DIR"]) / "Containerfile"),
+                    "-t", env["SANDBOX_BASE_IMAGE"],
+                    "-f", str(Path(env["SANDBOX_BASE_BUILD_DIR"]) / "Containerfile"),
                     env["IMAGE_BUILD_DIR"]], check=True)
 
 
@@ -89,7 +89,7 @@ def build_harness(env: dict, harness: str, rebuild: bool):
     folder = Path(env["HARNESS_LAYER_DIR"]) / harness
     image = f"localhost/{harness}:latest"
     log(f"{'Rebuilding (no cache) ' if rebuild else ''}{image}")
-    # --pull=never keeps FROM localhost/agent-base local. Other images the
+    # --pull=never keeps FROM localhost/sandbox-base local. Other images the
     # Containerfile copies from (e.g. node for pi) are fetched as needed.
     extra = []
     if harness == "pi":
@@ -132,16 +132,16 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=("accepted args for --project:\n"
                 + ("\n".join(f"  {p}" for p in projects) or "  (none)")))
-    # Layers: agent-base -> harness (--harness) -> project (--project). The layers
+    # Layers: sandbox-base -> harness (--harness) -> project (--project). The layers
     # below the highest one named are built too, from the bottom up. There is
-    # only one agent-base, so --harness implies it; there are several harnesses,
+    # only one sandbox-base, so --harness implies it; there are several harnesses,
     # so --project needs --harness to say which one.
-    parser.add_argument("--agent-base", action="store_true",
-                        help=f"build {env['AGENT_BASE_IMAGE']} only")
+    parser.add_argument("--sandbox-base", action="store_true",
+                        help=f"build {env['SANDBOX_BASE_IMAGE']} only")
     parser.add_argument("--harness", choices=harnesses,
                         help="build image for the specified harness")
     parser.add_argument("--project", metavar="PROJECT",
-                        help="with --harness: build agent-base and the harness, then the "
+                        help="with --harness: build sandbox-base and the harness, then the "
                              "project's image from project-layer/PROJECT on it. PROJECT is "
                              "a project id (listed below) or a project folder path")
     parser.add_argument("--rebuild", action="store_true",
@@ -155,7 +155,7 @@ def main() -> int:
             break
     args = parser.parse_args(argv)
 
-    if not (args.agent_base or args.harness or args.project):
+    if not (args.sandbox_base or args.harness or args.project):
         parser.print_help()
         return 1
 
@@ -179,13 +179,13 @@ def main() -> int:
     # quick when only the top layer changed. --rebuild skips the cache for
     # every image built here.
     old = [image_id(f"localhost/{args.harness}:latest") if args.harness else None,
-           image_id(env["AGENT_BASE_IMAGE"])]
-    build_agent_base(env, args.rebuild)
+           image_id(env["SANDBOX_BASE_IMAGE"])]
+    build_sandbox_base(env, args.rebuild)
     if args.harness:
         build_harness(env, args.harness, args.rebuild)
     if project_id:
         build_project(env, args.harness, project_id, args.rebuild)
-    new = {image_id(env["AGENT_BASE_IMAGE"]),
+    new = {image_id(env["SANDBOX_BASE_IMAGE"]),
            image_id(f"localhost/{args.harness}:latest") if args.harness else None}
     remove_replaced([i for i in old if i not in new])
     log("Done.")

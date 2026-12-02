@@ -42,9 +42,9 @@ If the agent manages to modify the routing settings, the network traffic does no
 
 ## Layered Image
 To provide modularity, the agent container images are built on layers. 
-An `agent-base` layer provides the tools that all agent containers require.
-A harness-layer builds on the `agent-base` layer to install the harness
-A project-layer builds on the `agent-base` + harness to install per-project tools and packages
+An `sandbox-base` layer provides the tools that all agent containers require.
+A harness-layer builds on the `sandbox-base` layer to install the harness
+A project-layer builds on the `sandbox-base` + harness to install per-project tools and packages
 
 ## Supports Multiple Harnesses per Project
 This design supports running multiple harnesses to work on the project as each container instance has a harness-project-3-hex-character identification.
@@ -159,7 +159,7 @@ Legend
 │  ├─ egress/                               # Gateway image (localhost/egress-gateway)
 │  │  ├─ Containerfile
 │  │  └─ build.sh
-│  ├─ agent-base/                           # For baseline packages and tools
+│  ├─ sandbox-base/                           # For baseline packages and tools
 │  │  ├─ Containerfile                       
 │  │  └─ agent_wg_up.sh                     
 │  ├─ harness-layer/                        # For harness-specific packages and extensions
@@ -941,7 +941,7 @@ can use the same per-project HOME.
 
 ### Project image
 
-Images are built in three layers: `localhost/agent-base` (network
+Images are built in three layers: `localhost/sandbox-base` (network
 tools), `localhost/<harness>` from `image-build/harness-layer/<harness>/`
 (chosen with `--harness`, which is required: there is no default
 harness), and an optional project image.
@@ -961,19 +961,19 @@ the start script looks for exactly the image the build script made.
   every build and two folders with the same name still differ. It is tagged with a fingerprint of every file in
   `image-build/project-layer/<project-id>/` and the ID of the agent
   image. An image with that tag is up to date.
-- The start script checks that `agent-base`, the harness image and (if
+- The start script checks that `sandbox-base`, the harness image and (if
   the project has a layer) the up-to-date project image exist. If one is
   missing or out of date, it stops, lists what is missing and prints the
   `build_sandbox_image.py` command that builds it. It does the same for
   the gateway image, pointing to `image-build/egress/build.sh`.
 - `build_sandbox_image.py --harness <harness> --project <id or folder>` builds
-  `agent-base`, the harness and the project image (with `--pull=never`,
+  `sandbox-base`, the harness and the project image (with `--pull=never`,
   so the base is always the local harness image), and removes the
   project's older builds that no container uses. A `Containerfile` that
   is unchanged is not built again, even if the packages it installs have
   newer versions. `--rebuild` builds every image the command involves
-  (`agent-base`, the harness, the project) again with `--no-cache` under
-  the same tags; for `agent-base` it also pulls a newer
+  (`sandbox-base`, the harness, the project) again with `--no-cache` under
+  the same tags; for `sandbox-base` it also pulls a newer
   `debian:bookworm-slim` if there is one. The images the rebuild
   replaced are removed, except one a container still uses.
 - The build runs on the host network as root inside the build, outside
@@ -987,7 +987,7 @@ the start script looks for exactly the image the build script made.
   `project-layer/Containerfile.example` is a template.
 - After the build, `build_sandbox_image.py` checks that the agent image's
   layers are the start of the project image's layers. A `Containerfile`
-  `FROM agent-base` (or any other image) would build, but the container
+  `FROM sandbox-base` (or any other image) would build, but the container
   would have no harness in it, so the script removes that image and
   stops with an error naming the two lines to use.
 - `--base-image` runs the project on the agent image anyway.

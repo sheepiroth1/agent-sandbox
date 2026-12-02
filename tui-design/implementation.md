@@ -67,7 +67,7 @@ keybar**. One persistent frame; only the right pane's active tab changes.
      gap the sbx screenshot omits). Reached by `b` from the left list or as a
      right-tab.
 - **Bottom keybar**: contextual, always visible. A `:` command line accepts
-  admin commands (`:build agent-base`, `:gateway stop`, `:gc_instances`).
+  admin commands (`:build sandbox-base`, `:gateway stop`, `:gc_instances`).
 
 ### Change notes from the user (`docker_sbx_ui.md > [!CHANGE]`)
 These drove the shell choice and are reflected throughout the `ui_*.md`:

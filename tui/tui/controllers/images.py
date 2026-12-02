@@ -10,10 +10,10 @@ from .. import paths, reuse
 REPO_ROOT = reuse.REPO_ROOT
 BUILD_SCRIPT = REPO_ROOT / "image-build" / "build_sandbox_image.py"
 
-AGENT_BASE = "localhost/agent-base:latest"
+SANDBOX_BASE = "localhost/sandbox-base:latest"
 GATEWAY = "localhost/egress-gateway:latest"
 
-COMPULSORY_FIXED = [AGENT_BASE, GATEWAY]  # + harness images added dynamically
+COMPULSORY_FIXED = [SANDBOX_BASE, GATEWAY]  # + harness images added dynamically
 
 
 @dataclass
@@ -54,8 +54,8 @@ def list_harnesses() -> list[str]:
 def inventory() -> list[ImageRow]:
     rows: list[ImageRow] = []
 
-    # Compulsory: agent-base, each harness, egress-gateway.
-    fixed = [AGENT_BASE] + [f"localhost/{h}:latest" for h in list_harnesses()] + [GATEWAY]
+    # Compulsory: sandbox-base, each harness, egress-gateway.
+    fixed = [SANDBOX_BASE] + [f"localhost/{h}:latest" for h in list_harnesses()] + [GATEWAY]
     seen = set()
     for ref in fixed:
         if ref in seen:
@@ -116,7 +116,7 @@ def _fmt_date(s: str) -> str:
 def cascade_affected(image_ref: str) -> list[str]:
     """Child images invalidated by rebuilding/deleting this one."""
     hlist = list_harnesses()
-    if image_ref == AGENT_BASE:
+    if image_ref == SANDBOX_BASE:
         out = [f"localhost/{h}:latest" for h in hlist]
         for h in hlist:
             out += _project_refs(h)
@@ -134,8 +134,8 @@ def _project_refs(harness: str) -> list[str]:
 
 def build_argv(image_ref: str, rebuild: bool) -> list[str] | None:
     argv = ["python3", str(BUILD_SCRIPT)]
-    if image_ref == AGENT_BASE:
-        argv.append("--agent-base")
+    if image_ref == SANDBOX_BASE:
+        argv.append("--sandbox-base")
     elif image_ref == GATEWAY:
         return None  # gateway built via egress/build.sh, not build_sandbox_image.py
     else:

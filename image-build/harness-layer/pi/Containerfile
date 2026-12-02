@@ -1,5 +1,5 @@
-# Pi harness: agent-base + Node and the Pi coding agent.
-FROM localhost/agent-base:latest
+# Pi harness: sandbox-base + Node and the Pi coding agent.
+FROM localhost/sandbox-base:latest
 
 # Node 24 (copied from the official image so no extra apt repository is needed).
 COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node

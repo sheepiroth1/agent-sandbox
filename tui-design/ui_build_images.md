@@ -31,7 +31,7 @@ auto-builds, but you may want to build explicitly).
 +----------------------------------------------------------------------------+
 |  IMAGE                                   STATE      SIZE     BUILT          |
 |  --- compulsory ---                                                       |
-|  localhost/agent-base:latest            current    98 MB    2 days ago     |
+|  localhost/sandbox-base:latest            current    98 MB    2 days ago     |
 |  localhost/pi:latest                    current    1.16 GB  2 days ago     |
 |  localhost/egress-gateway:latest        current    290 MB   3 days ago     |
 |  --- project ---                                                          |
@@ -88,14 +88,14 @@ finished build's output); `esc` closes it again.
 ## 3. Action: cascade confirmation (child layers affected)
 
 A modification on an image that child layers depend on pops a **confirmation
-dialog** naming every affected image. Example: rebuilding `agent-base`
+dialog** naming every affected image. Example: rebuilding `sandbox-base`
 invalidates every harness and project image built on it.
 
 ```
-|  localhost/agent-base:latest            building   98 MB    2 days ago    |
+|  localhost/sandbox-base:latest            building   98 MB    2 days ago    |
 |                                                                            |
-|  +-- confirm rebuild -- agent-base ----------------+                       |
-|  | Rebuilding agent-base invalidates these images: |                       |
+|  +-- confirm rebuild -- sandbox-base ----------------+                       |
+|  | Rebuilding sandbox-base invalidates these images: |                       |
 |  |   - localhost/pi:latest                         |                       |
 |  |   - localhost/pi/...photo_merge-c15             |                       |
 |  |   - localhost/pi/...keepass-a1b                 |                       |
@@ -109,11 +109,11 @@ invalidates every harness and project image built on it.
 ```
 
 - The dialog lists **only affected child images** (derived from the image
-  layering: harness images `FROM agent-base`; project images `FROM <harness>`).
+  layering: harness images `FROM sandbox-base`; project images `FROM <harness>`).
   Images built from a different base (e.g. `egress-gateway`, which is not built
-  on `agent-base`) are **omitted** entirely.
+  on `sandbox-base`) are **omitted** entirely.
 - `y` proceeds; after the build, dependent rows flip to `stale` (per the
-  README: "After you change agent-base, run it again for each harness").
+  README: "After you change sandbox-base, run it again for each harness").
 - `n` / `esc` aborts, no change.
 
 The same confirmation pattern applies to `delete` on an image with dependents,
@@ -123,7 +123,7 @@ and to `rebuild` on a harness image (affects its project images).
 
 ## 4. Action: `R` rebuild all stale
 
-Rebuilds every image currently `stale`, in dependency order (agent-base →
+Rebuilds every image currently `stale`, in dependency order (sandbox-base →
 harness → projects). One confirmation dialog lists the stale set in build
 order. On `y`, each `build_sandbox_image.py` runs **in sequence**, streaming
 into one BUILD LOG popup (`job 1/N`, `job 2/N`, …). `esc` terminates the
