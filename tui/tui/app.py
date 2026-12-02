@@ -197,9 +197,32 @@ class AgentSandboxApp(App):
     def action_help(self) -> None:
         self.notify("enter:start x:stop e:exec i:info n:new r:refresh /:search ::cmd", timeout=6)
 
-    # ---- admin (stub for M8) ----
+    # ---- admin (M8) ----
     def _run_admin_command(self, line: str) -> None:
-        self.notify(f"admin commands implemented in M8 (got: {line!r})", severity="warning")
+        from .controllers import admin as adm
+        from .screens.build_images import BuildLogScreen, ConfirmScreen
+        cmd = adm.parse(line)
+        if cmd is None:
+            self.notify(f"unknown command: {line!r}", severity="warning")
+            self._focus_table()
+            return
+        if cmd.stream:
+            self.app.push_screen(BuildLogScreen(cmd.argv))
+            return
+        if cmd.confirm:
+            self.app.push_screen(ConfirmScreen(
+                cmd.description, [],
+                lambda: self._exec_admin(cmd),
+            ))
+            return
+        self._exec_admin(cmd)
+
+    def _exec_admin(self, cmd) -> None:
+        from .controllers import admin as adm
+        ok, out = adm.run(cmd)
+        self.notify(out[:200] or ("done" if ok else "failed"),
+                    severity="information" if ok else "error")
+        self._refresh_gateway()
         self._focus_table()
 
     # ---- gateway indicator ----
