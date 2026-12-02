@@ -11,7 +11,8 @@ from . import state
 from .controllers import sandbox as sbc
 from .screens.build_images import BuildImagesScreen
 from .screens.create_sandbox import CreateSandboxScreen
-from .screens.main_layout import MainLayout
+from .screens.main_layout import MainLayout, RightPane
+from .screens.network_log import NetworkLog
 from .screens.network_rule_global import GlobalRulesScreen
 from .screens.sandbox_info import SandboxInfoScreen
 from .widgets.inputline import InputLine
@@ -27,7 +28,7 @@ class AgentSandboxApp(App):
     #topbar #title { width: 1fr; }
     #topbar #gw { width: auto; color: $success; }
     #topbar #gw.stopped { color: $error; }
-    #topbar #gw.unknown { color: $text-muted; }
+    #topbar #gw.unknown { color: grey; }
     #top-tabs { height: 1fr; }
     #bottom { height: 2; dock: bottom; }
     #bottom KeyBar { height: 1; }
@@ -100,26 +101,31 @@ class AgentSandboxApp(App):
 
     # ---- input line messages ----
     def on_input_line_search(self, message: InputLine.Search) -> None:
-        # Filter the in-focus frame. M2: filter the sandbox list.
-        self._filter_sandbox_list(message.value)
+        self._handle_search(message.value)
 
     def on_input_line_command(self, message: InputLine.Command) -> None:
         self._run_admin_command(message.value)
 
-    def _filter_sandbox_list(self, needle: str) -> None:
+    def _handle_search(self, needle: str) -> None:
+        """Filter the in-focus frame."""
+        # If the Network Log right-tab is active, filter it; else the sandbox list.
         try:
-            table = self.query_one("#sandbox-table")
+            ml = self.query_one(MainLayout)
         except Exception:
             return
-        needle = needle.lower()
-        # Re-render rows filtered by project name.
+        right = ml.query_one(RightPane)
+        active = right.active
+        if active == "tab-netlog":
+            ml.query_one(NetworkLog).filter(needle)
+            return
+        # Default: filter the sandbox list.
+        needle_l = needle.lower()
+        table = ml.sandbox_list.query_one("#sandbox-table")
         from .controllers import sandbox as sbc
         rows = sbc.list_rows()
         table.clear()
-        self.query_one(MainLayout).sandbox_list._rows = [
-            r for r in rows if needle in r.profile.project_name.lower()
-        ] if needle else rows
-        for r in (self.query_one(MainLayout).sandbox_list._rows):
+        ml.sandbox_list._rows = [r for r in rows if needle_l in r.profile.project_name.lower()] if needle_l else rows
+        for r in ml.sandbox_list._rows:
             table.add_row(_glyph(r), r.profile.project_name, r.profile.harness)
         self._focus_table()
 
