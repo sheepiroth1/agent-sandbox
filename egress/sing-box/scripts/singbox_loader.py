@@ -56,12 +56,15 @@ def atomic_json(path: Path, data):
 def write_watched_json(path: Path, data):
     """Rewrite a file sing-box fsnotify-watches, atomically.
 
-    sing-box hot-reloads local rule_set files via fsnotify. Write to a temp
-    file and rename it into place so fsnotify never observes a half-written
-    JSON file (an in-place r+b write can be read mid-write and silently fail
-    to reload). The rename (IN_MOVED_TO on the watched directory) is what
-    triggers the reload."""
-    atomic_write(path, (json.dumps(data, indent=2) + "\n"))
+    Per the sing-box rule-set documentation (>= 1.10.0 reloads local
+    rule-sets on file change): do NOT edit the live JSON in place. Write a
+    complete replacement to a temp file in the SAME directory (hence the
+    same filesystem, so the rename is atomic), then rename it over the
+    target. sing-box watches the file and reloads after the rename.
+
+    The temp file must be on the same filesystem as the target —
+    tempfile.mkstemp(dir=path.parent) guarantees that."""
+    atomic_write(path, json.dumps(data, indent=2) + "\n")
 
 
 # ---- merged .conf output ----

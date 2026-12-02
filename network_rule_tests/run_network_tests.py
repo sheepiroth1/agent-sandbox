@@ -336,9 +336,9 @@ def main():
         for test in tests:
             print(f"\n===== {test}", flush=True)
             ipv6 = "ipv6_disabled" not in test
-            if "live-update" in test:
+            if "live_update" in test:
                 run = run_live_update(test)
-            elif "category-files" in test:
+            elif "category_files" in test:
                 run = run_category_files(test)
             else:
                 run = start_agent("python3", test, *test_args(test), ipv6=ipv6)
