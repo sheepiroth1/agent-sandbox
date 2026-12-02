@@ -157,6 +157,96 @@ def overlap_for(rule: Rule, all_rules: list[Rule]) -> str:
     return ", ".join(sorted(types)) if types else "-"
 
 
+# ---- collapsable bound units ----
+
+@dataclass
+class Bound:
+    """A group of overlapping rules. `superset` is the most-permissive member."""
+    members: list[Rule]
+    superset: Rule
+
+    @property
+    def id(self) -> str:
+        return "|".join(sorted(f"{m.source}:{m.kind}:{m.host}:{m.ports}" for m in self.members))
+
+    @property
+    def is_multi(self) -> bool:
+        return len(self.members) > 1
+
+
+def _host_overlap(a: Rule, b: Rule) -> bool:
+    """True if a and b share a kind and their hosts overlap (wildcard/CIDR/exact)."""
+    if a.kind != b.kind:
+        return False
+    if a.kind == "domain":
+        if a.host == b.host:
+            return True
+        for x, y in ((a, b), (b, a)):
+            if x.host.startswith("*."):
+                base = x.host[1:]  # ".github.com"
+                if base and y.host.endswith(base) and y.host != base[1:]:
+                    return True
+        return False
+    try:
+        import ipaddress
+        na = ipaddress.ip_network(a.host, strict=False)
+        nb = ipaddress.ip_network(b.host, strict=False)
+        return na.overlaps(nb)
+    except Exception:
+        return a.host == b.host
+
+
+def _permissiveness(r: Rule) -> tuple:
+    """Sort key: lower = more permissive. Wildcard > exact; broader CIDR > narrower;
+    all-ports > specific; baseline wins ties."""
+    if r.kind == "domain":
+        base = r.host[2:] if r.host.startswith("*.") else r.host
+        wild = 0 if r.host.startswith("*.") else 1
+        labels = base.count(".") + 1 if base else 0
+        host_key = (wild, labels)  # wildcard first; fewer labels = broader
+    else:
+        try:
+            import ipaddress
+            host_key = (ipaddress.ip_network(r.host, strict=False).prefixlen,)
+        except Exception:
+            host_key = (128,)
+    ports_key = 0 if r.ports in ("", "-") else 1
+    src_key = 0 if r.source == "baseline" else 1
+    return (host_key, ports_key, src_key)
+
+
+def bounds_for(project_id: str) -> list[Bound]:
+    """Group the merged baseline∪project rules into overlapping bound units."""
+    rules = merged_view(project_id)
+    n = len(rules)
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _host_overlap(rules[i], rules[j]):
+                union(i, j)
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    out = []
+    for idxs in groups.values():
+        members = [rules[i] for i in idxs]
+        sup = min(members, key=_permissiveness)
+        out.append(Bound(members=members, superset=sup))
+    return out
+
+
 # ---- write-back (line-oriented, preserves comments) ----
 
 def _append_line(path: Path, line: str) -> None:
