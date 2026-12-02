@@ -117,23 +117,39 @@ def install_allowlist():
 
 
 def run_live_update(test):
-    """Adds a rule while the agent test runs, after it prints WAITING_FOR_UPDATE."""
+    """Adds a rule while the agent test runs, after it prints WAITING_FOR_ADD/REMOVE.
+
+    The test and runner share a marker contract: the test prints WAITING_FOR_ADD
+    then WAITING_FOR_REMOVE, and this handler acts on each. If a marker never
+    arrives (the test crashed, or — the historical rabbit hole — the dispatch
+    silently routed a dynamic test to the static handler), we surface a loud
+    RUNNER ERROR rather than letting the test report a misleading deny."""
     ips = NETWORK_RULES / "project_rules" / PROJECT_ID / "allowed_ips.conf"
     command = f"sleep {GATEWAY_SETTLE} && exec python3 {test}"
     proc = subprocess.Popen(
         [*START, "--ipv6", "--exec", command],
         cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
     )
+    EXPECTED = ("WAITING_FOR_ADD", "WAITING_FOR_REMOVE")
     out = []
+    seen = set()
     for line in proc.stdout:
         out.append(line)
         if line.startswith("WAITING_FOR_ADD"):
+            seen.add("WAITING_FOR_ADD")
             ips.write_text(ips.read_text() + "10.89.77.10:9103\n")
         elif line.startswith("WAITING_FOR_REMOVE"):
+            seen.add("WAITING_FOR_REMOVE")
             shutil.copy(HERE / "allowlist" / "allowed_ips.conf", ips)
     err = proc.stderr.read()
     proc.wait()
     shutil.copy(HERE / "allowlist" / "allowed_ips.conf", ips)
+    missing = [m for m in EXPECTED if m not in seen]
+    if missing:
+        err = (err + "\n" if err else "") + (
+            f"RUNNER ERROR: run_live_update never saw {missing}. The test did not emit "
+            f"the expected markers (it crashed, or this dynamic test was mis-dispatched).")
+        return subprocess.CompletedProcess(proc.args, 1, "".join(out), err)
     return subprocess.CompletedProcess(proc.args, proc.returncode, "".join(out), err)
 
 
@@ -180,23 +196,36 @@ CATEGORY_STEPS = {
 
 
 def run_category_files(test):
-    """Changes the project allowlist at each WAITING_FOR_<STEP> line the test prints."""
+    """Changes the project allowlist at each WAITING_FOR_<STEP> line the test prints.
+
+    Same marker contract as run_live_update: every key in CATEGORY_STEPS must
+    arrive. If one doesn't, surface a RUNNER ERROR instead of a misleading
+    deny (see run_live_update for the rationale)."""
     command = f"sleep {GATEWAY_SETTLE} && exec python3 {test}"
     proc = subprocess.Popen(
         [*START, "--ipv6", "--exec", command],
         cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
     )
     out = []
+    seen = set()
     try:
         for line in proc.stdout:
             out.append(line)
-            action = CATEGORY_STEPS.get(line.strip())
+            key = line.strip()
+            action = CATEGORY_STEPS.get(key)
             if action:
+                seen.add(key)
                 action()
         err = proc.stderr.read()
         proc.wait()
     finally:
         category_restore()
+    missing = [m for m in CATEGORY_STEPS if m not in seen]
+    if missing:
+        err = (err + "\n" if err else "") + (
+            f"RUNNER ERROR: run_category_files never saw {missing}. The test did not emit "
+            f"the expected markers (it crashed, or this dynamic test was mis-dispatched).")
+        return subprocess.CompletedProcess(proc.args, 1, "".join(out), err)
     return subprocess.CompletedProcess(proc.args, proc.returncode, "".join(out), err)
 
 
@@ -336,12 +365,37 @@ def main():
         for test in tests:
             print(f"\n===== {test}", flush=True)
             ipv6 = "ipv6_disabled" not in test
+            # Dynamic tests stream the agent's stdout and act on WAITING_FOR_*
+            # markers mid-run. The keyword match is on the filename, so a
+            # rename that changes the separator (e.g. -→_) silently breaks
+            # dispatch and the test falls through to the static path below —
+            # where the markers are printed but nobody acts on them, which
+            # looks like a sing-box reload failure. The safety net after the
+            # run catches that case loudly.
+            dynamic = True
             if "live_update" in test:
+                print("[runner] dispatched: live_update handler", flush=True)
                 run = run_live_update(test)
             elif "category_files" in test:
+                print("[runner] dispatched: category_files handler", flush=True)
                 run = run_category_files(test)
             else:
+                dynamic = False
                 run = start_agent("python3", test, *test_args(test), ipv6=ipv6)
+            if not dynamic:
+                unhandled = [l.strip() for l in run.stdout.splitlines()
+                             if l.startswith("WAITING_FOR_")]
+                if unhandled:
+                    # A dynamic test ran as static: its WAITING_FOR_* markers
+                    # were never consumed. Fail loudly with the real cause
+                    # instead of reporting misleading per-case denies.
+                    run = subprocess.CompletedProcess(
+                        run.args, 1, run.stdout,
+                        (run.stderr + "\n" if run.stderr else "") + (
+                            f"RUNNER ERROR: {test} printed WAITING_FOR_* markers ({unhandled}) "
+                            f"but no dynamic handler matched its name, so it ran as a static test "
+                            f"and the markers were ignored. Check the dispatch keywords "
+                            f"(live_update/category_files) vs the test filename."))
             lines =[l for l in run.stdout.splitlines() if not l.startswith("[agent]")]
             print("\n".join(lines))
             if run.stderr.strip():
