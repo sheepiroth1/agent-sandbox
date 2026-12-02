@@ -1,16 +1,170 @@
-"""Network Rules (global) top tab — baseline editor.
-
-M1: placeholder. M4 implements the full baseline editor.
-"""
+"""Network Rules (global) — baseline allowlist editor top tab."""
 from __future__ import annotations
 
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
-from textual.widgets import Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import DataTable, Input, Label, Select, Static
+
+from ..controllers import allowlist as al
+
+
+class GlobalRuleFormScreen(ModalScreen):
+    DEFAULT_CSS = """
+    GlobalRuleFormScreen { align: center middle; }
+    GlobalRuleFormScreen VerticalScroll { width: 64; height: auto; max-height: 80%; border: round $primary; padding: 1 2; }
+    """
+
+    def __init__(self, kind: str = "domain", entry: str = "", ports: str = "",
+                 category: str = "", editing: bool = False, on_save=None) -> None:
+        super().__init__()
+        self.kind = kind
+        self.entry = entry
+        self.ports = ports
+        self.category = category
+        self.editing = editing
+        self.on_save = on_save
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll() as v:
+            v.border_title = ("edit" if self.editing else "add") + " baseline rule"
+            yield Label("type: domain / ip / ip-cidr")
+            yield Input(value=self.kind, id="grf-kind")
+            yield Label("entry")
+            yield Input(value=self.entry, id="grf-entry")
+            yield Label("ports")
+            yield Input(value=self.ports, id="grf-ports")
+            yield Label("category (blank = catch-all; type a new name to create)")
+            yield Input(value=self.category, id="grf-category")
+            yield Label("", id="grf-status")
+            yield Static("[dim]enter:save   esc:cancel[/dim]")
+
+    def on_mount(self) -> None:
+        self.query_one("#grf-entry", Input).focus()
+
+    def _values(self) -> tuple[str, str, str, str]:
+        kind = self.query_one("#grf-kind", Input).value.strip().lower()
+        k = {"d": "domain", "i": "ip", "c": "ip-cidr"}.get(kind, kind)
+        entry = self.query_one("#grf-entry", Input).value.strip()
+        ports = self.query_one("#grf-ports", Input).value.strip()
+        cat = self.query_one("#grf-category", Input).value.strip()
+        return k, entry, ports, cat
+
+    def on_key(self, event) -> None:
+        if event.key == "escape":
+            self.app.pop_screen()
+        elif event.key == "enter":
+            self._save()
+
+    def _save(self) -> None:
+        k, entry, ports, cat = self._values()
+        if not entry:
+            self.app.notify("entry is empty", severity="warning")
+            return
+        full = f"{entry}:{ports}" if ports else entry
+        try:
+            if k in ("ip", "ip-cidr"):
+                al.parse_ip_port_entry(full)
+                kind = "ip"
+            else:
+                al.normalize_domain(entry)
+                kind = "domain"
+        except ValueError as e:
+            self.app.notify(f"invalid entry: {e}", severity="error")
+            return
+        # category: blank = catch-all (""); if non-empty and not existing, create it.
+        if cat:
+            existing = {c.name for c in al.baseline_category_files(kind)}
+            if cat not in existing:
+                try:
+                    al.create_category(cat)
+                except ValueError as e:
+                    self.app.notify(str(e), severity="error")
+                    return
+        if self.on_save:
+            self.on_save(kind, full, cat)
+        self.app.pop_screen()
 
 
 class GlobalRulesScreen(VerticalScroll):
-    DEFAULT_CSS = "GlobalRulesScreen { padding: 1 2; }"
+    DEFAULT_CSS = "GlobalRulesScreen { padding: 0 1; }"
+
+    BINDINGS = [
+        ("a", "add", "add"),
+        ("e", "edit", "edit"),
+        ("d", "delete", "delete"),
+        ("t", "toggle_kind", "toggle domain/ip"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._kind_filter = "domain"
+        self._cat_filter = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("[dim]Network Rules (global) — baseline allowlist editor (M4)[/dim]")
+        yield Static("[b]Network Rules (global)[/b] — baseline allowlist editor", id="gr-title")
+        yield Static("type: (d)omain (i)p   /:filter   a:add  e:edit  d:delete", id="gr-help", markup=False)
+        table = DataTable(id="gr-table", cursor_type="row")
+        table.add_column("ENTRY", width=30)
+        table.add_column("PORTS", width=12)
+        table.add_column("CATEGORY", width=18)
+        table.add_column("KIND", width=6)
+        yield table
+
+    def on_mount(self) -> None:
+        self.refresh_table()
+
+    def refresh_table(self) -> None:
+        table = self.query_one("#gr-table", DataTable)
+        table.clear()
+        self._rules = [r for r in al.load_baseline() if r.kind == self._kind_filter]
+        if self._cat_filter:
+            self._rules = [r for r in self._rules if r.category == self._cat_filter]
+        for r in self._rules:
+            table.add_row(r.host, r.ports or "-", r.category or "-", r.kind)
+
+    def on_key(self, event) -> None:
+        # Let the table handle its own keys when focused.
+        pass
+
+    def action_toggle_kind(self) -> None:
+        self._kind_filter = "ip" if self._kind_filter == "domain" else "domain"
+        self.refresh_table()
+        self.app.notify(f"kind: {self._kind_filter}")
+
+    # ---- actions on the table ----
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        pass  # selection only
+
+    def action_add(self) -> None:
+        def on_save(kind, full, cat):
+            al.add_baseline(cat, kind, full)
+            self.refresh_table()
+            self.app.notify("baseline rule added")
+        self.app.push_screen(GlobalRuleFormScreen(kind=self._kind_filter, on_save=on_save))
+
+    def action_edit(self) -> None:
+        table = self.query_one("#gr-table", DataTable)
+        idx = table.cursor_row
+        if idx is None or idx < 0 or idx >= len(getattr(self, "_rules", [])):
+            return
+        r = self._rules[idx]
+
+        def on_save(kind, full, cat):
+            al.edit_baseline(r.kind, r.raw, full, r.category, cat)
+            self.refresh_table()
+            self.app.notify("baseline rule updated")
+        parts = r.raw.split(":", 1)
+        self.app.push_screen(GlobalRuleFormScreen(kind=r.kind, entry=parts[0],
+                                                  ports=parts[1] if len(parts) == 2 else "",
+                                                  category=r.category, editing=True, on_save=on_save))
+
+    def action_delete(self) -> None:
+        table = self.query_one("#gr-table", DataTable)
+        idx = table.cursor_row
+        if idx is None or idx < 0 or idx >= len(getattr(self, "_rules", [])):
+            return
+        r = self._rules[idx]
+        al.delete_baseline(r.kind, r.category, r.raw)
+        self.refresh_table()
+        self.app.notify("baseline rule deleted")
