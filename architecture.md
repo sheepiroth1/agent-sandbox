@@ -195,7 +195,10 @@ Network constants (`WG_LISTEN_PORT`, `AGENT_NET_PREFIX`, `WG6_SUBNET`, `WG6_GATE
 The network policy uses two files: `allowed_domains.conf` and `allowed_ips.conf`.
 - `allowed_domains.conf` applies when the agent connects to the server by domain name.
 - `allowed_ips.conf` applies when the agent connects to the server by IP address.
-If there are entries of the same domain or network, the script merges the ports together
+If there are entries of the same domain or network, the script performs a union. 
+> [!NOTE]
+> The more permissive policy will take effect
+
 The config files use these formats
 ## Allowed_domains.conf
 ```conf

@@ -1,6 +1,7 @@
 """The agent-sandbox TUI app shell + sandbox actions."""
 from __future__ import annotations
 
+import shlex
 import subprocess
 
 from textual.app import App, ComposeResult
@@ -8,6 +9,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Static, TabbedContent, TabPane
 
 from . import state
+from . import clipboard
 from .controllers import sandbox as sbc
 from .screens.build_images import BuildImagesScreen
 from .screens.create_sandbox import CreateSandboxScreen
@@ -172,8 +174,14 @@ class AgentSandboxApp(App):
         if not argv:
             self.notify("no running container to exec into", severity="warning")
             return
-        state.write_handover(argv, row.profile.project_path)
-        self.exit()
+        # Copy the exec command to the clipboard; the user pastes it into their
+        # own console. No tty handover.
+        cmd = shlex.join(argv)
+        ok, tool = clipboard.copy_text(cmd)
+        if ok:
+            self.notify(f"copied ({tool}): {cmd}", severity="information")
+        else:
+            self.notify(f"{tool}\ncommand: {cmd}", severity="error", timeout=10)
 
     def action_info(self) -> None:
         row = self._selected()
