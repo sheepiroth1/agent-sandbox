@@ -17,7 +17,7 @@ import types
 from pathlib import Path
 
 # Importing controller.py would leave __pycache__/ in egress/gateway/scripts/,
-# which makes image-build/egress/build.sh fail (it copies files only).
+# which makes image_build/egress/build.sh fail (it copies files only).
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent

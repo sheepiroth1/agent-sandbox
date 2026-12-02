@@ -8,7 +8,7 @@ source "${SCRIPT_DIR}/../../paths.env"
 if [[ ! -f "${IMAGE_BUILD_DIR}/packages/boringtun-cli" ]]; then
     echo "ERROR: packages/boringtun-cli not found." >&2
     echo "Build it first with:" >&2
-    echo "  cd ~/agent-sandbox/image-build/boringtun-cli && ./build.sh" >&2
+    echo "  cd ~/agent-sandbox/image_build/boringtun_cli && ./build.sh" >&2
     exit 1
 fi
 
@@ -34,9 +34,9 @@ for SCRIPTS_SRC in "${GATEWAY_DIR}/scripts" "${SINGBOX_DIR}/scripts" "${WIREGUAR
     # Files only: skip folders such as __pycache__ left by running the scripts.
     find "$SCRIPTS_SRC" -maxdepth 1 -type f -exec cp {} "$SCRIPTS_DEST"/ \;
 done
-# Shared merge module lives in helper-scripts/ (not egress); copy it flat so
+# Shared merge module lives in helper_scripts/ (not egress); copy it flat so
 # controller.py / singbox_loader.py import it as a sibling in /opt/gateway/scripts/.
-cp "${AGENT_SANDBOX_ROOT}/helper-scripts/merge_allowlist.py" "$SCRIPTS_DEST"/
+cp "${AGENT_SANDBOX_ROOT}/helper_scripts/merge_allowlist.py" "$SCRIPTS_DEST"/
 rm -rf "$SCRIPTS_DEST/__pycache__"
 
 echo "[build] Building egress gateway image: ${GATEWAY_IMAGE}"

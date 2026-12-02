@@ -14,9 +14,9 @@ from types import ModuleType
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Repo-relative script paths.
-_PROJECT_IMAGE = REPO_ROOT / "helper-scripts" / "project_image.py"
+_PROJECT_IMAGE = REPO_ROOT / "helper_scripts" / "project_image.py"
 _START_SCRIPT = REPO_ROOT / "agent_sandbox_start.py"
-_MERGE_ALLOWLIST = REPO_ROOT / "helper-scripts" / "merge_allowlist.py"
+_MERGE_ALLOWLIST = REPO_ROOT / "helper_scripts" / "merge_allowlist.py"
 
 
 def _load(path: Path, name: str) -> ModuleType:
@@ -32,9 +32,9 @@ def _load(path: Path, name: str) -> ModuleType:
 
 
 def _ensure_path() -> None:
-    # agent_sandbox_start.py inserts helper-scripts/ itself on import; do it
+    # agent_sandbox_start.py inserts helper_scripts/ itself on import; do it
     # here too so project_image imports cleanly even if load order changes.
-    helper = str(REPO_ROOT / "helper-scripts")
+    helper = str(REPO_ROOT / "helper_scripts")
     import sys
     if helper not in sys.path:
         sys.path.insert(0, helper)

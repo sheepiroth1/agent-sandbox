@@ -8,7 +8,7 @@
 // everything else; the "packages" array is kept from the image.
 //
 // Per-project overrides are NOT handled here: at run time, Pi reads
-// <cwd>/.pi/settings.json (mounted from project-mounts/<id>/<harness>/.pi) and
+// <cwd>/.pi/settings.json (mounted from project_mounts/<id>/<harness>/.pi) and
 // overrides this user-level file with it. This script only sets the baseline.
 const fs = require("fs");
 const file = "/opt/pi-agent/settings.json";

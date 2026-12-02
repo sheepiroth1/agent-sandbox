@@ -8,7 +8,7 @@ from pathlib import Path
 from .. import paths, reuse
 
 REPO_ROOT = reuse.REPO_ROOT
-BUILD_SCRIPT = REPO_ROOT / "image-build" / "build_sandbox_image.py"
+BUILD_SCRIPT = REPO_ROOT / "image_build" / "build_sandbox_image.py"
 
 SANDBOX_BASE = "localhost/sandbox-base:latest"
 GATEWAY = "localhost/egress-gateway:latest"

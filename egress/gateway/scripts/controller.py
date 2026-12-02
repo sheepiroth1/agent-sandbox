@@ -15,15 +15,15 @@ import time
 from pathlib import Path
 
 # Shared allowlist merge core (parsers / loaders / union-merge / conflict
-# detection). Host path: helper-scripts/merge_allowlist.py (added to sys.path
+# detection). Host path: helper_scripts/merge_allowlist.py (added to sys.path
 # below); in the gateway container all scripts are flattened into /opt/gateway/scripts/.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-# Host layout: egress/gateway/scripts/ -> repo/helper-scripts (merge_allowlist)
+# Host layout: egress/gateway/scripts/ -> repo/helper_scripts (merge_allowlist)
 # and repo/egress/sing-box/scripts (singbox_loader).
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
-for _sub in (os.path.join(_REPO, "helper-scripts"),
+for _sub in (os.path.join(_REPO, "helper_scripts"),
              os.path.join(_REPO, "egress", "sing-box", "scripts")):
     if os.path.isdir(_sub) and _sub not in sys.path:
         sys.path.insert(0, _sub)
@@ -297,7 +297,7 @@ def setup_wireguard(agents):
 
     gateway_private_key = (WG_KEYS_DIR / "gateway.key").read_text().strip()
     if not gateway_private_key:
-        raise RuntimeError(f"{WG_KEYS_DIR / 'gateway.key'} is empty; delete it and run image-build/egress/build.sh to generate a new key")
+        raise RuntimeError(f"{WG_KEYS_DIR / 'gateway.key'} is empty; delete it and run image_build/egress/build.sh to generate a new key")
     wg_conf_lines = [
         "[Interface]",
         f"PrivateKey = {gateway_private_key}",

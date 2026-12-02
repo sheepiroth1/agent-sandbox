@@ -75,11 +75,11 @@ def is_running(container: str) -> bool:
 
 
 def require_gateway_keypair(keys_dir: Path):
-    """The gateway key is created only by image-build/egress/build.sh."""
+    """The gateway key is created only by image_build/egress/build.sh."""
     for name in ("gateway.key", "gateway.pub"):
         path = keys_dir / name
         if not (path.is_file() and path.read_text().strip()):
-            fail("egress gateway wireguard key not found. Run image-build/egress/build.sh to generate it")
+            fail("egress gateway wireguard key not found. Run image_build/egress/build.sh to generate it")
     # Also tightens key files left world-readable by older versions of these scripts.
     os.chmod(keys_dir / "gateway.key", 0o600)
 
@@ -174,7 +174,7 @@ def main() -> int:
 
     if not podman_ok("image", "exists", image):
         fail(f"container image '{image}' not found.\n"
-             "Build it with:\n  ~/agent-sandbox/image-build/egress/build.sh")
+             "Build it with:\n  ~/agent-sandbox/image_build/egress/build.sh")
 
     if is_running(container):
         log("Already running")

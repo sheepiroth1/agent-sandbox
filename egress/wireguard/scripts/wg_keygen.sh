@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints a WireGuard keypair: private key on line 1, public key on line 2.
-# Copied into the gateway image by image-build/egress/build.sh.
+# Copied into the gateway image by image_build/egress/build.sh.
 # Run with: podman run --rm --entrypoint /opt/gateway/scripts/wg_keygen.sh <gateway-image>
 set -euo pipefail
 

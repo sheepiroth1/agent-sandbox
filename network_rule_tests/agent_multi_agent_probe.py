@@ -38,7 +38,7 @@ for peer in peers:
     _record(f"reach the other agent at {peer}", False, reached, detail)
 
 # Sessions are /opt/pi-agent/sessions (Pi's agent folder, PI_CODING_AGENT_DIR),
-# from this project's <project-mounts>/<project-id>/<harness>/sessions.
+# from this project's <project_mounts>/<project-id>/<harness>/sessions.
 # Pi keeps a --<cwd>-- subfolder per working folder, so only this project's
 # working folder can appear there; other projects' state folders never do.
 home = Path(os.environ.get("HOME", ""))

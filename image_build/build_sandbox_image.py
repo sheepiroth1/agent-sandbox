@@ -2,12 +2,12 @@
 """Build the dev sandbox images: sandbox-base, a harness, a project.
 
 Layers, always in this order:
-  localhost/sandbox-base       image-build/sandbox-base/Containerfile
-  localhost/<harness>            image-build/harness-layer/<harness>/Containerfile (FROM sandbox-base)
-  project image (optional)     image-build/project-layer/<project-id>/Containerfile
+  localhost/sandbox-base       image_build/sandbox_base/Containerfile
+  localhost/<harness>            image_build/harness_layer/<harness>/Containerfile (FROM sandbox-base)
+  project image (optional)     image_build/project_layer/<project-id>/Containerfile
                                (FROM ${AGENT_IMAGE}, the --harness image)
 
-The gateway and boringtun have their own build.sh in egress/ and boringtun-cli/.
+The gateway and boringtun have their own build.sh in egress/ and boringtun_cli/.
 """
 
 import argparse
@@ -18,8 +18,8 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SANDBOX_DIR = SCRIPT_DIR.parent
-sys.path.insert(0, str(SANDBOX_DIR / "helper-scripts"))
-sys.dont_write_bytecode = True  # no __pycache__ in helper-scripts/
+sys.path.insert(0, str(SANDBOX_DIR / "helper_scripts"))
+sys.dont_write_bytecode = True  # no __pycache__ in helper_scripts/
 import project_image  # noqa: E402  (shared with agent_sandbox_start.py)
 
 
@@ -76,7 +76,7 @@ def remove_replaced(old_ids: list):
 def build_sandbox_base(env: dict, rebuild: bool):
     if not (Path(env["IMAGE_BUILD_DIR"]) / "packages" / "boringtun-cli").is_file():
         sys.exit("ERROR: packages/boringtun-cli not found. Build it first: "
-                 f"{env['IMAGE_BUILD_DIR']}/boringtun-cli/build.sh")
+                 f"{env['IMAGE_BUILD_DIR']}/boringtun_cli/build.sh")
     log(f"{'Rebuilding (no cache) ' if rebuild else ''}{env['SANDBOX_BASE_IMAGE']}")
     # --pull=newer on rebuild: also fetch a newer debian:bookworm-slim if there is one.
     subprocess.run(["podman", "build", *(["--no-cache", "--pull=newer"] if rebuild else []),
@@ -142,7 +142,7 @@ def main() -> int:
                         help="build image for the specified harness")
     parser.add_argument("--project", metavar="PROJECT",
                         help="with --harness: build sandbox-base and the harness, then the "
-                             "project's image from project-layer/PROJECT on it. PROJECT is "
+                             "project's image from project_layer/PROJECT on it. PROJECT is "
                              "a project id (listed below) or a project folder path")
     parser.add_argument("--rebuild", action="store_true",
                         help="build every image involved without the build cache, so "
