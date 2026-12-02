@@ -147,6 +147,9 @@ def read_lines(path: Path):
 
 def normalize_domain(value: str):
     value = value.strip().lower().rstrip(".")
+    if value == "*":
+        raise ValueError("Catch-all domain '*' is not allowed; list specific domains "
+                         "or '*.example.com'-style wildcards")
     wildcard = value.startswith("*.")
     if "*" in value and not wildcard:
         raise ValueError(f"Unsupported wildcard syntax: {value}")
@@ -287,6 +290,10 @@ def load_ip_port_map(path: Path):
             network, ports = parse_ip_port_entry(value)
         except ValueError as exc:
             raise ValueError(f"{path}:{line_number}: {exc}") from exc
+        if ipaddress.ip_network(network).prefixlen == 0:
+            raise ValueError(
+                f"{path}:{line_number}: catch-all network '{network}' is not allowed; "
+                f"use specific CIDRs (0.0.0.0/0 and ::/0 would allow everything)")
         if not ports:
             skip_without_ports(path, line_number, value)
             continue
@@ -344,28 +351,118 @@ def merge_ip_port_maps(baseline: dict, project: dict):
     return union_port_maps(baseline, project)
 
 
+def normalize_ip_entries(entries: dict) -> dict:
+    """Collapse adjacent/overlapping CIDRs that share the same port set.
+
+    Pure dedup/normalization — no specificity-based precedence. A rule whose
+    address space is already covered by another rule with the identical port
+    set is dropped, and contiguous CIDRs with identical ports are merged into
+    their minimal covering CIDRs. Rules with different port sets are kept
+    separate: their union is the effective allowlist for the overlap, and
+    neither overrides the other."""
+    by_ports: dict = {}
+    for network, ports in entries.items():
+        by_ports.setdefault(frozenset(ports), []).append(ipaddress.ip_network(network))
+    normalized: dict = {}
+    for ports, nets in by_ports.items():
+        for version in (4, 6):
+            version_nets = [n for n in nets if n.version == version]
+            for collapsed in ipaddress.collapse_addresses(version_nets):
+                normalized[str(collapsed)] = ports
+    return normalized
+
+
+def _fmt_domain_rule(domain, ports, kind):
+    port_spec = format_port_spec(ports)
+    label = f"*.{domain}" if kind == "suffix" else domain
+    return f"{label}:{port_spec}" if port_spec else f"{label}:(no ports)"
+
+
+def _fmt_ip_rule(network, ports):
+    port_spec = format_port_spec(ports)
+    body = f"[{network}]" if ipaddress.ip_network(network).version == 6 else network
+    return f"{body}:{port_spec}" if port_spec else f"{body}:(no ports)"
+
+
+def _ip_target_dim(network_str):
+    """'ip' for a single host (/32 or /128), 'cidr' for a network."""
+    net = ipaddress.ip_network(network_str)
+    max_prefix = 128 if net.version == 6 else 32
+    return "ip" if net.prefixlen == max_prefix else "cidr"
+
+
 def detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix,
                      base_ips, proj_ips):
-    warnings = []
-    # Dict iteration yields domain names, so the checks below work on both forms.
+    """Return a table of overlapping rule pairs as a string (one row per
+    pair), or "" if none. Columns: global, project, overlap.
+
+    The overlap column lists the dimensions that apply to the pair:
+      domain - the domain targets overlap (same exact, exact under a
+               wildcard, or the same wildcard).
+      ip     - both rules are single hosts (/32 or /128) at the same address.
+      cidr   - at least one rule is a network and the IP/CIDR ranges overlap.
+      port   - the two rules' port sets intersect (share at least one port).
+
+    Pure duplicates (same target, same ports) are reported too, surfacing as
+    `domain, port` / `cidr, port` since identical port sets intersect. Rows
+    are sorted by overlap type, then by the global rule."""
+    rows = []  # (global_str, project_str, overlap_label)
+
+    def label(target_dim, a_ports, b_ports):
+        dims = [target_dim]
+        if a_ports & b_ports:
+            dims.append("port")
+        return ", ".join(dims)
+
+    # --- domain pairs ---
+    for d in set(base_exact) & set(proj_exact):
+        rows.append((_fmt_domain_rule(d, base_exact[d], "exact"),
+                     _fmt_domain_rule(d, proj_exact[d], "exact"),
+                     label("domain", base_exact[d], proj_exact[d])))
+    for d in set(base_suffix) & set(proj_suffix):
+        rows.append((_fmt_domain_rule(d, base_suffix[d], "suffix"),
+                     _fmt_domain_rule(d, proj_suffix[d], "suffix"),
+                     label("domain", base_suffix[d], proj_suffix[d])))
     for exact in base_exact:
         for sfx in proj_suffix:
             if exact.endswith("." + sfx) or exact == sfx:
-                warnings.append(f"baseline exact '{exact}' covered by project wildcard '*.{sfx}'")
+                rows.append((_fmt_domain_rule(exact, base_exact[exact], "exact"),
+                             _fmt_domain_rule(sfx, proj_suffix[sfx], "suffix"),
+                             label("domain", base_exact[exact], proj_suffix[sfx])))
     for exact in proj_exact:
         for sfx in base_suffix:
             if exact.endswith("." + sfx) or exact == sfx:
-                warnings.append(f"project exact '{exact}' covered by baseline wildcard '*.{sfx}'")
-    for network in set(base_ips) & set(proj_ips):
-        if base_ips[network] != proj_ips[network]:
-            warnings.append(f"IP {network}: different port sets; merging with union")
-    b_nets = [ipaddress.ip_network(n) for n in base_ips]
-    p_nets = [ipaddress.ip_network(n) for n in proj_ips]
-    for bn in b_nets:
-        for pn in p_nets:
-            if str(bn) != str(pn) and bn.overlaps(pn):
-                warnings.append(f"overlapping CIDRs: baseline {bn} / project {pn}")
-    return warnings
+                rows.append((_fmt_domain_rule(sfx, base_suffix[sfx], "suffix"),
+                             _fmt_domain_rule(exact, proj_exact[exact], "exact"),
+                             label("domain", base_suffix[sfx], proj_exact[exact])))
+
+    # --- ip pairs ---
+    for net in set(base_ips) & set(proj_ips):
+        dim = _ip_target_dim(net)
+        rows.append((_fmt_ip_rule(net, base_ips[net]),
+                     _fmt_ip_rule(net, proj_ips[net]),
+                     label(dim, base_ips[net], proj_ips[net])))
+    for bn in (ipaddress.ip_network(n) for n in base_ips):
+        for pn in (ipaddress.ip_network(n) for n in proj_ips):
+            if str(bn) == str(pn):
+                continue  # same CIDR: handled above
+            if bn.overlaps(pn):
+                bs, ps = str(bn), str(pn)
+                dim = "ip" if (_ip_target_dim(bs) == "ip"
+                               and _ip_target_dim(ps) == "ip") else "cidr"
+                rows.append((_fmt_ip_rule(bs, base_ips[bs]),
+                             _fmt_ip_rule(ps, proj_ips[ps]),
+                             label(dim, base_ips[bs], proj_ips[ps])))
+
+    if not rows:
+        return ""
+    rows.sort(key=lambda r: (r[2], r[0], r[1]))
+    gw = max(len("global"), max(len(r[0]) for r in rows))
+    pw = max(len("project"), max(len(r[1]) for r in rows))
+    lines = [f"{'global'.ljust(gw)}  {'project'.ljust(pw)}  overlap"]
+    for g, p, ov in rows:
+        lines.append(f"{g.ljust(gw)}  {p.ljust(pw)}  {ov}")
+    return "\n".join(lines)
 
 
 def format_port_spec(ports):
@@ -453,10 +550,11 @@ def compile_project_policy(project):
     proj_dir = PROJECT_DIR / project
     proj_exact, proj_suffix = load_domain_dir(proj_dir)
     proj_ips = load_ip_dir(proj_dir)
-    for w in detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix, base_ips, proj_ips):
-        log.warning("Project %s: %s", project, w)
+    conflicts = detect_conflicts(base_exact, base_suffix, proj_exact, proj_suffix, base_ips, proj_ips)
+    if conflicts:
+        log.warning("Project %s: network rule conflicts:\n%s", project, conflicts)
     merged_exact, merged_suffix = merge_domain_sets(base_exact, base_suffix, proj_exact, proj_suffix)
-    merged_ips = merge_ip_port_maps(base_ips, proj_ips)
+    merged_ips = normalize_ip_entries(merge_ip_port_maps(base_ips, proj_ips))
     write_merged_output(project, merged_exact, merged_suffix, merged_ips)
     return {
         "exact_domains": merged_exact,

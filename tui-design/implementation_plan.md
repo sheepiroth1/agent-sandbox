@@ -102,23 +102,38 @@ line. Must launch with `./agent-sandbox` and show the empty shell. Smoke-test:
 container name (`<project>-<harness>-<instance>`). `enter` = start (shell out
 to `agent-sandbox-start.py` with cwd=project_path + stored flags; auto-build
 handled by the start script), then hand the terminal tty over (suspend TUI,
-run subprocess in foreground, redraw on return). `stop`/`exec`/`info` via
-podman. Lower-third start popup. `n:new` → M7. `info` → sandbox_info screen.
+run subprocess in foreground, redraw on return). `stop`/`info` via podman.
+`exec` does **not** hand the tty over: it copies the `podman exec -it
+<container> sh` command to the clipboard (`tui/clipboard.py`: `clip.exe` on
+WSL, then `xclip`/`xsel`/`wl-copy`/`pbcopy`) and notifies; the user pastes it
+into their own console. `enter` on an already-running sandbox does the same
+(copy exec command). Lower-third start popup. `n:new` → M7. `info` →
+sandbox_info screen.
 
-**M3 — Network Log tab.**
-Per selected sandbox, tail the egress log (gateway `logs/` + sing-box runtime +
-`podman logs <container>`). `DataTable`: Date / Host (IP or Domain) / Port /
-Hits / Status. Green/red. Sortable columns. Tab badge = new/unseen count
-(max 3 chars, `99+`), cleared when the tab is viewed. `/` filters the log
-frame inline.
+**M3 — Network Log tab. (IMPLEMENTATION REMOVED — pending backend)**
+The egress gateway does not yet emit a structured per-connection
+allowed/blocked log, so this tab cannot be implemented usefully. The screen
+(`screens/network_log.py`) renders a placeholder; `controllers/logs.py` is a
+stub returning no entries. Re-implementing likely requires modifying the
+egress gateway (sing-box route-logging + a structured output the TUI reads).
+Target design (once backend exists): `DataTable` Date / Host (IP or Domain) /
+Port / Hits / Status, green/red, sortable; tab badge = new/unseen count (max 3
+chars, `99+`), cleared on view; `/` filters inline. See `ui_network_log.md`.
 
 **M4 — Network Rules (per-project + global).**
 `controllers/allowlist.py`: load baseline (`allowed_domains.conf` +
 `allowed_domains.d/*.conf`, same for ips) and project sets with the reused
 parsers; compute merged view with per-entry source (`baseline`/`project`/`both`)
 + per-source category. Per-project tab: `DataTable` with SOURCE / ENTRY / PORTS
-/ CATEGORY / OVERLAP; 2-row rendering for `both` (ENTRY+PORTS visually merged,
-SOURCE+CATEGORY split) — use `DataTable` row styling or a custom render.
+/ CATEGORY / OVERLAP. When an entry exists in both sources (`both`), render the
+two rows as a **bound unit** (not visually-merged cells — `DataTable` can't
+row-span): the pair is one selection unit with a distinct bound-selection
+color; `↑`/`↓` move between units and `←`/`→` sub-select an individual rule
+within the bound (baseline sub-row faded/view-only, project sub-row editable).
+Sorting operates on units: use the **primary sub-row** (baseline, fixed
+intra-unit order) as the unit's sort key for the chosen column, so bounds
+never split across the table (see `ui_network_rule_per_project.md` "Sorting
+bound units").
 Baseline rows faded; add/edit/delete project-only via a new-page form (`type`
 domain/ip/ip-cidr; `overlap:` with type, `-` when none; never blocks). Global
 tab: baseline-only editor; `CATEGORY` searchable dropdown (blank=catch-all,
@@ -163,11 +178,12 @@ consistent keybar per screen, `esc` semantics, help (`?`).
 
 ## 4. Notes / decisions
 
-- **TTY handover** for `enter`/`exec`/create: the TUI must suspend its
+- **TTY handover** for `enter`/create (start): the TUI must suspend its
   alternate screen, run the subprocess attached to the real tty, then restore.
   Textual: use `app.run_screen` exit + `subprocess.run` in foreground, or
   `os.system` after `app.stop`/suspend. Verify the start script's `-i -t`
-  tty detection still works when invoked this way.
+  tty detection still works when invoked this way. (`exec` does **not** hand
+  over — it copies the command to the clipboard; see M2.)
 - **Profile cache location**: `~/.config/agent-sandbox/sandboxes.json` (XDG) is
   cleaner than inside the repo; pick one and document. Key entries by
   `project_identity(path)[1]`.
