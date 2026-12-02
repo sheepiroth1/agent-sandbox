@@ -13,49 +13,90 @@ from ..controllers import images as imgc
 
 
 class BuildLogScreen(ModalScreen):
-    """Popup that streams a build subprocess's output."""
+    """Popup that streams one or more build subprocesses in sequence.
+
+    Pass a list of jobs (each an argv). Single build -> one job. "rebuild all
+    stale" -> many jobs, run in order. `esc` terminates the current build and
+    skips the rest, then closes the popup.
+    """
 
     DEFAULT_CSS = """
     BuildLogScreen { align: center bottom; }
-    BuildLogScreen VerticalScroll { width: 90; height: 16; border: round $primary; padding: 0 1; }
+    BuildLogScreen VerticalScroll { width: 90; height: 18; border: round cyan; padding: 0 1; }
     """
 
-    def __init__(self, argv: list[str]) -> None:
+    def __init__(self, jobs: list[list[str]], title: str = "BUILD LOG") -> None:
         super().__init__()
-        self._argv = argv
+        self._jobs = jobs
+        self._title = title
+        self._proc: asyncio.subprocess.Process | None = None
+        self._abort = False
 
     def compose(self) -> ComposeResult:
         with VerticalScroll() as v:
-            v.border_title = "BUILD LOG"
+            v.border_title = self._title
             yield RichLog(id="bl-log")
             yield Static("[dim]esc: cancel / close[/dim]")
 
-    def on_mount(self) -> None:
-        self.run_worker(self._stream(), exclusive=True)
-
-    async def _stream(self) -> None:
-        log = self.query_one("#bl-log", RichLog)
-        log.write(" ".join(self._argv))
+    def _write(self, msg: str) -> None:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *self._argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-        except Exception as e:
-            log.write(f"[red]failed to start: {e}[/red]")
-            return
-        self._proc = proc
-        assert proc.stdout is not None
-        async for line in proc.stdout:
-            log.write(line.decode(errors="replace").rstrip())
-        await proc.wait()
-        log.write(f"[dim]exit {proc.returncode}[/dim]")
+            self.query_one("#bl-log", RichLog).write(msg)
+        except Exception:
+            pass
+
+    def on_mount(self) -> None:
+        self.run_worker(self._stream_all(), exclusive=True)
+
+    async def _stream_all(self) -> None:
+        total = len(self._jobs)
+        for i, argv in enumerate(self._jobs, 1):
+            if self._abort:
+                self._write("[yellow]cancelled — remaining jobs skipped[/yellow]")
+                break
+            self._write(f"[b]job {i}/{total}[/b]: " + " ".join(argv))
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
+            except Exception as e:
+                self._write(f"[red]failed to start: {e}[/red]")
+                continue
+            self._proc = proc
+            assert proc.stdout is not None
+            try:
+                async for line in proc.stdout:
+                    if self._abort:
+                        break
+                    self._write(line.decode(errors="replace").rstrip())
+            except Exception as e:
+                self._write(f"[red]stream error: {e}[/red]")
+            if self._abort:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            await proc.wait()
+            if proc.returncode == 0:
+                self._write("[dim]ok[/dim]")
+            else:
+                self._write(f"[red]exit {proc.returncode}[/red]")
+            self._proc = None
+            if self._abort:
+                self._write("[yellow]cancelled — remaining jobs skipped[/yellow]")
+                break
+        self._write("[dim]done[/dim]")
+        try:
+            self.app.query_one(BuildImagesScreen).refresh_table()
+        except Exception:
+            pass
 
     def on_key(self, event) -> None:
         if event.key == "escape":
-            proc = getattr(self, "_proc", None)
-            if proc and proc.returncode is None:
+            self._abort = True
+            proc = self._proc
+            if proc is not None and proc.returncode is None:
                 try:
                     proc.terminate()
                 except Exception:
@@ -68,22 +109,27 @@ class ConfirmScreen(ModalScreen):
 
     DEFAULT_CSS = """
     ConfirmScreen { align: center middle; }
-    ConfirmScreen VerticalScroll { width: 70; height: auto; max-height: 80%; border: round $warning; padding: 1 2; }
+    ConfirmScreen VerticalScroll { width: 70; height: auto; max-height: 80%; border: round yellow; padding: 1 2; }
     """
 
-    def __init__(self, title: str, affected: list[str], on_confirm) -> None:
+    def __init__(self, title: str, affected: list[str], on_confirm,
+                 header: str = "This affects these child images:",
+                 footer: str = "They will be marked stale until rebuilt.") -> None:
         super().__init__()
         self._title = title
         self._affected = affected
         self._on_confirm = on_confirm
+        self._header = header
+        self._footer = footer
 
     def compose(self) -> ComposeResult:
         with VerticalScroll() as v:
             v.border_title = self._title
-            yield Label("This affects these child images:")
+            yield Label(self._header)
             for a in self._affected:
                 yield Label(f"  - {a}")
-            yield Label("They will be marked stale until rebuilt.")
+            if self._footer:
+                yield Label(self._footer)
             yield Label("")
             yield Label("[b]y[/b]: yes    [b]n[/b]/esc: no")
 
@@ -93,6 +139,14 @@ class ConfirmScreen(ModalScreen):
             self._on_confirm()
         elif event.key in ("n", "escape"):
             self.app.pop_screen()
+
+
+def _order_for_queue(refs: list[str]) -> list[str]:
+    """Dependency order: agent-base -> harness (:latest) -> project images."""
+    return sorted(refs, key=lambda r: (
+        0 if "agent-base" in r else 1 if r.endswith(":latest") else 2,
+        r,
+    ))
 
 
 class BuildImagesScreen(VerticalScroll):
@@ -123,7 +177,11 @@ class BuildImagesScreen(VerticalScroll):
         table.clear()
         self._rows = imgc.inventory()
         for r in self._rows:
-            state = "[green]current[/green]" if r.state == "current" else ("[red]stale[/red]" if r.state == "stale" else "[red]missing[/red]")
+            state = (
+                "[green]current[/green]" if r.state == "current"
+                else "[red]stale[/red]" if r.state == "stale"
+                else "[red]missing[/red]"
+            )
             table.add_row(r.name, state, r.size, r.built, r.section)
 
     def _selected(self) -> imgc.ImageRow | None:
@@ -139,7 +197,7 @@ class BuildImagesScreen(VerticalScroll):
         if argv is None:
             self.app.notify("no build command for this image", severity="warning")
             return
-        self.app.push_screen(BuildLogScreen(argv))
+        self.app.push_screen(BuildLogScreen([argv], title=f"{'REBUILD' if rebuild else 'BUILD'} - {ref}"))
 
     def action_build(self) -> None:
         row = self._selected()
@@ -169,20 +227,32 @@ class BuildImagesScreen(VerticalScroll):
     def action_rebuild_all_stale(self) -> None:
         stale = [r.name for r in getattr(self, "_rows", []) if r.state == "stale"]
         if not stale:
-            self.app.notify("no stale images")
+            self.app.notify("no stale images", severity="information")
             return
-        # Confirm once with the full affected set.
+        ordered = _order_for_queue(stale)
         self.app.push_screen(ConfirmScreen(
-            "rebuild all stale", stale,
-            lambda: self._rebuild_all(stale),
+            "rebuild all stale",
+            ordered,
+            lambda: self._rebuild_all(ordered),
+            header="These stale images will be rebuilt, in order:",
+            footer="Each builds in sequence; esc cancels the remainder.",
         ))
 
     def _rebuild_all(self, refs: list[str]) -> None:
-        # Rebuild in order: agent-base first, then harness, then projects.
-        ordered = sorted(refs, key=lambda r: (0 if "agent-base" in r else 1 if r.endswith(":latest") else 2, r))
-        self.app.push_screen(BuildLogScreen(
-            ["echo", "rebuild all stale (sequential): " + ", ".join(ordered)]
-        ))
+        jobs: list[list[str]] = []
+        skipped: list[str] = []
+        for ref in refs:
+            argv = imgc.build_argv(ref, rebuild=True)
+            if argv is None:
+                skipped.append(ref)
+            else:
+                jobs.append(argv)
+        if not jobs:
+            self.app.notify("no rebuildable stale images", severity="warning")
+            return
+        if skipped:
+            self.app.notify(f"skipped (no build command): {', '.join(skipped)}", severity="warning")
+        self.app.push_screen(BuildLogScreen(jobs, title="REBUILD ALL STALE"))
 
     def action_view_log(self) -> None:
-        self.app.notify("no build log yet — run a build (b/r)", severity="information")
+        self.app.notify("run a build (b/r/R) to open the log", severity="information")

@@ -125,16 +125,17 @@ chars, `99+`), cleared on view; `/` filters inline. See `ui_network_log.md`.
 `allowed_domains.d/*.conf`, same for ips) and project sets with the reused
 parsers; compute merged view with per-entry source (`baseline`/`project`/`both`)
 + per-source category. Per-project tab: `DataTable` with SOURCE / ENTRY / PORTS
-/ CATEGORY / OVERLAP. When an entry exists in both sources (`both`), render the
-two rows as a **bound unit** (not visually-merged cells — `DataTable` can't
-row-span): the pair is one selection unit with a distinct bound-selection
-color; `↑`/`↓` move between units and `←`/`→` sub-select an individual rule
-within the bound (baseline sub-row faded/view-only, project sub-row editable).
-Sorting operates on units: use the **primary sub-row** (baseline, fixed
-intra-unit order) as the unit's sort key for the chosen column, so bounds
-never split across the table (see `ui_network_rule_per_project.md` "Sorting
-bound units").
-Baseline rows faded; add/edit/delete project-only via a new-page form (`type`
+/ CATEGORY / OVERLAP. Group **overlapping** rules into **collapsable bound
+units**: the most-permissive rule (superset — wildcard over exact, broader
+CIDR, all-ports over specific) is the unit's representative. Collapsed shows
+only the superset with a `>` gutter arrow and uses it as the sort key; `→`
+expands to show member rows (also sorted by the active column); `←` collapses.
+A leading gutter column holds the arrow (`>`/`v`/blank) so columns stay
+aligned. Sorting orders units by their superset's value in the chosen column;
+expanded members are intra-sorted by the same column; a bound never splits
+across the table. add/edit/delete apply to **project rows only**. See
+`ui_network_rule_per_project.md` §1 "Sorting collapsable bound units".
+Baseline rows faded. add/edit/delete project-only via a new-page form (`type`
 domain/ip/ip-cidr; `overlap:` with type, `-` when none; never blocks). Global
 tab: baseline-only editor; `CATEGORY` searchable dropdown (blank=catch-all,
 typing new name creates `.d/<name>.conf` + `.d/ips/<name>.conf`, refuse

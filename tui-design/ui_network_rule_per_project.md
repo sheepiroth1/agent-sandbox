@@ -20,6 +20,10 @@ and deleting applies to **project rows only**; baseline rows are view-only
 - the `parsed:` line in the add form is removed.
 - **no extra elements**: no `effective for this sandbox: … domains/IPs` tally
   line — only what is asked for.
+- **collapsable bound units**: overlapping rules group into a bound; collapsed
+  shows the **most-permissive (superset)** rule with a `>` arrow and uses it as
+  the sort key; `→` expands to show members (also sorted by the active column),
+  `←` collapses back. A gutter column keeps alignment (see §1).
 
 ---
 
@@ -34,37 +38,27 @@ pass.)
 
 ---
 
-## 1. Resting layout — merged view with bound 2-row entries
+## 1. Resting layout — collapsable bound units
 
-When the **same entry** (same host + ports) exists in both baseline and project,
-the two rows are **kept separate but bound together as a single unit** for
-selection and sorting (no visually-merged cells — Textual `DataTable` cannot
-row-span). The bound is shown with a distinct **bound selection color**
-(different from single-entry rows). Within a bound, the user **sub-selects**
-each individual rule (the baseline sub-row is faded/view-only; the project
-sub-row is editable). Single-source entries are ordinary one-row units.
+Rules that **overlap** form a **bound unit**: one rule is the **superset**
+(the most permissive — a wildcard over an exact host, a broader CIDR, an
+all-ports over specific ports). The unit is **collapsible**:
 
-```
-+----------------------------------------------------------------------------+
-| Agent Sandbox                                       gateway: running        |
-+----------------------------------------------------------------------------+
-| [Sandboxes]*   [Network Rules (global)]   [Build & Images]                 |
-+-----------------------------------+--------------------------------------------+
-| [Sandbox]                         |  Network Log (7)   * Network Rules (9)  Mounts
-|                                   |                                            |
-| STATUS  PROJECT           HARNESS |  source: [All v]   type: [All v]          |
-| ▶       photo_merge       pi      |                                            |
-| ■       unknown_traf      pi      |  SOURCE    ENTRY                  PORTS    CATEGORY       OVERLAP
-|                                   |  ---------------------------------------------------------------
-|                                   |  baseline   *.exa.ai               443      ai-services     -
-|                                   |  baseline   *.openai.com           443      ai-services     -
-|                                   |  baseline   *.github.com           443      code-containers -
-|                                   |  ┌ baseline   api.github.com         443      code-containers -   ┐ bound (2 rows)
-|                                   |  └ project                                                         ┘ sub-selectable
-|                                   |  project   raw.githubusercontent.com 443   -               domain
-|   stop   exec   remove  info      |  baseline   @wsl-host              11434    -               -
-|-----------------------------------|                                            |
-|   + New Sandbox                   |                                            |
+- **Collapsed (default):** only the **most-permissive (superset)** rule is
+  shown, prefixed with a `>` arrow. The superset's value in the active sort
+  column is the unit's sort key for the whole table.
+- **`→` expands** the bound: the member rules appear below, each on its own
+  row, **also sorted by the selected column**. The arrow becomes `v`. The user
+  cycles through the members with `↑`/`↓`.
+- **`←` collapses** the bound again; `↑`/`↓` return to cycling through the
+  main table (unit to unit).
+
+A leading **gutter column** holds the arrow (`>` collapsed / `v` expanded / blank
+for single-entry rows) so the rest of the columns stay aligned. Single-entry
+rows have a blank gutter and behave as ordinary rows.
+
+Within an expanded bound, the **project** sub-rows are editable; **baseline**
+sub-rows are faded/view-only (edit them on the global tab).
 
 ```
 +----------------------------------------------------------------------------+
@@ -76,15 +70,16 @@ sub-row is editable). Single-source entries are ordinary one-row units.
 |                                   |                                            |
 | STATUS  PROJECT           HARNESS |  source: [All v]   type: [All v]          |
 | ▶       photo_merge       pi      |                                            |
-| ■       unknown_traf      pi      |  SOURCE    ENTRY                  PORTS    CATEGORY       OVERLAP
-|                                   |  ---------------------------------------------------------------
-|                                   |  baseline   *.exa.ai               443      ai-services     -
-|                                   |  baseline   *.openai.com           443      ai-services     -
-|                                   |  baseline   *.github.com           443      code-containers -
-|                                   |  baseline   api.github.com         443      code-containers -   <- merged entry
-|                                   |  project                                                        <- (row 2)
-|                                   |  project   raw.githubusercontent.com 443   -               domain
-|   stop   exec   remove  info      |  baseline   @wsl-host              11434    -               -
+| ■       unknown_traf      pi      |    SOURCE   ENTRY                  PORTS   CATEGORY       OVERLAP
+|                                   |    ------------------------------------------------------------
+|                                   |        baseline   *.exa.ai               443    ai-services     -
+|                                   |        baseline   *.openai.com           443    ai-services     -
+|                                   |    >   baseline   *.github.com           443    code-containers -     <- collapsed bound (superset)
+|                                   |        project   raw.githubusercontent.com 443 -               domain
+|                                   |    v   baseline   *.docker.com            443    code-containers -     <- expanded bound
+|                                   |        project   registry-1.docker.io    443    -               domain
+|                                   |        baseline   @wsl-host              11434  -               -
+|   stop   exec   remove  info      |                                            |
 |-----------------------------------|                                            |
 |   + New Sandbox                   |                                            |
 +-----------------------------------+--------------------------------------------+
@@ -93,53 +88,31 @@ sub-row is editable). Single-source entries are ordinary one-row units.
 +----------------------------------------------------------------------------+
 ```
 
-Reading the bound 2-row unit for `api.github.com:443`:
-- Two physical rows: `baseline` (sub-row 1) + `project` (sub-row 2), same
-  ENTRY/PORTS, different SOURCE/CATEGORY/OVERLAP.
-- The pair is one **selection unit**: highlighting either sub-row highlights
-  the whole bound in a **bound selection color** (distinct from single-row
-  selection). `↑`/`↓` move between units (baseline→project within the bound, or
-  to the next unit).
-- Within a bound, `←`/`→` (or a second `↑`/`↓` pass) **sub-selects** an
-  individual rule so `e`/`d` act on just that sub-row. The baseline sub-row is
-  faded/view-only; only the project sub-row is editable here.
+Reading the collapsed `*.github.com` bound: the wildcard is the superset (it
+covers any project exact like `api.github.com`), so it is the row shown and the
+sort key. Press `→` to expand and see the exact-host members beneath, sorted by
+the active column.
 
-The `project` sub-row of a bound is editable; the `baseline` sub-row is faded
-and not editable from this tab. Pure `baseline` rows (single-source) are also
-faded; `e`/`d` on them pops a hint: *edit baseline in Network Rules (global)
-tab — press `g`*.
+### Sorting collapsable bound units
 
-### Sorting bound units
+Sorting operates on **units**, never splitting a bound across the table.
 
-Sorting operates on **units**, not rows. For a given sort column the unit has
-one key; rows inside a bound stay together (the bound never splits across the
-table). Two approaches:
+- **Collapsed unit** sorts by its **superset** row's value in the chosen column
+  (the most-permissive rule — the one already shown). This is the natural key
+  because the superset is the representative rule.
+- **Expanded unit**: the member rows inside the bound are **also sorted by the
+  selected column** (intra-unit sort), and the unit as a whole still occupies
+  one contiguous block, positioned by its superset's value. So the table sort
+  orders units by their superset; the intra-bound sort orders members within
+  each block by the same column.
+- "Most permissive = superset" is determined by: wildcard > exact; larger CIDR
+  > smaller; all-ports > a port set; more ports > fewer. Ties (e.g. the same
+  entry in both baseline and project — identical host+ports) pick baseline as
+  the representative (stable/shared layer).
 
-- **Primary-sub-row key (simpler).** Each bound has a deterministic intra-unit
-  order (baseline before project). The unit's sort key = that primary
-  sub-row's value in the chosen column. Shared columns (ENTRY, PORTS) are
-  identical across sub-rows so the key is unambiguous; per-sub-row columns
-  (SOURCE, CATEGORY, OVERLAP) use the primary sub-row's value. This is your
-  "use the first row as the sorting criteria for the whole table" idea, with
-  "first row" = the primary sub-row in a fixed intra-unit order.
-- **Sort-within-bound then first-row key (your wording).** Apply the sort to
-  the sub-rows inside the bound first (so the two rows have a defined order for
-  that column), then use the now-first sub-row's value as the unit's key for
-  the table. This makes the intra-unit order depend on the sort column (e.g.
-  sorting by CATEGORY puts the sub-row with the smaller category first), which
-  changes which sub-row is "primary" per sort. More dynamic, slightly more
-  complex to render consistently.
-
-Recommendation: **primary-sub-row key** — simpler, the bound's visual order
-stays stable (baseline on top, project below) regardless of sort column, and
-sorting still groups same-host pairs as one unit. The intra-unit order only
-flips if the user explicitly sorts by SOURCE and wants project-first, which can
-be a toggle rather than automatic.
-
-Open question for you: when sorting by a per-sub-row column (CATEGORY /
-OVERLAP), should the unit's key be the **baseline** sub-row's value or the
-**project** sub-row's (the editable one)? Default suggestion: baseline, since
-it's the stable/shared layer.
+This matches your idea: the most-permissive rule is the visible row and the
+sort key for the table; expanding reveals the rest, also sorted by the chosen
+column; `→`/`←` expand/collapse and cycle.
 
 ---
 

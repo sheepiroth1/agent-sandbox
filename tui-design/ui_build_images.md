@@ -124,9 +124,12 @@ and to `rebuild` on a harness image (affects its project images).
 ## 4. Action: `R` rebuild all stale
 
 Rebuilds every image currently `stale`, in dependency order (agent-base →
-harness → projects). If any stale image has children, the confirmation dialog
-lists the full affected set once (not per-image). The BUILD LOG popup shows
-each build in sequence.
+harness → projects). One confirmation dialog lists the stale set in build
+order. On `y`, each `build-sandbox-image.py` runs **in sequence**, streaming
+into one BUILD LOG popup (`job 1/N`, `job 2/N`, …). `esc` terminates the
+current build and **skips the remainder**. On completion the inventory
+refreshes. Images with no build command (e.g. `egress-gateway`, built via
+`egress/build.sh`) are skipped with a notice.
 
 ---
 
