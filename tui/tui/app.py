@@ -118,6 +118,10 @@ class AgentSandboxApp(App):
         if active == "tab-netlog":
             ml.query_one(NetworkLog).filter(needle)
             return
+        if active == "tab-mounts":
+            from .screens.mounts import MountsTable
+            ml.query_one(MountsTable).filter(needle)
+            return
         # Default: filter the sandbox list.
         needle_l = needle.lower()
         table = ml.sandbox_list.query_one("#sandbox-table")
