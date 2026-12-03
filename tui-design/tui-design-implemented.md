@@ -863,9 +863,15 @@ last started. Esc closes.
 Fields: project folder (`Input`), harness (`Select` from `imgc.list_harnesses()`
 or `["pi"]`), `Checkbox` egress-gateway (default on), `Checkbox` ipv6 (off).
 Enter → validate dir exists + `reuse.inside_sandbox_dir(p, paths.env())` guard;
-`state.register(path, harness, {"ipv6", "bypass_egress": not egress})`;
-`state.update_last_started`; `state.write_handover(start_argv, project_path)`;
-`app.exit()` (exit 42 → wrapper runs handover then relaunches TUI).
+`state.register(path, harness, {"ipv6", "bypass_egress": not egress})`.
+
+**Python TUI:** `state.update_last_started`; `state.write_handover(start_argv,
+project_path)`; `app.exit()` (exit 42 → wrapper runs handover then relaunches).
+
+**Go port (deliberate change):** create-sandbox does **not** hand over. It
+copies the start command to the clipboard (same path as `enter:start` /
+`e:exec`), notifies, refreshes the sandbox list, and the TUI stays running.
+There is no `handover.sh` and no exit-42 in the Go port.
 
 ---
 
@@ -927,10 +933,14 @@ bar). In Textual this needed: form modal calls `self.dismiss()` (not
     [--ipv6] [--bypass-egress]`. If already running → copy exec instead.
   - exec: `podman exec -it <name> sh`.
 - **`D:remove`** stops + `podman rm -f` + `state.remove`; confirms first.
-- **Create sandbox** uses the **handover** path: writes `handover.sh` (cd + exec
-  argv, mode 0700) and `app.exit()` returns exit code 42; the `__main__`
+- **Create sandbox (Python TUI):** handover path — writes `handover.sh` (cd +
+  exec argv, mode 0700) and `app.exit()` returns exit code 42; the `__main__`
   wrapper detects `state.HANDOVER_FILE.exists()` and returns 42 so the outer
   wrapper runs it in the foreground then relaunches the TUI.
+- **Create sandbox (Go port):** clipboard path — copies the start command
+  (`cd '<project_path>' && python3 '<START_SCRIPT>' --harness <h> [--ipv6]
+  [--bypass-egress]`) to the clipboard, notifies, refreshes the list, and stays
+  running. No `handover.sh`, no exit 42.
 
 ---
 

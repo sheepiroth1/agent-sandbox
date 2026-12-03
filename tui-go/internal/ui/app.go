@@ -55,7 +55,6 @@ type reloadRowsMsg struct{}
 type actionResultMsg struct{ text string; severity string }
 type buildLogLineMsg struct{ line string }
 type buildLogDoneMsg struct{ ok bool }
-type createDoneMsg struct{ prof state.Profile }
 
 // Model is the root Bubble Tea model.
 type Model struct {
@@ -81,7 +80,6 @@ type Model struct {
 	notifyAt time.Time
 
 	quitting bool
-	exitCode int
 }
 
 // NewModel constructs the root model.
@@ -163,10 +161,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.build.refresh(m)
 		}
 		return m, nil
-	case createDoneMsg:
-		m.exitCode = 42
-		m.quitting = true
-		return m, tea.Quit
 	case tea.MouseMsg:
 		if len(m.overlays) > 0 {
 			return m, m.updateOverlay(msg)
@@ -821,8 +815,5 @@ func (m *Model) syncRightPanes() {
 	m.rules.setProject(m, pid)
 	m.mounts.setProfile(m, pid)
 }
-
-// ExitCode reports the process exit code (42 for handover).
-func (m *Model) ExitCode() int { return m.exitCode }
 
 var _ = clipboard.Copy

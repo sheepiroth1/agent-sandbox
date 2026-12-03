@@ -115,12 +115,6 @@ func StartArgv(prof state.Profile) []string {
 	return argv
 }
 
-// Start writes the handover (cwd = project_path) and updates last_started.
-func Start(prof state.Profile) {
-	state.UpdateLastStarted(prof.ID)
-	_ = state.WriteHandover(StartArgv(prof), prof.ProjectPath)
-}
-
 // ExecArgv returns podman exec -it <container> sh, or nil if no container.
 func ExecArgv(prof state.Profile) []string {
 	_, name, _ := lookup(prof)
