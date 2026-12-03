@@ -14,7 +14,7 @@ from . import clipboard
 from .controllers import sandbox as sbc
 from .screens.build_images import BuildImagesScreen
 from .screens.create_sandbox import CreateSandboxScreen
-from .screens.main_layout import MainLayout, RightPane, _row_cells
+from .screens.main_layout import MainLayout, RightPane, _row_cells, _row_height
 from .screens.network_log import NetworkLog
 from .screens.network_rule_global import GlobalRulesScreen
 from .screens.overlays import SearchOverlay, CommandOverlay, HelpOverlay
@@ -46,6 +46,7 @@ class AgentSandboxApp(App):
         ("n", "new_sandbox", "new"),
         ("r", "refresh", "refresh"),
         ("?", "help", "help"),
+        ("escape", "back", "back"),
         ("ctrl+c", "quit", "quit"),
     ]
 
@@ -124,6 +125,30 @@ class AgentSandboxApp(App):
             kb.set_left("enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh")
 
     # ---- focus helpers ----
+    def action_back(self) -> None:
+        """`esc` (global): move focus to the parent tab bar. Modal screens
+        (forms/overlays/confirm) handle their own escape (close), so this only
+        fires when no modal is open."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        # Inside the right pane but not on its tab bar -> right-pane tab bar.
+        try:
+            rp = self.query_one(MainLayout).query_one(RightPane)
+            rp_tabs = rp.query_one("Tabs")
+        except Exception:
+            rp_tabs = None
+        if rp_tabs is not None and self._focused_within(rp) and self.focused is not rp_tabs:
+            rp_tabs.focus()
+            return
+        # Otherwise -> top tab bar (unless already there).
+        try:
+            tabs = self.query_one("#top-tabs", TabbedContent).query_one("Tabs")
+        except Exception:
+            return
+        if self.focused is tabs:
+            return
+        tabs.focus()
+
     def _focused_within(self, widget) -> bool:
         f = self.focused
         if not f:
@@ -287,7 +312,7 @@ class AgentSandboxApp(App):
             if needle_l else rows
         )
         for r in ml.sandbox_list._rows:
-            table.add_row(*_row_cells(r))
+            table.add_row(*_row_cells(r), height=_row_height(r))
         self._focus_table()
 
     # ---- sandbox actions ----
@@ -416,7 +441,7 @@ class AgentSandboxApp(App):
             table.add_row("", "[dim]no sandboxes — press n[/dim]", "")
             return
         for r in rows:
-            table.add_row(*_row_cells(r))
+            table.add_row(*_row_cells(r), height=_row_height(r))
         try:
             if cur is not None and 0 <= cur < len(rows):
                 table.move_cursor(row=cur)

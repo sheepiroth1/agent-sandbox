@@ -103,8 +103,7 @@ class GlobalRulesScreen(VerticalScroll):
         self._cat_filter = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Network Rules (Global)[/b] — baseline allowlist editor", id="gr-title")
-        yield Static("type: (d)omain (i)p   /:filter   a:add  e:edit  d:delete", id="gr-help", markup=False)
+        yield Static("[b]Network Rules (Global)[/b]", id="gr-title")
         table = NavigableDataTable(id="gr-table", cursor_type="row")
         table.add_column("ENTRY", width=30)
         table.add_column("PORTS", width=12)
@@ -114,9 +113,13 @@ class GlobalRulesScreen(VerticalScroll):
 
     def on_mount(self) -> None:
         self.refresh_table()
-        # UP at the top row returns focus to the top tab bar.
+        # UP/LEFT/RIGHT at an edge return focus to the top tab bar (this table
+        # has no left/right actions of its own, so those arrows navigate).
         try:
-            self.query_one("#gr-table", NavigableDataTable).on_up = lambda: self.app._focus_top_tabs()
+            t = self.query_one("#gr-table", NavigableDataTable)
+            t.on_up = lambda: self.app._focus_top_tabs()
+            t.on_left = lambda: self.app._focus_top_tabs()
+            t.on_right = lambda: self.app._focus_top_tabs()
         except Exception:
             pass
 

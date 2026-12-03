@@ -13,7 +13,7 @@ from textual.widgets import Static
 
 # Fixed common hints always shown on the far right (no ?:help — the `?` key
 # still opens the help overlay, it just isn't advertised in the bar).
-_COMMON = "ctrl-c:exit  /:search  ::cmd"
+_COMMON = "ctrl-c:exit  /:search  ::cmd  esc:back"
 
 
 class KeyBar(Horizontal):

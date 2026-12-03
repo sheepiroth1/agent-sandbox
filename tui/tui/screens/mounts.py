@@ -17,9 +17,10 @@ class MountsTable(NavigableDataTable):
         self._needle = ""
 
     def on_mount(self) -> None:
-        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT) so the
-        # user can switch sub-tabs or exit to the sandbox.
+        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
+        # so the user can switch sub-tabs or exit to the sandbox.
         self.on_left = lambda: self.app._focus_right_pane()
+        self.on_right = lambda: self.app._focus_right_pane()
         self.on_up = lambda: self.app._focus_right_pane()
         self.add_column("CONTAINER PATH", width=32)
         self.add_column("HOST SOURCE", width=34)
