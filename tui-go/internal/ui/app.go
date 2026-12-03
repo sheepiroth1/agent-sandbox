@@ -202,30 +202,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
-	// Header click → sort, when a table is focused or the mouse is over the table area.
-	// Translate mouse coords to the active table's local (x, y).
-	ty, tx := m.tableOrigin()
-	localY := msg.Y - ty
-	localX := msg.X - tx
-	if localY == 0 { // header row
-		if key := m.activeTable().HeaderClick(localX, localY); key != "" {
-			return m.sortBy(key)
-		}
+	// Header click → sort. Each table records its header's screen origin +
+	// column x-ranges during Render, so a click maps directly to a column.
+	if key := m.activeTable().ClickSort(msg.X, msg.Y); key != "" {
+		return m.sortBy(key)
 	}
 	return nil
-}
-
-func (m *Model) tableOrigin() (x, y int) {
-	// top bar(1) + tabbar(1) = 2; sandboxes adds sub-tab bar(1)
-	y = 2
-	if m.topTab == tabSandboxes {
-		y = 3 // + sub-tab bar
-		x = 52
-		if m.rightTab == rtNetlog || m.focus == focusSandboxList {
-			x = 2
-		}
-	}
-	return x, y
 }
 
 func (m *Model) sortBy(key string) tea.Cmd {
@@ -233,9 +215,11 @@ func (m *Model) sortBy(key string) tea.Cmd {
 	case tabSandboxes:
 		if m.rightTab == rtRules {
 			m.rules.sortBy(key)
+			m.rules.render(m)
 		}
 	case tabGlobal:
 		m.global.sortBy(key)
+		m.global.render(m)
 	case tabBuild:
 		// not sortable
 	}
@@ -448,8 +432,11 @@ func (m *Model) View() string {
 	case tabSandboxes:
 		body = m.renderSandboxesBody()
 	case tabGlobal:
+		// top bar(1) + tab bar(1) + section title(1) = y=3; table flush left.
+		m.global.table.SetOrigin(0, 3)
 		body = m.global.View(m.width, m.tableViewHeight())
 	case tabBuild:
+		m.build.table.SetOrigin(0, 3)
 		body = m.build.View(m.width, m.tableViewHeight())
 	}
 	keybar := m.renderKeyBar()
@@ -463,14 +450,17 @@ func (m *Model) View() string {
 	return out
 }
 
+var activeTabStyle = lipgloss.NewStyle().Bold(true).Background(cCyan).Foreground(cBlack)
+var inactiveTabStyle = lipgloss.NewStyle().Foreground(cDim)
+
 func (m *Model) renderTabBar() string {
 	var parts []string
 	for i, name := range topTabNames {
 		s := " " + name + " "
 		if topTab(i) == m.topTab {
-			s = fg(stBold.Render(s), cCyan)
+			s = activeTabStyle.Render(s)
 		} else {
-			s = stDim.Render(s)
+			s = inactiveTabStyle.Render(s)
 		}
 		parts = append(parts, s)
 	}
@@ -490,8 +480,12 @@ func (m *Model) renderSandboxesBody() string {
 	case rtNetlog:
 		content = lipgloss.NewStyle().Foreground(cGrey).Padding(0, 1).Render("Network Log — pending backend support.")
 	case rtRules:
+		// right pane starts after the sandbox box (leftW) + 1 space; header at
+		// top bar(1)+tab bar(1)+sub-tab bar(1) = y=3.
+		m.rules.table.SetOrigin(leftW+1, 3)
 		content = m.rules.View(m.width-leftW-2, m.tableViewHeight()-1)
 	case rtMounts:
+		m.mounts.table.SetOrigin(leftW+1, 3)
 		content = m.mounts.View(m.width-leftW-2, m.tableViewHeight()-1)
 	}
 	right := lipgloss.JoinVertical(lipgloss.Left, subTabs, content)
@@ -503,9 +497,9 @@ func (m *Model) renderRightTabBar() string {
 	for i, name := range rightTabNames {
 		s := " " + name + " "
 		if rightTab(i) == m.rightTab {
-			s = fg(stBold.Render(s), cCyan)
+			s = activeTabStyle.Render(s)
 		} else {
-			s = stDim.Render(s)
+			s = inactiveTabStyle.Render(s)
 		}
 		parts = append(parts, s)
 	}
