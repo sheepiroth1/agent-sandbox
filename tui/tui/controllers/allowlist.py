@@ -116,6 +116,21 @@ def bounds_for(project_id: str) -> list[Bound]:
     return out
 
 
+def file_for(rule: Rule) -> str:
+    """The .conf file a rule came from (relative to its rules dir), for the
+    FILE column. Baseline catch-all -> the main file; baseline category ->
+    ``allowed_<kind>.d/<category>.conf``; project -> ``allowed_<kind>.conf``."""
+    if rule.kind == "domain":
+        main, ddir = "allowed_domains.conf", "allowed_domains.d"
+    else:
+        main, ddir = "allowed_ips.conf", "allowed_ips.d"
+    if rule.source == "project":
+        return main
+    if rule.category:
+        return f"{ddir}/{rule.category}.conf"
+    return main
+
+
 def overlap_for(rule: Rule, all_rules: list[Rule]) -> str:
     """Overlap type(s) of `rule` vs the others: 'domain', 'port', 'ip', or '-'.
     Derived presentation logic over rules that came from the CLI (not truth)."""

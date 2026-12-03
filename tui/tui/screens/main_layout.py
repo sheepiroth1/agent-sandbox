@@ -11,7 +11,7 @@ import textwrap
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import DataTable, Static, TabbedContent, TabPane
+from textual.widgets import DataTable, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
 from ..widgets.navigable_table import NavigableDataTable
@@ -176,7 +176,6 @@ class MainLayout(Horizontal):
     MainLayout { height: 1fr; }
     MainLayout > VerticalScroll { width: 50; }
     MainLayout > TabbedContent { width: 1fr; }
-    #nl-header { height: 1; color: grey; }
     #nl-table { height: 1fr; }
     """
 
@@ -184,13 +183,10 @@ class MainLayout(Horizontal):
         yield SandboxList()
         with RightPane():
             with TabPane("Network Log", id="tab-netlog"):
-                yield Static("Network Log", id="nl-header")
                 yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
-                yield Static("Network Rules — merged baseline ∪ project", id="rules-header")
                 yield NetworkRules()
             with TabPane("Mounts", id="tab-mounts"):
-                yield Static("Mounts — container bind mounts + symlinks", id="mounts-header")
                 yield MountsTable()
 
     @property
