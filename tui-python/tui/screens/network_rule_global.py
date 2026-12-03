@@ -7,6 +7,7 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Label, Select, Static
 
 from ..controllers import allowlist as al
+from ..sorting import SortEngine, SortKey, apply_header_labels, header_click
 from ..widgets.navigable_table import NavigableDataTable
 
 
@@ -94,14 +95,22 @@ class GlobalRulesScreen(VerticalScroll):
         ("a", "add", "add"),
         ("e", "edit", "edit"),
         ("d", "delete", "delete"),
+        ("s", "sort_popup", "sort"),
     ]
+    _SORT_COLS = ["ENTRY", "PORTS", "FILE"]
 
     def __init__(self) -> None:
         super().__init__()
         self._cat_filter = ""
         self._needle = ""
-        self._sort_col = "ENTRY"
-        self._sort_rev = False
+        self._sort = SortEngine(
+            extractors={
+                "ENTRY": lambda r: r.host.lower(),
+                "PORTS": lambda r: r.ports or "",
+                "FILE": lambda r: al.file_for(r).lower(),
+            },
+            keys=[SortKey("ENTRY")],
+        )
 
     # (key, kind, base_width[, weight]) — ENTRY + CATEGORY fill the screen.
     _COL_SPECS = [
@@ -168,23 +177,14 @@ class GlobalRulesScreen(VerticalScroll):
         return self._KIND_COLOR.get(r.kind, "white")
 
     def _sort_rules(self, rules: list) -> list:
-        col, rev = self._sort_col, self._sort_rev
-
-        def key(r):
-            if col == "PORTS":
-                v = r.ports or ""
-            elif col == "FILE":
-                v = al.file_for(r)
-            else:
-                v = r.host
-            return (r.kind != "domain", v.lower() if isinstance(v, str) else v)
-
-        return sorted(rules, key=key, reverse=rev)
+        # Domains first, then IPs; within each, every sort column by priority.
+        return sorted(rules, key=lambda r: (r.kind != "domain",) + self._sort.key(r))
 
     def refresh_table(self) -> None:
         from ..textutil import wrap_cell
         table = self.query_one("#gr-table", DataTable)
         cur = table.cursor_row
+        apply_header_labels(table, self._sort, self._SORT_COLS)
         table.clear()
         rules = al.load_baseline()
         if self._cat_filter:
@@ -232,14 +232,17 @@ class GlobalRulesScreen(VerticalScroll):
         if event.column_key is None:
             return
         key = str(event.column_key.value)
-        if key not in ("ENTRY", "PORTS", "FILE"):
+        if key not in self._SORT_COLS:
             return
-        if self._sort_col == key:
-            self._sort_rev = not self._sort_rev
-        else:
-            self._sort_col = key
-            self._sort_rev = False
+        t = self.query_one("#gr-table", NavigableDataTable)
+        header_click(self._sort, key, getattr(t, "_click_mod", False))
         self.refresh_table()
+
+    def action_sort_popup(self) -> None:
+        from .sort_popup import SortScreen
+        self.app.push_screen(SortScreen(self._sort, self._SORT_COLS,
+                                        on_change=self.refresh_table),
+                             callback=self._refocus_table)
 
     def on_key(self, event) -> None:
         # Let the table handle its own keys when focused.

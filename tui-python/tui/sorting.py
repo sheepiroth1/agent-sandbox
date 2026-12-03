@@ -77,6 +77,42 @@ class SortEngine(Generic[T]):
         else:
             self.keys.insert(0, SortKey(column, False))
 
+    def cycle(self, column: str) -> None:
+        """Multi-column toggle used by the sort popup / modifier-click:
+        off → asc (appended as the lowest priority) → desc → off."""
+        existing = next((k for k in self.keys if k.column == column), None)
+        if existing is None:
+            self.keys.append(SortKey(column, False))
+        elif not existing.descending:
+            existing.descending = True
+        else:
+            self.keys.remove(existing)
+
+    def move(self, column: str, delta: int) -> None:
+        """Change a sort column's priority (delta -1 = higher, +1 = lower)."""
+        idx = next((i for i, k in enumerate(self.keys) if k.column == column), None)
+        if idx is None:
+            return
+        new = max(0, min(len(self.keys) - 1, idx + delta))
+        if new != idx:
+            self.keys.insert(new, self.keys.pop(idx))
+
+    def priority(self, column: str) -> int | None:
+        """1-based priority of `column`, or None if not sorted on."""
+        for i, k in enumerate(self.keys):
+            if k.column == column:
+                return i + 1
+        return None
+
+    def indicator(self, column: str) -> str:
+        """Header suffix: ' ▲' / ' ▼', plus the priority number when sorting
+        on more than one column (e.g. ' ▲1', ' ▼2'). '' if not sorted."""
+        k = next((k for k in self.keys if k.column == column), None)
+        if k is None:
+            return ""
+        arrow = "▼" if k.descending else "▲"
+        return f" {arrow}{self.priority(column)}" if len(self.keys) > 1 else f" {arrow}"
+
     def remove(self, column: str) -> None:
         """Drop a column from the sort entirely."""
         self.keys = [k for k in self.keys if k.column != column]
@@ -110,3 +146,30 @@ class SortEngine(Generic[T]):
 
     def sort(self, items: list[T]) -> list[T]:
         return sorted(items, key=self.key)
+
+
+def apply_header_labels(table, engine: SortEngine, columns: list[str]) -> None:
+    """Show the sort direction (+ priority when multi-column) in a DataTable's
+    column headers, e.g. 'ENTRY ▲1'  'PORTS ▼2'."""
+    from rich.text import Text
+    changed = False
+    for col in columns:
+        c = table.columns.get(col)
+        if c is None:
+            continue
+        label = col + engine.indicator(col)
+        if str(c.label) != label:
+            c.label = Text(label)
+            changed = True
+    if changed:
+        table._require_update_dimensions = True
+        table.refresh()
+
+
+def header_click(engine: SortEngine, column: str, modifier: bool) -> None:
+    """Header click: plain = single-column sort (toggle asc/desc);
+    shift/ctrl-click = add/cycle the column as a lower-priority sort key."""
+    if modifier:
+        engine.cycle(column)
+    else:
+        engine.click(column)

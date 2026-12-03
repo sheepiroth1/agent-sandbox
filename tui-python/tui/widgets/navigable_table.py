@@ -34,6 +34,14 @@ class NavigableDataTable(DataTable):
         # arrow always hands focus outward.
         return True
 
+    _click_mod = False
+
+    async def _on_click(self, event: events.Click) -> None:
+        # HeaderSelected carries no modifiers; remember them for its handler
+        # (shift/ctrl-click on a header = add as a lower-priority sort column).
+        self._click_mod = bool(event.shift or event.ctrl or event.meta)
+        await super()._on_click(event)
+
     async def _on_key(self, event: events.Key) -> None:
         key = event.key
         handler = {
