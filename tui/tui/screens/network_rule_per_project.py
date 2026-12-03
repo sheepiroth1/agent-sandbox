@@ -149,7 +149,7 @@ class RuleFormScreen(ModalScreen):
 
     def on_key(self, event) -> None:
         if event.key == "escape":
-            self.app.pop_screen()
+            self.dismiss()
         elif event.key == "enter":
             self._save()
 
@@ -170,7 +170,7 @@ class RuleFormScreen(ModalScreen):
         kind = "ip" if k in ("ip", "ip-cidr") else "domain"
         if self.on_save:
             self.on_save(kind, full)
-        self.app.pop_screen()
+        self.dismiss()
 
 
 class NetworkRules(NavigableDataTable):
@@ -403,6 +403,14 @@ class NetworkRules(NavigableDataTable):
 
     # ---- CRUD (project rows only) ----
 
+    def _refocus(self, result=None) -> None:
+        def _do():
+            try:
+                self.focus()
+            except Exception:
+                pass
+        self.app.call_after_refresh(_do)
+
     def action_add_rule(self) -> None:
         if not self._project_id:
             self.app.notify("select a sandbox first", severity="warning")
@@ -413,12 +421,13 @@ class NetworkRules(NavigableDataTable):
             self.refresh_rules()
             self.app.notify("rule added")
 
-        self.app.push_screen(RuleFormScreen(self._project_id, on_save=on_save))
+        self.app.push_screen(RuleFormScreen(self._project_id, on_save=on_save),
+                             callback=self._refocus)
 
     def action_edit_rule(self) -> None:
         r = self.selected_rule()
         if r is None or r.source != "project":
-            self.app.notify("only project rows are editable here (press g for global)",
+            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
                             severity="warning")
             return
         kind = r.kind
@@ -433,12 +442,13 @@ class NetworkRules(NavigableDataTable):
             self.app.notify("rule updated")
 
         self.app.push_screen(RuleFormScreen(self._project_id, kind=kind, entry=entry,
-                                            ports=ports, editing=True, on_save=on_save))
+                                            ports=ports, editing=True, on_save=on_save),
+                             callback=self._refocus)
 
     def action_delete_rule(self) -> None:
         r = self.selected_rule()
         if r is None or r.source != "project":
-            self.app.notify("only project rows are editable here (press g for global)",
+            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
                             severity="warning")
             return
         al.delete_project(self._project_id, r.kind, r.raw)
