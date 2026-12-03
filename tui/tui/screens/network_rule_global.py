@@ -105,9 +105,9 @@ class GlobalRulesScreen(VerticalScroll):
     def compose(self) -> ComposeResult:
         yield Static("[b]Network Rules (Global)[/b]", id="gr-title")
         table = NavigableDataTable(id="gr-table", cursor_type="row")
-        table.add_column("ENTRY", width=30)
+        table.add_column("ENTRY", width=28)
         table.add_column("PORTS", width=12)
-        table.add_column("CATEGORY", width=18)
+        table.add_column("CATEGORY", width=20)
         table.add_column("KIND", width=6)
         yield table
 
@@ -124,13 +124,17 @@ class GlobalRulesScreen(VerticalScroll):
             pass
 
     def refresh_table(self) -> None:
+        from ..textutil import wrap_cell
         table = self.query_one("#gr-table", DataTable)
         table.clear()
         self._rules = [r for r in al.load_baseline() if r.kind == self._kind_filter]
         if self._cat_filter:
             self._rules = [r for r in self._rules if r.category == self._cat_filter]
         for r in self._rules:
-            table.add_row(r.host, r.ports or "-", r.category or "-", r.kind)
+            entry = wrap_cell(r.host, 28)
+            cat = wrap_cell(r.category or "-", 20)
+            height = max(entry.count("\n") + 1, cat.count("\n") + 1, 1)
+            table.add_row(entry, r.ports or "-", cat, r.kind, height=height)
 
     def on_key(self, event) -> None:
         # Let the table handle its own keys when focused.

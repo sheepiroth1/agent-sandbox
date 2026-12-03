@@ -16,10 +16,44 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Label, Static
 
 from ..controllers import allowlist as al
+from ..textutil import wrap_cell, wrap_lines
 from ..widgets.navigable_table import NavigableDataTable
 
 
-COLS = ["SOURCE", "ENTRY", "PORTS", "CATEGORY"]
+COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
+
+
+def _wrap_host(host: str, width: int, highlight: str = "") -> str:
+    """Wrap a host/cidr to ``width`` breaking at dots (cleaner than mid-token
+    hard breaks). If ``highlight`` is set and ``host`` ends with it, the common
+    suffix is underlined so expanded members show what they share."""
+    text = str(host)
+    if len(text) <= width:
+        lines = [text]
+    else:
+        # Break at dot boundaries (keep the trailing dot on the upper line).
+        parts = text.split(".")
+        lines, cur = [], ""
+        for i, p in enumerate(parts):
+            piece = p + ("." if i < len(parts) - 1 else "")
+            if not cur or len(cur) + len(piece) <= width:
+                cur += piece
+            else:
+                lines.append(cur)
+                cur = piece
+        if cur:
+            lines.append(cur)
+    out = []
+    for ln in lines:
+        if len(ln) <= width:
+            out.append(ln)
+        else:
+            out.extend(wrap_lines(ln, width))
+    rendered = "\n".join(out)
+    if highlight and rendered.endswith(highlight):
+        rendered = rendered[: -len(highlight)] + f"[u]{highlight}[/u]"
+    return rendered
+_COL_W = {"arrow": 1, "SOURCE": 9, "ENTRY": 24, "PORTS": 10, "FILE": 22}
 
 
 @dataclass
@@ -36,8 +70,8 @@ def _col_value(r: al.Rule, col: str, all_rules: list[al.Rule]) -> str:
         return r.host
     if col == "PORTS":
         return r.ports or ""
-    if col == "CATEGORY":
-        return r.category or ""
+    if col == "FILE":
+        return al.file_for(r)
     return ""
 
 
@@ -160,11 +194,11 @@ class NetworkRules(NavigableDataTable):
         self.on_left = lambda: self.app._focus_right_pane()
         self.on_right = lambda: self.app._focus_right_pane()
         self.on_up = lambda: self.app._focus_right_pane()
-        self.add_column(" ", width=1, key="arrow")
-        self.add_column("SOURCE", width=9, key="SOURCE")
-        self.add_column("ENTRY", width=26, key="ENTRY")
-        self.add_column("PORTS", width=10, key="PORTS")
-        self.add_column("CATEGORY", width=14, key="CATEGORY")
+        self.add_column(" ", width=_COL_W["arrow"], key="arrow")
+        self.add_column("SOURCE", width=_COL_W["SOURCE"], key="SOURCE")
+        self.add_column("ENTRY", width=_COL_W["ENTRY"], key="ENTRY")
+        self.add_column("PORTS", width=_COL_W["PORTS"], key="PORTS")
+        self.add_column("FILE", width=_COL_W["FILE"], key="FILE")
 
     def set_project(self, project_id: str) -> None:
         # No-op when the project hasn't changed — avoids the render →
@@ -213,6 +247,9 @@ class NetworkRules(NavigableDataTable):
                     reverse=rev,
                 )
                 n = len(members)
+                # Common portion = the superset's base (without the *. prefix),
+                # underlined in each member so the linkage is visible.
+                highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
                 for i, r in enumerate(members):
                     # Folder-tree connectors so expanded members read as a group.
                     if i == 0:
@@ -221,7 +258,7 @@ class NetworkRules(NavigableDataTable):
                         arrow = "└"
                     else:
                         arrow = "│"
-                    self._add_row(bi, b, r, arrow, all_rules)
+                    self._add_row(bi, b, r, arrow, all_rules, highlight=highlight)
                     if keep_bound == bi and i == 0:
                         target_row = len(self._row_map) - 1
             else:
@@ -238,10 +275,12 @@ class NetworkRules(NavigableDataTable):
                 self.cursor_row = target_row
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
-                 all_rules: list[al.Rule]) -> None:
+                 all_rules: list[al.Rule], highlight: str = "") -> None:
         src = "[dim]baseline[/dim]" if r.source == "baseline" else "project"
-        cat = r.category or "-"
-        self.add_row(arrow, src, r.host, r.ports or "-", cat)
+        entry = _wrap_host(r.host, _COL_W["ENTRY"], highlight=highlight)
+        file_cell = wrap_cell(al.file_for(r), _COL_W["FILE"])
+        height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
+        self.add_row(arrow, src, entry, r.ports or "-", file_cell, height=height)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
 
     # ---- selection / navigation ----
