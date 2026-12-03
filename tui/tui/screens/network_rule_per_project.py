@@ -31,8 +31,10 @@ from ..textutil import wrap_lines
 # alignment across levels isn't possible; columns within each row stay aligned).
 COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
 _COL_W = {"SOURCE": 9, "ENTRY": 24, "PORTS": 10, "FILE": 18}
-# Tree reserves ~2 cells for its expand icon; the header pads to match.
-_TREE_PAD = 2
+# Tree reserves ~3 cells for its expand icon; the header pads to match, and
+# top-level single-bound leaves (which get no glyph) are prefixed so their
+# columns align with parent (multi-bound) rows.
+_TREE_PAD = 3
 
 
 def _col_value(r: al.Rule, col: str) -> str:
@@ -47,35 +49,31 @@ def _col_value(r: al.Rule, col: str) -> str:
     return ""
 
 
-def _wrap_host(host: str, width: int, highlight: str = "") -> str:
-    """Wrap a host to ``width`` breaking at dots; bold the trailing
-    ``highlight`` (the bound's common suffix) so the linkage reads."""
+def _wrap_host_lines(host: str, width: int) -> list[str]:
+    """Wrap a host to ``width`` breaking at dots (cleaner than mid-token hard
+    breaks). Returns plain lines — markup/bold is applied later via Text
+    segments, not embedded in the string."""
     text = str(host)
     if len(text) <= width:
-        lines = [text]
-    else:
-        parts = text.split(".")
-        lines, cur = [], ""
-        for i, p in enumerate(parts):
-            piece = p + ("." if i < len(parts) - 1 else "")
-            if not cur or len(cur) + len(piece) <= width:
-                cur += piece
-            else:
-                lines.append(cur)
-                cur = piece
-        if cur:
+        return [text]
+    parts = text.split(".")
+    lines, cur = [], ""
+    for i, p in enumerate(parts):
+        piece = p + ("." if i < len(parts) - 1 else "")
+        if not cur or len(cur) + len(piece) <= width:
+            cur += piece
+        else:
             lines.append(cur)
-        out = []
-        for ln in lines:
-            if len(ln) <= width:
-                out.append(ln)
-            else:
-                out.extend(wrap_lines(ln, width))
-        lines = out
-    rendered = "\n".join(lines)
-    if highlight and rendered.endswith(highlight):
-        rendered = rendered[: -len(highlight)] + f"[bold]{highlight}[/bold]"
-    return rendered
+            cur = piece
+    if cur:
+        lines.append(cur)
+    out = []
+    for ln in lines:
+        if len(ln) <= width:
+            out.append(ln)
+        else:
+            out.extend(wrap_lines(ln, width))
+    return out or [""]
 
 
 @dataclass
@@ -111,6 +109,22 @@ class _Hdr(Static):
         self.post_message(self.SortClicked(self.column, bool(getattr(event, "shift", False))))
 
 
+class _RulesTree(Tree):
+    """Tree whose LEFT/RIGHT hand focus to the right-pane tab bar (it has no
+    horizontal action of its own). UP/DOWN stay on the tree; `esc` exits
+    globally."""
+
+    async def _on_key(self, event) -> None:
+        if event.key in ("left", "right"):
+            try:
+                self.app._focus_right_pane()
+            except Exception:
+                pass
+            event.stop(); event.prevent_default()
+            return
+        await super()._on_key(event)
+
+
 class NetworkRules(Vertical):
     """Per-project merged allowlist as a sortable, collapsable Tree."""
 
@@ -139,10 +153,14 @@ class NetworkRules(Vertical):
     # ---- compose ----
     def compose(self) -> ComposeResult:
         with Horizontal(id="rules-header"):
-            yield Static(" " * _TREE_PAD)
+            pad = Static(" " * _TREE_PAD)
+            pad.styles.width = _TREE_PAD
+            yield pad
             for c in COLS:
-                yield _Hdr(c, _COL_W[c])
-        yield Tree("rules", id="rules-tree")
+                h = _Hdr(c, _COL_W[c])
+                h.styles.width = _COL_W[c]
+                yield h
+        yield _RulesTree("rules", id="rules-tree")
 
     def on_mount(self) -> None:
         tree = self.query_one("#rules-tree", Tree)
@@ -150,27 +168,8 @@ class NetworkRules(Vertical):
         tree.show_guides = False
         tree.guide_depth = 0   # children align with parents → columns stay aligned
         tree.auto_expand = False
-        # Arrow-edge navigation: LEFT exits to the right-pane tab bar.
         tree.focus()
-        self._install_tree_nav()
-
-    def _install_tree_nav(self) -> None:
-        """Make LEFT on the tree hand focus to the right-pane tab bar (UP is left
-        to the tree's own cursor navigation; `esc` exits globally)."""
-        tree = self.query_one("#rules-tree", Tree)
-        orig_on_key = type(tree)._on_key
-
-        async def _on_key(event):
-            if event.key == "left":
-                try:
-                    self.app._focus_right_pane()
-                except Exception:
-                    pass
-                event.stop(); event.prevent_default()
-                return
-            await orig_on_key(tree, event)
-
-        tree._on_key = _on_key
+        self.call_after_refresh(self._refresh_header)
 
     # ---- data ----
     def set_project(self, project_id: str) -> None:
@@ -189,17 +188,32 @@ class NetworkRules(Vertical):
 
     # ---- rendering ----
     def _row_label(self, r: al.Rule, highlight: str = "", dim: bool = False) -> Text:
-        style = "dim" if dim else ""
-        segs = []
+        """Build a padded, multi-column Text label. The bound's common suffix
+        (``highlight``) is bolded via a Text segment style — never embedded as
+        ``[bold]`` markup, which Text.assemble would render literally."""
+        base = "dim" if dim else ""
+        bold = "bold " + base if base else "bold"
+        segs: list[tuple[str, str]] = []
         for c in COLS:
             w = _COL_W[c]
             if c == "ENTRY":
-                val = _wrap_host(r.host, w, highlight=highlight)
+                lines = _wrap_host_lines(r.host, w)
             else:
-                val = _col_value(r, c)
-            # pad each line to the column width
-            padded = "\n".join(ln.ljust(w) for ln in val.split("\n"))
-            segs.append((padded, style) if style else (padded, ""))
+                v = _col_value(r, c)
+                lines = [v] if len(v) <= w else wrap_lines(v, w)
+            for i, ln in enumerate(lines):
+                if i > 0:
+                    segs.append(("\n", base))
+                padded = ln.ljust(w)
+                # Bold the trailing common suffix on ENTRY lines.
+                if highlight and c == "ENTRY" and padded.rstrip().endswith(highlight):
+                    stripped = padded.rstrip()
+                    cut = len(stripped) - len(highlight)
+                    segs.append((stripped[:cut], base))
+                    segs.append((highlight, bold))
+                    segs.append((" " * (w - len(stripped)), base))
+                else:
+                    segs.append((padded, base))
         return Text.assemble(*segs)
 
     def _rebuild(self) -> None:
@@ -226,8 +240,11 @@ class NetworkRules(Vertical):
                 if keep_bound == i:
                     target_node = node
             else:
-                node = root.add_leaf(self._row_label(b.superset),
-                                     data=_NodeData(b.superset, i))
+                # Single-bound leaf: prefix with the glyph-width so its columns
+                # align with multi-bound parent rows (which the tree indents by
+                # the toggle glyph).
+                label = Text.assemble((" " * _TREE_PAD, ""), self._row_label(b.superset))
+                node = root.add_leaf(label, data=_NodeData(b.superset, i))
                 if keep_bound == i:
                     target_node = node
         root.expand()
