@@ -193,6 +193,11 @@ class NetworkRules(NavigableDataTable):
         self._sort_col = "ENTRY"
         self._sort_rev = False
         self._rendering = False  # re-entrancy guard for refresh_rules → render
+        self._row_heights: list[int] = []
+        # (prev_scroll, reveal_top, reveal_bottom) applied once the table has
+        # recomputed its dimensions after a re-render (see _update_dimensions).
+        self._pending_scroll: tuple[float, int, int] | None = None
+        self._fit_w: int | None = None
 
     def on_mount(self) -> None:
         # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
@@ -223,8 +228,11 @@ class NetworkRules(NavigableDataTable):
         """Size dynamic columns (ENTRY, FILE) to fill the right pane."""
         from ..textutil import fit_columns
         w = self.size.width
-        if not w:
+        if not w or w == self._fit_w:
+            # Width unchanged: Resize also fires when only the virtual (content)
+            # size changes, e.g. after expanding a bound — don't re-render then.
             return
+        self._fit_w = w
         fit_columns(self, w, _COL_SPECS)
         if self._project_id:
             self._render(keep_bound=self._current_bound_idx())
@@ -260,7 +268,42 @@ class NetworkRules(NavigableDataTable):
     def _all_rules(self) -> list[al.Rule]:
         return [r for b in self._bounds for r in b.members]
 
-    def _render(self, keep_bound: int | None = None) -> None:
+    # ---- scroll preservation ----
+    # DataTable.clear() zeroes BOTH scroll_y and scroll_target_y, and the mouse
+    # wheel scrolls relative to scroll_target_y — so restoring only scroll_y
+    # made the first wheel tick jump to the top. New row dimensions (and so
+    # max_scroll_y) are only computed later, in _update_dimensions on idle, so
+    # the restore happens there; the cursor's own auto-scroll is suppressed
+    # until then.
+
+    def _scroll_cursor_into_view(self, animate: bool = False) -> None:
+        # getattr: DataTable.__init__ calls this before our __init__ body runs.
+        if getattr(self, "_pending_scroll", None) is not None:
+            return
+        super()._scroll_cursor_into_view(animate)
+
+    def _update_dimensions(self, new_rows) -> None:
+        super()._update_dimensions(new_rows)
+        if self._pending_scroll is None:
+            return
+        prev, top, bottom = self._pending_scroll
+        self._pending_scroll = None
+        header = self.header_height if self.show_header else 0
+        view = max(self.scrollable_content_region.height - header, 1)
+        y = prev
+        if bottom > y + view:   # reveal the block's end (e.g. all expanded rows)
+            y = bottom - view
+        if top < y:             # ...but never push its first row off the top
+            y = top
+        self.scroll_target_y = y
+        self.scroll_y = y
+
+    def _render(self, keep_bound: int | None = None, reveal_bound: bool = False) -> None:
+        """Rebuild rows. The viewport stays where it was; it only moves the
+        minimum needed to show the cursor row — or, with ``reveal_bound``, the
+        whole bound under the cursor (used on expand)."""
+        prev_scroll = self.scroll_y
+        self._row_heights = []
         all_rules = self._all_rules()
         rev = self._sort_rev
         # Order units by their superset's value in the active sort column.
@@ -296,10 +339,17 @@ class NetworkRules(NavigableDataTable):
         if target_row is None:
             target_row = 0
         if self._row_map:
-            try:
-                self.move_cursor(row=target_row)
-            except Exception:
-                self.cursor_row = target_row
+            offs = [0]
+            for h in self._row_heights:
+                offs.append(offs[-1] + h)
+            top = offs[target_row]
+            end = target_row + 1
+            if reveal_bound:
+                bi = self._row_map[target_row].bound_idx
+                while end < len(self._row_map) and self._row_map[end].bound_idx == bi:
+                    end += 1
+            self._pending_scroll = (prev_scroll, top, offs[end])
+            self.move_cursor(row=target_row, scroll=False)
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
                  all_rules: list[al.Rule], highlight: str = "",
@@ -323,6 +373,7 @@ class NetworkRules(NavigableDataTable):
             ports = r.ports or "-"
         height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
         self.add_row(arrow, src, entry, ports, file_cell, height=height)
+        self._row_heights.append(height)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
 
     # ---- selection / navigation ----
@@ -349,7 +400,7 @@ class NetworkRules(NavigableDataTable):
         if not b.is_multi or b.id in self._expanded:
             return
         self._expanded.add(b.id)
-        self._render(keep_bound=dr.bound_idx)
+        self._render(keep_bound=dr.bound_idx, reveal_bound=True)
 
     def action_collapse(self) -> None:
         dr = self._current_row()
@@ -369,11 +420,12 @@ class NetworkRules(NavigableDataTable):
         b = self._bounds[dr.bound_idx]
         if not b.is_multi:
             return
-        if b.id in self._expanded:
-            self._expanded.discard(b.id)
-        else:
+        expanding = b.id not in self._expanded
+        if expanding:
             self._expanded.add(b.id)
-        self._render(keep_bound=dr.bound_idx)
+        else:
+            self._expanded.discard(b.id)
+        self._render(keep_bound=dr.bound_idx, reveal_bound=expanding)
 
     def action_toggle_all(self) -> None:
         """`A`: expand all multi-bounds if any are collapsed, else collapse all."""

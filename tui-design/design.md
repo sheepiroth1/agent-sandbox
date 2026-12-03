@@ -181,20 +181,31 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
 **Expand/collapse/sort must NOT shift the viewport.** The user keeps their
 eye-line; expanded rows below the fold are reached by scrolling.
 
-Three things conspired to break this in Textual's DataTable:
-1. `DataTable.clear()` resets `scroll_y` to 0.
+Four things conspired to break this in Textual's DataTable:
+1. `DataTable.clear()` resets `scroll_y` **and `scroll_target_y`** to 0.
 2. `move_cursor(scroll=True)` (the default) auto-scrolls to the cursor.
 3. `move_cursor(scroll=False)` **still** triggers the `cursor_coordinate` watcher,
    which schedules an **async** `_scroll_cursor_into_view` — this fires *after*
    the user wheel-scrolls, yanking the view back to the top.
 
-**The fix:**
-- Save `scroll_y` before `clear()`.
-- Call `move_cursor(row=target, scroll=False)`.
-- Override `_scroll_cursor_into_view` with a suppress flag set during `_render`
-  and cleared via `call_after_refresh` (so it runs after the async auto-scroll
-  would have fired).
-- Restore `scroll_y` after `move_cursor`.
+4. **The mouse wheel scrolls relative to `scroll_target_y`**, not `scroll_y`.
+   This was the real cause of "expand, then wheel → jumps to top": earlier fixes
+   restored only `scroll_y`, so the view *looked* right (and headless tests that
+   checked `scroll_y` passed) but the first wheel tick computed `0 + 3`.
+
+Also: `Resize` fires when only the *virtual* size changes (e.g. after expand),
+so `on_resize` must skip re-rendering when the width hasn't changed.
+
+**The fix (implemented):**
+- Save `scroll_y` before `clear()`; record the rows to reveal.
+- `move_cursor(row=target, scroll=False)`; override `_scroll_cursor_into_view`
+  to no-op while a restore is pending.
+- Override `_update_dimensions` (runs on idle, when the new `max_scroll_y` is
+  known) and set **both** `scroll_target_y` and `scroll_y` there.
+- Target = previous scroll, moved the minimum needed so the cursor row — or, on
+  **expand, the whole bound** — is visible (never pushing its first row off the
+  top). Expanding a row at the bottom edge scrolls just enough to show all its
+  members; expanding one with room below doesn't move the view.
 
 In a Ratatui port, a custom widget has full control over scroll state, so this
 is straightforward — just don't auto-scroll on expand, and preserve the scroll
@@ -357,9 +368,16 @@ scroll natively and would be the right choice.
 
 ## 14. Pitfalls log (framework-specific, for the Ratatui port)
 
-- **DataTable.clear() resets scroll_y** — save/restore around re-renders.
+- **DataTable.clear() resets scroll_y AND scroll_target_y** — restore both; the
+  wheel scrolls from `scroll_target_y`.
 - **move_cursor auto-scrolls async** even with `scroll=False` (via the
   cursor_coordinate watcher) — suppress `_scroll_cursor_into_view`.
+- **Row dimensions update on idle** — restore scroll in `_update_dimensions`,
+  otherwise `max_scroll_y` is stale and the value gets clamped.
+- **Resize fires on virtual-size changes** — guard re-render on width change.
+- **Never run podman on the UI thread / in on_resize** — hidden tabs resize when
+  shown; Build & Images ran ~2s of podman calls on every tab switch. Load in a
+  worker with one `podman images --format json`; resize re-renders the cache.
 - **DataTable doesn't auto-grow row height for `\n`** — pass `height=` to `add_row`.
 - **Tree strips newlines + trailing whitespace** — can't wrap or gap via labels.
 - **App-level modal guard** — `screen is not self` is always true; use
@@ -382,5 +400,5 @@ scroll natively and would be the right choice.
 - The live feel of arrow navigation at every edge.
 - Real container-status auto-refresh preserving the cursor row and not stealing
   focus while typing in a form.
-- Wheel-scroll after expand/collapse in a real terminal (the async auto-scroll
-  was the recurring culprit; now suppressed).
+- Wheel-scroll after expand/collapse in a real terminal (root cause was
+  `scroll_target_y`; verified headless by posting real MouseScroll events).
