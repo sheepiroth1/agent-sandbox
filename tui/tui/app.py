@@ -70,16 +70,12 @@ class AgentSandboxApp(App):
     def on_mount(self) -> None:
         # Default focus on the sandbox table so action keys work.
         self._focus_table()
-        # Immediate SYNC first paint so the gateway status is visible right
-        # away (~50ms), then the async worker + interval take over.
-        # NOTE on `podman events`: rootless `podman events --format json
-        # --filter type=container` was tried under WSL; it returns immediately
-        # with no stream and is fragile to tail/debounce from the UI loop, so we
-        # keep a short poll (status @ 2s, gateway @ 1s) as the reliable path.
+        # Only the container-status poll runs in the background (2s). The
+        # gateway indicator is painted once on launch and refreshed after the
+        # TUI actions that can change it (start/stop/restart via :command, the
+        # `r` refresh key) — no periodic gateway poll, so no stale-data churn.
         self._refresh_gateway()
-        self._refresh_gateway_async()
         self._refresh_status()
-        self.set_interval(1.0, self._refresh_gateway_async)
         self.set_interval(2.0, self._refresh_status)
         self._update_keybar_for_focus()
 
