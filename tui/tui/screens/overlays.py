@@ -17,7 +17,7 @@ _HELP = """[b]Sandboxes[/b]
   enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh
 
 [b]Global rules[/b]
-  a:add  e:edit  d:delete   ([cyan]domain[/cyan] / [medium_purple1]ip[/medium_purple1] by colour)
+  a:add  e:edit  d:delete  (click a heading to sort)
 
 [b]Build[/b]
   b:build  r:rebuild  R:rebuild-all  l:log

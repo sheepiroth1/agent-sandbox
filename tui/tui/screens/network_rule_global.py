@@ -53,7 +53,7 @@ class GlobalRuleFormScreen(ModalScreen):
 
     def on_key(self, event) -> None:
         if event.key == "escape":
-            self.app.pop_screen()
+            self.dismiss()
         elif event.key == "enter":
             self._save()
 
@@ -84,7 +84,7 @@ class GlobalRuleFormScreen(ModalScreen):
                     return
         if self.on_save:
             self.on_save(kind, full, cat)
-        self.app.pop_screen()
+        self.dismiss()
 
 
 class GlobalRulesScreen(VerticalScroll):
@@ -99,12 +99,14 @@ class GlobalRulesScreen(VerticalScroll):
     def __init__(self) -> None:
         super().__init__()
         self._cat_filter = ""
+        self._sort_col = "ENTRY"
+        self._sort_rev = False
 
     # (key, kind, base_width[, weight]) — ENTRY + CATEGORY fill the screen.
     _COL_SPECS = [
         ("ENTRY", "dynamic", 28, 2),
         ("PORTS", "fixed", 12),
-        ("CATEGORY", "dynamic", 20, 1),
+        ("FILE", "dynamic", 20, 1),
     ]
 
     def compose(self) -> ComposeResult:
@@ -112,7 +114,7 @@ class GlobalRulesScreen(VerticalScroll):
         table = NavigableDataTable(id="gr-table", cursor_type="row")
         table.add_column("ENTRY", width=28, key="ENTRY")
         table.add_column("PORTS", width=12, key="PORTS")
-        table.add_column("CATEGORY", width=20, key="CATEGORY")
+        table.add_column("FILE", width=20, key="FILE")
         yield table
 
     def on_mount(self) -> None:
@@ -135,7 +137,7 @@ class GlobalRulesScreen(VerticalScroll):
                 return col.width
         except Exception:
             pass
-        return {"ENTRY": 28, "PORTS": 12, "CATEGORY": 20}.get(key, 20)
+        return {"ENTRY": 28, "PORTS": 12, "FILE": 20}.get(key, 20)
 
     def _fit_columns(self) -> None:
         from ..textutil import fit_columns
@@ -156,6 +158,27 @@ class GlobalRulesScreen(VerticalScroll):
 
     # Domains and IPs share one table; colour tells them apart.
     _KIND_COLOR = {"domain": "cyan", "ip": "medium_purple1"}
+    # @keywords (e.g. @wsl-host) are placeholders, not real IPs.
+    _PLACEHOLDER_COLOR = "orange1"
+
+    def _row_color(self, r) -> str:
+        if r.host.startswith("@"):
+            return self._PLACEHOLDER_COLOR
+        return self._KIND_COLOR.get(r.kind, "white")
+
+    def _sort_rules(self, rules: list) -> list:
+        col, rev = self._sort_col, self._sort_rev
+
+        def key(r):
+            if col == "PORTS":
+                v = r.ports or ""
+            elif col == "FILE":
+                v = al.file_for(r)
+            else:
+                v = r.host
+            return (r.kind != "domain", v.lower() if isinstance(v, str) else v)
+
+        return sorted(rules, key=key, reverse=rev)
 
     def refresh_table(self) -> None:
         from ..textutil import wrap_cell
@@ -165,23 +188,38 @@ class GlobalRulesScreen(VerticalScroll):
         rules = al.load_baseline()
         if self._cat_filter:
             rules = [r for r in rules if r.category == self._cat_filter]
-        # Domains first, then IPs; stable within each group (file order).
-        self._rules = ([r for r in rules if r.kind == "domain"]
-                       + [r for r in rules if r.kind != "domain"])
+        # Domains first, then IPs; sorted by the active column within that.
+        self._rules = self._sort_rules(
+            [r for r in rules if r.kind == "domain"]
+            + [r for r in rules if r.kind != "domain"])
         ew = self._col_width("ENTRY")
-        cw = self._col_width("CATEGORY")
+        fw = self._col_width("FILE")
         for r in self._rules:
-            c = self._KIND_COLOR.get(r.kind, "white")
+            c = self._row_color(r)
             entry = wrap_cell(r.host, ew)
-            cat = wrap_cell(r.category or "-", cw)
-            height = max(entry.count("\n") + 1, cat.count("\n") + 1, 1)
+            file_cell = wrap_cell(al.file_for(r), fw)
+            height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
             entry_m = "\n".join(f"[{c}]{ln}[/{c}]" for ln in entry.split("\n"))
-            table.add_row(entry_m, f"[{c}]{r.ports or '-'}[/{c}]", cat, height=height)
+            table.add_row(entry_m, f"[{c}]{r.ports or '-'}[/{c}]", file_cell, height=height)
         if cur is not None and 0 <= cur < len(self._rules):
             try:
                 table.move_cursor(row=cur)
             except Exception:
                 pass
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        """Click a column heading to sort by it (toggle asc/desc)."""
+        if event.column_key is None:
+            return
+        key = str(event.column_key.value)
+        if key not in ("ENTRY", "PORTS", "FILE"):
+            return
+        if self._sort_col == key:
+            self._sort_rev = not self._sort_rev
+        else:
+            self._sort_col = key
+            self._sort_rev = False
+        self.refresh_table()
 
     def on_key(self, event) -> None:
         # Let the table handle its own keys when focused.
@@ -199,12 +237,23 @@ class GlobalRulesScreen(VerticalScroll):
             return rules[idx].kind
         return "domain"
 
+    def _refocus_table(self, result=None) -> None:
+        """Return focus to the table after a modal/action. Deferred to the next
+        refresh so it runs after the screen's own focus restoration settles."""
+        def _do():
+            try:
+                self.query_one("#gr-table", NavigableDataTable).focus()
+            except Exception:
+                pass
+        self.app.call_after_refresh(_do)
+
     def action_add(self) -> None:
         def on_save(kind, full, cat):
             al.add_baseline(cat, kind, full)
             self.refresh_table()
             self.app.notify("baseline rule added")
-        self.app.push_screen(GlobalRuleFormScreen(kind=self._selected_kind(), on_save=on_save))
+        self.app.push_screen(GlobalRuleFormScreen(kind=self._selected_kind(), on_save=on_save),
+                             callback=self._refocus_table)
 
     def action_edit(self) -> None:
         table = self.query_one("#gr-table", DataTable)
@@ -220,7 +269,8 @@ class GlobalRulesScreen(VerticalScroll):
         parts = r.raw.split(":", 1)
         self.app.push_screen(GlobalRuleFormScreen(kind=r.kind, entry=parts[0],
                                                   ports=parts[1] if len(parts) == 2 else "",
-                                                  category=r.category, editing=True, on_save=on_save))
+                                                  category=r.category, editing=True, on_save=on_save),
+                             callback=self._refocus_table)
 
     def action_delete(self) -> None:
         table = self.query_one("#gr-table", DataTable)
@@ -231,3 +281,4 @@ class GlobalRulesScreen(VerticalScroll):
         al.delete_baseline(r.kind, r.category, r.raw)
         self.refresh_table()
         self.app.notify("baseline rule deleted")
+        self._refocus_table()
