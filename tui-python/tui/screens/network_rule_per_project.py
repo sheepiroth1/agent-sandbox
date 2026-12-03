@@ -22,6 +22,15 @@ from ..widgets.navigable_table import NavigableDataTable
 
 COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
 
+# Expanded bound: the parent (superset) row is the darker shade, its members
+# the lighter one, so the group reads as a unit and the parent stands out.
+_PARENT_COLOR = "dodger_blue2"
+_CHILD_COLOR = "light_sky_blue1"
+
+
+def _rule_key(r: al.Rule) -> tuple[str, str, str]:
+    return (r.source, r.kind, r.raw)
+
 
 def _wrap_host(host: str, width: int, highlight: str = "") -> str:
     """Wrap a host/cidr to ``width`` breaking at dots (cleaner than mid-token
@@ -198,6 +207,7 @@ class NetworkRules(NavigableDataTable):
         # recomputed its dimensions after a re-render (see _update_dimensions).
         self._pending_scroll: tuple[float, int, int] | None = None
         self._fit_w: int | None = None
+        self._needle = ""
 
     def on_mount(self) -> None:
         # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
@@ -235,7 +245,7 @@ class NetworkRules(NavigableDataTable):
         self._fit_w = w
         fit_columns(self, w, _COL_SPECS)
         if self._project_id:
-            self._render(keep_bound=self._current_bound_idx())
+            self._render()
 
     def on_resize(self, event) -> None:
         self._fit_columns()
@@ -258,10 +268,11 @@ class NetworkRules(NavigableDataTable):
             return
         self._rendering = True
         try:
-            # Remember current bound so we can keep the cursor on it after reload.
-            cur_bound = self._current_bound_idx()
+            # Keep the cursor on the same rule (by identity, not index — the
+            # reload re-sorts the bounds).
+            keep = self._current_key()
             self._bounds = al.bounds_for(self._project_id)
-            self._render(keep_bound=cur_bound)
+            self._render(keep=keep)
         finally:
             self._rendering = False
 
@@ -298,10 +309,14 @@ class NetworkRules(NavigableDataTable):
         self.scroll_target_y = y
         self.scroll_y = y
 
-    def _render(self, keep_bound: int | None = None, reveal_bound: bool = False) -> None:
-        """Rebuild rows. The viewport stays where it was; it only moves the
-        minimum needed to show the cursor row — or, with ``reveal_bound``, the
-        whole bound under the cursor (used on expand)."""
+    def _render(self, keep=None, reveal_bound: bool = False) -> None:
+        """Rebuild rows, keeping the cursor on ``keep`` = (bound_id, rule_key)
+        (defaults to the current row). The viewport stays where it was; it only
+        moves the minimum needed to show the cursor row — or, with
+        ``reveal_bound``, the whole bound under the cursor (used on expand)."""
+        if keep is None:
+            keep = self._current_key()
+        keep_bid, keep_rule = keep if keep else (None, None)
         prev_scroll = self.scroll_y
         self._row_heights = []
         all_rules = self._all_rules()
@@ -314,30 +329,37 @@ class NetworkRules(NavigableDataTable):
         self._row_map = []
         self.clear()
         target_row = None
+        bound_row = None
         for bi, b in enumerate(self._bounds):
+            if self._needle and not any(self._needle in r.host.lower() for r in b.members):
+                continue
+            first = len(self._row_map)
             if b.is_multi and b.id in self._expanded:
-                members = sorted(
-                    b.members,
+                # The parent (superset) stays on top — the row the user
+                # expanded keeps its value; members follow in sort order.
+                others = sorted(
+                    (r for r in b.members if r is not b.superset),
                     key=lambda r: _col_value(r, self._sort_col, all_rules),
                     reverse=rev,
                 )
-                n = len(members)
                 # Common portion = the superset's base (without the *. prefix),
                 # bolded in each member so the linkage is visible.
                 highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
-                for i, r in enumerate(members):
-                    arrow = "▼" if i == 0 else " "
-                    self._add_row(bi, b, r, arrow, all_rules,
-                                  highlight=highlight, colored=True)
-                    if keep_bound == bi and i == 0:
-                        target_row = len(self._row_map) - 1
+                self._add_row(bi, b, b.superset, "▼", all_rules, color=_PARENT_COLOR)
+                for r in others:
+                    self._add_row(bi, b, r, " ", all_rules,
+                                  highlight=highlight, color=_CHILD_COLOR)
             else:
                 arrow = "▶" if b.is_multi else " "
                 self._add_row(bi, b, b.superset, arrow, all_rules)
-                if keep_bound == bi:
-                    target_row = len(self._row_map) - 1
+            if b.id == keep_bid:
+                bound_row = first
+                for i in range(first, len(self._row_map)):
+                    if _rule_key(self._row_map[i].rule) == keep_rule:
+                        target_row = i
+                        break
         if target_row is None:
-            target_row = 0
+            target_row = bound_row if bound_row is not None else 0
         if self._row_map:
             offs = [0]
             for h in self._row_heights:
@@ -353,22 +375,22 @@ class NetworkRules(NavigableDataTable):
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
                  all_rules: list[al.Rule], highlight: str = "",
-                 colored: bool = False) -> None:
-        if colored:
-            src = f"[cyan]{r.source}[/cyan]"
+                 color: str = "") -> None:
+        if color:
+            src = f"[{color}]{r.source}[/{color}]"
         else:
             src = f"[dim]{r.source}[/dim]"
         entry_w = self._col_width("ENTRY")
         file_w = self._col_width("FILE")
         entry = _wrap_host(r.host, entry_w, highlight=highlight)
         file_cell = wrap_cell(al.file_for(r), file_w)
-        if colored:
-            # Wrap cells in a group color so expanded members read as a block
-            # (the bold common suffix inside the entry still stands out).
-            entry = f"[cyan]{entry}[/cyan]"
-            file_cell = f"[cyan]{file_cell}[/cyan]"
-            ports = f"[cyan]{r.ports or '-'}[/cyan]"
-            arrow = f"[cyan]{arrow}[/cyan]"
+        if color:
+            # Group colour (parent darker, members lighter) so an expanded
+            # bound reads as a block; the bold common suffix still stands out.
+            entry = f"[{color}]{entry}[/{color}]"
+            file_cell = f"[{color}]{file_cell}[/{color}]"
+            ports = f"[{color}]{r.ports or '-'}[/{color}]"
+            arrow = f"[{color}]{arrow}[/{color}]"
         else:
             ports = r.ports or "-"
         height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
@@ -383,6 +405,18 @@ class NetworkRules(NavigableDataTable):
         if idx is None or idx < 0 or idx >= len(self._row_map):
             return None
         return self._row_map[idx]
+
+    def _current_key(self):
+        """(bound_id, rule_key) of the cursor row, or None."""
+        dr = self._current_row()
+        if not dr or dr.bound_idx >= len(self._bounds):
+            return None
+        return (self._bounds[dr.bound_idx].id, _rule_key(dr.rule))
+
+    def filter(self, needle: str) -> None:
+        """`/` search: show only bounds with a member host containing needle."""
+        self._needle = needle.lower()
+        self._render()
 
     def _current_bound_idx(self) -> int | None:
         dr = self._current_row()
@@ -400,7 +434,7 @@ class NetworkRules(NavigableDataTable):
         if not b.is_multi or b.id in self._expanded:
             return
         self._expanded.add(b.id)
-        self._render(keep_bound=dr.bound_idx, reveal_bound=True)
+        self._render(keep=(b.id, _rule_key(b.superset)), reveal_bound=True)
 
     def action_collapse(self) -> None:
         dr = self._current_row()
@@ -410,7 +444,7 @@ class NetworkRules(NavigableDataTable):
         if not b.is_multi or b.id not in self._expanded:
             return
         self._expanded.discard(b.id)
-        self._render(keep_bound=dr.bound_idx)
+        self._render(keep=(b.id, _rule_key(b.superset)))
 
     def action_toggle_expand(self) -> None:
         """Spacebar: expand a collapsed bound, collapse an expanded one."""
@@ -425,7 +459,7 @@ class NetworkRules(NavigableDataTable):
             self._expanded.add(b.id)
         else:
             self._expanded.discard(b.id)
-        self._render(keep_bound=dr.bound_idx, reveal_bound=expanding)
+        self._render(keep=(b.id, _rule_key(b.superset)), reveal_bound=expanding)
 
     def action_toggle_all(self) -> None:
         """`A`: expand all multi-bounds if any are collapsed, else collapse all."""
@@ -438,7 +472,7 @@ class NetworkRules(NavigableDataTable):
         else:
             self._expanded.clear()
             self.app.notify(f"collapsed {len(multi_ids)} bound(s)")
-        self._render(keep_bound=self._current_bound_idx())
+        self._render()
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         if event.column_key is None:
@@ -451,7 +485,7 @@ class NetworkRules(NavigableDataTable):
         else:
             self._sort_col = key
             self._sort_rev = False
-        self._render(keep_bound=self._current_bound_idx())
+        self._render()
 
     # ---- CRUD (project rows only) ----
 

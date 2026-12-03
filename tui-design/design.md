@@ -23,14 +23,14 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 |    photo_merge    pi      |                                             |
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
-| enter:start  x:stop  e:exec  D:remove  i:info     ctrl-c:exit  /:search |  bottom hint bar
-+--------------------------+---------------------------------------------+
-         ^ contextual (left)                       common (right) ^
+| enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh        |  per-tab actions
+| ctrl-c:exit  /:search  ::cmd  esc:back                                 |  global commands
++------------------------------------------------------------------------+
 ```
 
-The bottom hint bar has two parts:
-- **Left** = contextual hints that swap per tab/panel.
-- **Right** = common hints, always the same: `ctrl-c:exit  /:search  ::cmd  esc:back`.
+The bottom hint bar is **two left-aligned lines**:
+- **Line 1** = the actions of the focused tab/panel (swaps on every focus change).
+- **Line 2** = global commands, always the same: `ctrl-c:exit  /:search  ::cmd  esc:back`.
 
 There is **no always-visible input line**. `/`, `:`, `?` each open a popup
 overlay (section 4).
@@ -40,9 +40,13 @@ overlay (section 4).
 ## 2. Bottom hint bar
 
 ### Decision
-- One line, docked at the bottom.
-- Left: contextual, swaps per tab/panel.
-- Right: fixed common: `ctrl-c:exit  /:search  ::cmd  esc:back`.
+- Two lines, docked at the bottom, both left-aligned.
+- Line 1: per-tab actions; updated on **every focus change** (in Textual,
+  `App.focused` is not reactive, so listen to `DescendantFocus`, not
+  `watch_focused`).
+- Line 2: global commands `ctrl-c:exit  /:search  ::cmd  esc:back`.
+- **Per-tab keys are bound on that tab's widgets, never on the App**, so a
+  tab's actions can't fire from another tab (e.g. `x:stop` on the Global tab).
 - `?:help` is **not** shown in the bar, but `?` still opens the help popup.
 - `esc:back` is global (section 9).
 
@@ -50,13 +54,15 @@ overlay (section 4).
 | Focus | Left hint |
 |---|---|
 | Sandbox list | `enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh` |
-| Right pane — Network Rules | `a:add  e:edit  d:delete  space:toggle  A:toggle all  esc:back` |
-| Right pane — Mounts / Network Log | `/:filter  esc:back` |
-| Network Rules (Global) tab | *(empty — no hint)* |
+| Right pane — Network Rules | `a:add  e:edit  d:delete  space:toggle  A:toggle all  click header:sort` |
+| Right pane — Mounts | `/:filter` |
+| Right pane — Network Log | *(empty — placeholder)* |
+| Top tab bar / right-pane tab bar | `←/→:switch tab  ↓:enter` |
+| Network Rules (Global) tab | `a:add  e:edit  d:delete  click header:sort` |
 | Build & Images tab | `b:build  r:rebuild  R:rebuild-all  l:log` |
 
-> The Network Rules (Global) tab has **no bottom hint** (all actions are
-> discoverable via the help popup; the header is clickable to sort).
+`/` search filters the frame the user is in: the active top tab, or on
+Sandboxes the right-pane sub-tab if focus was there, else the sandbox list.
 
 ---
 
@@ -160,7 +166,10 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
   versions used right/left to expand/collapse; this conflicted with navigation.)
 
 ### Expanded view
-- Member rows are **coloured** (a group colour, e.g. cyan) to read as a block.
+- The **parent (superset) row stays first and keeps its value** — the row the
+  user expanded doesn't change (members follow, sorted by the active column).
+- Parent row = **darker** shade (`dodger_blue2`), member rows = **lighter**
+  shade (`light_sky_blue1`), so the group reads as a block.
 - The **common suffix** (e.g. `docker.com`) is **bolded** in each member's ENTRY
   so the linkage is visible.
 - Folder-tree connectors (`│`/`└`) were tried and **dropped** — they break on
@@ -230,7 +239,8 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   fill the screen width; fixed columns stay fixed.
 - **Click a heading** to sort (ENTRY/PORTS/FILE); toggle asc/desc.
 - FILE column shows the `.conf` basename (no path).
-- **No bottom hint** for this tab.
+- Bottom hint: `a:add  e:edit  d:delete  click header:sort`.
+- Baseline CRUD also refreshes the per-project rules view (it merges baseline).
 - `a:add` / `e:edit` open a form modal; on save the table refreshes and **focus
   returns to the table** (not the tab bar).
 
@@ -265,7 +275,9 @@ Principle: **arrows are logical and hierarchical; never randomly jump focus.**
 ### Rules
 - **UP** → parent tab bar. Table row 0 → its containing tab bar. Right-pane
   table row 0 → right-pane tab bar. Right-pane tab bar → top tab bar.
-- **DOWN** → first child (active tab's table, first data row — skip the header).
+- **DOWN** → first child (active tab's table). **The table keeps its previous
+  selection** — leaving and re-entering a table (or switching tabs) returns to
+  the same row; only an out-of-range cursor falls back to the first data row.
   Top tab bar → active tab's primary table. Right-pane tab bar → active
   sub-tab's table.
 - **RIGHT** → right sibling / into the right pane. Sandbox table → right-pane
@@ -312,9 +324,9 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
 
 ## 11. Responsiveness / auto-refresh
 
-- **Only the container-status poll runs in the background** (every 2s). It
-  rebuilds the sandbox table (single `podman ps -a` for all profiles), preserves
-  the cursor row, and never steals focus.
+- **No background polling at all** (the 2s container-status poll was removed).
+  Status is loaded on launch, when the Sandboxes tab is re-entered, on `r`, and
+  after stop/remove. Every reload preserves the cursor row and focus.
 - Gateway is **not** periodically polled (section 10).
 - Every edit action refreshes its own table immediately (rules add/edit/delete,
   sandbox stop/remove, build completion, gateway commands) — so there is no
@@ -328,7 +340,7 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
 
 ### `podman events`
 Rootless `podman events --format json --filter type=container` was tried under
-WSL: returns immediately with no stream, fragile to tail. **Keep the 2s poll.**
+WSL: returns immediately with no stream, fragile to tail. (Moot now — no poll.)
 
 ---
 

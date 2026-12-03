@@ -99,6 +99,7 @@ class GlobalRulesScreen(VerticalScroll):
     def __init__(self) -> None:
         super().__init__()
         self._cat_filter = ""
+        self._needle = ""
         self._sort_col = "ENTRY"
         self._sort_rev = False
 
@@ -188,6 +189,9 @@ class GlobalRulesScreen(VerticalScroll):
         rules = al.load_baseline()
         if self._cat_filter:
             rules = [r for r in rules if r.category == self._cat_filter]
+        if self._needle:
+            rules = [r for r in rules if self._needle in r.host.lower()
+                     or self._needle in al.file_for(r).lower()]
         # Domains first, then IPs; sorted by the active column within that.
         self._rules = self._sort_rules(
             [r for r in rules if r.kind == "domain"]
@@ -206,6 +210,22 @@ class GlobalRulesScreen(VerticalScroll):
                 table.move_cursor(row=cur)
             except Exception:
                 pass
+
+    def filter(self, needle: str) -> None:
+        """`/` search: show rules whose entry or file contains needle."""
+        self._needle = needle.lower()
+        self.refresh_table()
+        self._refocus_table()
+
+    def _after_crud(self) -> None:
+        """Baseline changed: reload this table and the per-project rules view
+        (it merges the baseline in)."""
+        self.refresh_table()
+        try:
+            from .network_rule_per_project import NetworkRules
+            self.app.query_one(NetworkRules).refresh_rules()
+        except Exception:
+            pass
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """Click a column heading to sort by it (toggle asc/desc)."""
@@ -250,7 +270,7 @@ class GlobalRulesScreen(VerticalScroll):
     def action_add(self) -> None:
         def on_save(kind, full, cat):
             al.add_baseline(cat, kind, full)
-            self.refresh_table()
+            self._after_crud()
             self.app.notify("baseline rule added")
         self.app.push_screen(GlobalRuleFormScreen(kind=self._selected_kind(), on_save=on_save),
                              callback=self._refocus_table)
@@ -264,7 +284,7 @@ class GlobalRulesScreen(VerticalScroll):
 
         def on_save(kind, full, cat):
             al.edit_baseline(r.kind, r.raw, full, r.category, cat)
-            self.refresh_table()
+            self._after_crud()
             self.app.notify("baseline rule updated")
         parts = r.raw.split(":", 1)
         self.app.push_screen(GlobalRuleFormScreen(kind=r.kind, entry=parts[0],
@@ -279,6 +299,6 @@ class GlobalRulesScreen(VerticalScroll):
             return
         r = self._rules[idx]
         al.delete_baseline(r.kind, r.category, r.raw)
-        self.refresh_table()
+        self._after_crud()
         self.app.notify("baseline rule deleted")
         self._refocus_table()
