@@ -168,18 +168,41 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
 ### Expanded view
 - The **parent (superset) row stays first and keeps its value** — the row the
   user expanded doesn't change (members follow, sorted by the active column).
-- Parent row = **darker** shade (`dodger_blue2`), member rows = **lighter**
-  shade (`light_sky_blue1`), so the group reads as a block.
+- **Whole-row background, only while expanded**: parent row = stronger indigo
+  (`#4b3f8f`, bold white text), member rows = subtle dark indigo (`#262044`,
+  `light_steel_blue1` text). Indigo — not blue — so neither is mistaken for
+  the (blue) cursor row. Collapsed rows have no background. *(Textual: override
+  `DataTable._get_row_style(row_index)`; cell markup can't fill the padding.)*
 - The **common suffix** (e.g. `docker.com`) is **bolded** in each member's ENTRY
   so the linkage is visible.
 - Folder-tree connectors (`│`/`└`) were tried and **dropped** — they break on
   word-wrapped multi-line rows. Colour + bold suffix is used instead.
 
-### Sorting
-- **Click a column heading** to sort by it; click again to toggle asc/desc.
-- Single-column sort (toggle). *(A reusable multi-column `SortEngine` exists in
-  `tui/sorting.py` — click=replace, shift-click=add tie-breaker — but is not yet
-  wired into the DataTable.)*
+### Sorting (both rules tables) — multi-column with priority
+- **Keyboard: `s` opens the sort popup.** It lists every column — active sort
+  columns first in priority order, then the unsorted ones:
+  ```
+  ╭ sort ─────────────────────────╮
+  │ ▶ 1  PORTS    ▼ desc          │
+  │   2  ENTRY    ▲ asc           │
+  │   -  SOURCE   off             │
+  │   -  FILE     off             │
+  │ ↑/↓ select   space: off→asc→desc
+  │ +/- or shift+↑/↓: priority   c: clear
+  ╰───────────────────────────────╯
+  ```
+  `space`/`enter` cycles the selected column off → asc → desc → off (a newly
+  enabled column joins as the lowest priority); `+`/`-` (or shift+↑/↓) moves it
+  up/down in priority; `c` clears; `esc`/`s` closes. Changes apply live.
+- **Mouse:** click a heading = single-column sort (toggle asc/desc);
+  shift/ctrl-click = add/cycle it as the next (lower-priority) column.
+  *(Some terminals reserve shift-click for text selection — the popup is the
+  reliable path.)*
+- Headers show direction, plus priority when >1 column: `PORTS ▼1  ENTRY ▲2`.
+- Bounds are ordered by their superset using all keys; members likewise.
+- Global table: domains first, then IPs; within each, the multi-column sort.
+- Alternatives considered for keyboard sort: `<`/`>` to cycle the sort column,
+  number keys per column. Rejected: neither expresses multi-column priority.
 
 ### Wrapping (no cut-off)
 - ENTRY wraps at dots (cleaner than mid-token hard breaks).

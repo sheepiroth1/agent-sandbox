@@ -108,7 +108,7 @@ class AgentSandboxApp(App):
             kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log")
             return
         if active_top == "tab-global":
-            kb.set_left("a:add  e:edit  d:delete  click header:sort")
+            kb.set_left("a:add  e:edit  d:delete  s:sort")
             return
         # Sandboxes top tab — depends on focus + right-pane sub-tab.
         try:
@@ -125,7 +125,7 @@ class AgentSandboxApp(App):
         if rp_tabs is not None and self.focused is rp_tabs:
             kb.set_left("←/→:switch sub-tab  ↓:enter")
         elif in_right and right_active == "tab-rules":
-            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all  click header:sort")
+            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all  s:sort")
         elif in_right and right_active == "tab-mounts":
             kb.set_left("/:filter")
         elif in_right:

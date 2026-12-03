@@ -15,17 +15,23 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Label, Static
 
+from rich.style import Style
 from ..controllers import allowlist as al
+from ..sorting import SortEngine, SortKey, apply_header_labels, header_click
 from ..textutil import wrap_cell, wrap_lines
 from ..widgets.navigable_table import NavigableDataTable
 
 
 COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
 
-# Expanded bound: the parent (superset) row is the darker shade, its members
-# the lighter one, so the group reads as a unit and the parent stands out.
-_PARENT_COLOR = "dodger_blue2"
-_CHILD_COLOR = "light_sky_blue1"
+# Expanded bound: the WHOLE row gets a background (only while expanded) —
+# the parent (superset) a stronger indigo, its members a subtle dark indigo —
+# so the group reads as one block and the parent stands out. Indigo, not blue,
+# so neither is mistaken for the (blue) cursor row. Text colours sit on top.
+_PARENT_COLOR = "bold bright_white"
+_CHILD_COLOR = "light_steel_blue1"
+_PARENT_BG = Style(bgcolor="#4b3f8f")
+_CHILD_BG = Style(bgcolor="#262044")
 
 
 def _rule_key(r: al.Rule) -> tuple[str, str, str]:
@@ -78,18 +84,8 @@ class _DisplayRow:
     bound_idx: int
     rule: al.Rule
     arrow: str  # ">" | "v" | " "
+    group: str = ""  # "parent" | "child" (rows of an expanded bound) | ""
 
-
-def _col_value(r: al.Rule, col: str, all_rules: list[al.Rule]) -> str:
-    if col == "SOURCE":
-        return r.source
-    if col == "ENTRY":
-        return r.host
-    if col == "PORTS":
-        return r.ports or ""
-    if col == "FILE":
-        return al.file_for(r)
-    return ""
 
 
 class RuleFormScreen(ModalScreen):
@@ -191,6 +187,7 @@ class NetworkRules(NavigableDataTable):
         ("d", "delete_rule", "delete"),
         ("space", "toggle_expand", "toggle expand/collapse"),
         ("A", "toggle_all", "expand/collapse all"),
+        ("s", "sort_popup", "sort"),
     ]
 
     def __init__(self) -> None:
@@ -199,8 +196,15 @@ class NetworkRules(NavigableDataTable):
         self._bounds: list[al.Bound] = []
         self._row_map: list[_DisplayRow] = []
         self._expanded: set[str] = set()
-        self._sort_col = "ENTRY"
-        self._sort_rev = False
+        self._sort = SortEngine(
+            extractors={
+                "SOURCE": lambda r: r.source,
+                "ENTRY": lambda r: r.host.lower(),
+                "PORTS": lambda r: r.ports or "",
+                "FILE": lambda r: al.file_for(r).lower(),
+            },
+            keys=[SortKey("ENTRY")],
+        )
         self._rendering = False  # re-entrancy guard for refresh_rules → render
         self._row_heights: list[int] = []
         # (prev_scroll, reveal_top, reveal_bottom) applied once the table has
@@ -320,12 +324,10 @@ class NetworkRules(NavigableDataTable):
         prev_scroll = self.scroll_y
         self._row_heights = []
         all_rules = self._all_rules()
-        rev = self._sort_rev
-        # Order units by their superset's value in the active sort column.
-        self._bounds.sort(
-            key=lambda b: _col_value(b.superset, self._sort_col, all_rules),
-            reverse=rev,
-        )
+        # Order units by their superset, using every sort column in priority
+        # order (a bound never splits across the table).
+        self._bounds.sort(key=lambda b: self._sort.key(b.superset))
+        apply_header_labels(self, self._sort, COLS)
         self._row_map = []
         self.clear()
         target_row = None
@@ -339,16 +341,16 @@ class NetworkRules(NavigableDataTable):
                 # expanded keeps its value; members follow in sort order.
                 others = sorted(
                     (r for r in b.members if r is not b.superset),
-                    key=lambda r: _col_value(r, self._sort_col, all_rules),
-                    reverse=rev,
+                    key=self._sort.key,
                 )
                 # Common portion = the superset's base (without the *. prefix),
                 # bolded in each member so the linkage is visible.
                 highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
-                self._add_row(bi, b, b.superset, "▼", all_rules, color=_PARENT_COLOR)
+                self._add_row(bi, b, b.superset, "▼", all_rules,
+                              color=_PARENT_COLOR, group="parent")
                 for r in others:
-                    self._add_row(bi, b, r, " ", all_rules,
-                                  highlight=highlight, color=_CHILD_COLOR)
+                    self._add_row(bi, b, r, " ", all_rules, highlight=highlight,
+                                  color=_CHILD_COLOR, group="child")
             else:
                 arrow = "▶" if b.is_multi else " "
                 self._add_row(bi, b, b.superset, arrow, all_rules)
@@ -375,7 +377,7 @@ class NetworkRules(NavigableDataTable):
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
                  all_rules: list[al.Rule], highlight: str = "",
-                 color: str = "") -> None:
+                 color: str = "", group: str = "") -> None:
         if color:
             src = f"[{color}]{r.source}[/{color}]"
         else:
@@ -396,7 +398,7 @@ class NetworkRules(NavigableDataTable):
         height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
         self.add_row(arrow, src, entry, ports, file_cell, height=height)
         self._row_heights.append(height)
-        self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
+        self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow, group=group))
 
     # ---- selection / navigation ----
 
@@ -474,18 +476,32 @@ class NetworkRules(NavigableDataTable):
             self.app.notify(f"collapsed {len(multi_ids)} bound(s)")
         self._render()
 
+    # ---- expanded-row background ----
+    def _get_row_style(self, row_index: int, base_style: Style) -> Style:
+        style = super()._get_row_style(row_index, base_style)
+        rm = getattr(self, "_row_map", None)
+        if rm and 0 <= row_index < len(rm):
+            g = rm[row_index].group
+            if g == "parent":
+                return style + _PARENT_BG
+            if g == "child":
+                return style + _CHILD_BG
+        return style
+
+    # ---- sorting ----
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         if event.column_key is None:
             return
         key = str(event.column_key.value)
         if key not in COLS:
             return
-        if self._sort_col == key:
-            self._sort_rev = not self._sort_rev
-        else:
-            self._sort_col = key
-            self._sort_rev = False
+        header_click(self._sort, key, self._click_mod)
         self._render()
+
+    def action_sort_popup(self) -> None:
+        from .sort_popup import SortScreen
+        self.app.push_screen(SortScreen(self._sort, COLS, on_change=self._render),
+                             callback=self._refocus)
 
     # ---- CRUD (project rows only) ----
 

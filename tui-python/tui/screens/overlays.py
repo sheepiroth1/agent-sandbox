@@ -17,13 +17,17 @@ _HELP = """[b]Sandboxes[/b]
   enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh
 
 [b]Global rules[/b]
-  a:add  e:edit  d:delete  (click a heading to sort)
+  a:add  e:edit  d:delete  s:sort
 
 [b]Build[/b]
   b:build  r:rebuild  R:rebuild-all  l:log
 
 [b]Right-pane rules[/b]
-  a:add  e:edit  d:delete  space:toggle  A:toggle all
+  a:add  e:edit  d:delete  space:toggle  A:toggle all  s:sort
+
+[b]Sorting (rules tables)[/b]
+  s: sort popup (multi-column, priority)
+  click heading: sort by it   shift/ctrl-click: add as next sort column
 
 [b]General[/b]
   /:search  ::command  ?:help  ctrl-c:exit  tab/shift-tab:focus  arrows:navigate
