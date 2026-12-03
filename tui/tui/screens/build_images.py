@@ -200,23 +200,39 @@ class BuildImagesScreen(VerticalScroll):
         w = t.size.width or self.size.width
         if not w:
             return
+        if w == getattr(self, "_fit_w", None):
+            return  # width unchanged (e.g. tab shown/hidden) — nothing to refit
+        self._fit_w = w
         fit_columns(t, w, self._COL_SPECS)
-        self.refresh_table()
+        self._render_rows()
 
     def on_resize(self, event) -> None:
         self._fit_columns()
 
     def refresh_table(self) -> None:
+        """Reload the image inventory off the UI thread (podman is slow), then
+        render. Resizes/tab switches only re-render the cached rows."""
+        self.run_worker(self._load_worker(), exclusive=True, group="bi-load")
+
+    async def _load_worker(self) -> None:
+        loop = asyncio.get_running_loop()
+        rows = await loop.run_in_executor(None, imgc.inventory)
+        self._rows = rows
+        self._render_rows()
+
+    def _render_rows(self) -> None:
         table = self.query_one("#bi-table", DataTable)
+        cur = table.cursor_row
         table.clear()
-        self._rows = imgc.inventory()
-        for r in self._rows:
+        for r in getattr(self, "_rows", []):
             state = (
                 "[green]current[/green]" if r.state == "current"
                 else "[red]stale[/red]" if r.state == "stale"
                 else "[red]missing[/red]"
             )
             table.add_row(r.name, state, r.size, r.built, r.section)
+        if cur is not None and 0 <= cur < table.row_count:
+            table.move_cursor(row=cur)
 
     def _selected(self) -> imgc.ImageRow | None:
         table = self.query_one("#bi-table", DataTable)
