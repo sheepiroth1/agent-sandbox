@@ -38,6 +38,44 @@ def list_rows() -> list[SandboxRow]:
     return rows
 
 
+def _all_containers() -> dict[str, tuple[str, str]]:
+    """Single podman ps -a → {container_name: (name, state)}.
+
+    Returns {} on error. One subprocess call replaces N per-profile lookups.
+    """
+    try:
+        out = subprocess.run(
+            ["podman", "ps", "-a", "--format", "{{.Names}}\t{{.State}}"],
+            capture_output=True, text=True, timeout=8,
+        ).stdout
+    except Exception:
+        return {}
+    m: dict[str, tuple[str, str]] = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2:
+            name, st = parts
+            m[name] = (name, st)
+    return m
+
+
+def list_rows_fast() -> list[SandboxRow]:
+    """list_rows using a single podman ps call (one subprocess for all profiles)."""
+    cont = _all_containers()
+    rows: list[SandboxRow] = []
+    for prof in state.load():
+        prefix = _container_prefix(prof.project_name, prof.harness)
+        name = next((n for n in cont if n.startswith(prefix)), "")
+        if name and cont[name][1] == "running":
+            status = RUNNING
+        elif name:
+            status = STOPPED
+        else:
+            status = NONE
+        rows.append(SandboxRow(profile=prof, status=status, container=name))
+    return rows
+
+
 def _container_prefix(project_name: str, harness: str) -> str:
     # agent_sandbox_start.py: container = f"{project_name}-{harness}-{instance}"
     return f"{project_name}-{harness}-"
@@ -127,3 +165,21 @@ def info(prof: state.Profile) -> dict:
         except Exception:
             pass
     return data
+
+
+def remove(prof: state.Profile) -> tuple[bool, str]:
+    """Stop (if running), podman rm -f the container, unregister the profile."""
+    _name, container, status = _lookup(prof)
+    if container:
+        if status == RUNNING:
+            try:
+                subprocess.run(["podman", "stop", container],
+                               capture_output=True, text=True, timeout=30)
+            except Exception:
+                pass
+        r = subprocess.run(["podman", "rm", "-f", container],
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return False, r.stderr.strip() or r.stdout.strip() or "rm failed"
+    state.remove(prof.id)
+    return True, "removed"

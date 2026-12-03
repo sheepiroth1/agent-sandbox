@@ -10,6 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Label, RichLog, Static
 
 from ..controllers import images as imgc
+from ..widgets.navigable_table import NavigableDataTable
 
 
 class BuildLogScreen(ModalScreen):
@@ -161,7 +162,7 @@ class BuildImagesScreen(VerticalScroll):
 
     def compose(self) -> ComposeResult:
         yield Static("[b]Build & Images[/b]   b:build  r:rebuild  R:rebuild all stale  l:view log", id="bi-title")
-        table = DataTable(id="bi-table", cursor_type="row")
+        table = NavigableDataTable(id="bi-table", cursor_type="row")
         table.add_column("IMAGE", width=42)
         table.add_column("STATE", width=8)
         table.add_column("SIZE", width=10)
@@ -171,6 +172,11 @@ class BuildImagesScreen(VerticalScroll):
 
     def on_mount(self) -> None:
         self.refresh_table()
+        # UP at the top row returns focus to the top tab bar.
+        try:
+            self.query_one("#bi-table", NavigableDataTable).on_up = lambda: self.app._focus_top_tabs()
+        except Exception:
+            pass
 
     def refresh_table(self) -> None:
         table = self.query_one("#bi-table", DataTable)

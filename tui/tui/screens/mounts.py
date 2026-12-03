@@ -5,9 +5,10 @@ from textual.widgets import DataTable
 
 from ..controllers import mounts as mc
 from .. import state
+from ..widgets.navigable_table import NavigableDataTable
 
 
-class MountsTable(DataTable):
+class MountsTable(NavigableDataTable):
     """Container bind mounts + persist symlinks for the selected sandbox."""
 
     def __init__(self) -> None:
@@ -16,6 +17,10 @@ class MountsTable(DataTable):
         self._needle = ""
 
     def on_mount(self) -> None:
+        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT) so the
+        # user can switch sub-tabs or exit to the sandbox.
+        self.on_left = lambda: self.app._focus_right_pane()
+        self.on_up = lambda: self.app._focus_right_pane()
         self.add_column("CONTAINER PATH", width=32)
         self.add_column("HOST SOURCE", width=34)
         self.add_column("MODE", width=4)

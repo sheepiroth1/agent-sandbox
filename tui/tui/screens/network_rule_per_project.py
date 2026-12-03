@@ -16,9 +16,10 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Label, Static
 
 from ..controllers import allowlist as al
+from ..widgets.navigable_table import NavigableDataTable
 
 
-COLS = ["SOURCE", "ENTRY", "PORTS", "CATEGORY", "OVERLAP"]
+COLS = ["SOURCE", "ENTRY", "PORTS", "CATEGORY"]
 
 
 @dataclass
@@ -37,8 +38,6 @@ def _col_value(r: al.Rule, col: str, all_rules: list[al.Rule]) -> str:
         return r.ports or ""
     if col == "CATEGORY":
         return r.category or ""
-    if col == "OVERLAP":
-        return al.overlap_for(r, all_rules)
     return ""
 
 
@@ -132,15 +131,15 @@ class RuleFormScreen(ModalScreen):
         self.app.pop_screen()
 
 
-class NetworkRules(DataTable):
+class NetworkRules(NavigableDataTable):
     """Per-project merged allowlist with collapsable bound units."""
 
     BINDINGS = [
         ("a", "add_rule", "add"),
         ("e", "edit_rule", "edit"),
         ("d", "delete_rule", "delete"),
-        ("right", "expand", "expand"),
-        ("left", "collapse", "collapse"),
+        ("space", "toggle_expand", "toggle expand/collapse"),
+        ("A", "toggle_all", "expand/collapse all"),
     ]
 
     def __init__(self) -> None:
@@ -151,16 +150,25 @@ class NetworkRules(DataTable):
         self._expanded: set[str] = set()
         self._sort_col = "ENTRY"
         self._sort_rev = False
+        self._rendering = False  # re-entrancy guard for refresh_rules → render
 
     def on_mount(self) -> None:
+        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT) so the
+        # user can switch sub-tabs or exit to the sandbox. Expand/collapse is via
+        # spacebar (toggle) / A (toggle all) — NOT arrows, which are navigation.
+        self.on_left = lambda: self.app._focus_right_pane()
+        self.on_up = lambda: self.app._focus_right_pane()
         self.add_column(" ", width=1, key="arrow")
         self.add_column("SOURCE", width=9, key="SOURCE")
         self.add_column("ENTRY", width=26, key="ENTRY")
         self.add_column("PORTS", width=10, key="PORTS")
         self.add_column("CATEGORY", width=14, key="CATEGORY")
-        self.add_column("OVERLAP", width=12, key="OVERLAP")
 
     def set_project(self, project_id: str) -> None:
+        # No-op when the project hasn't changed — avoids the render →
+        # move_cursor → RowHighlighted → set_project feedback storm.
+        if project_id == self._project_id:
+            return
         self._project_id = project_id
         self.refresh_rules()
 
@@ -170,10 +178,16 @@ class NetworkRules(DataTable):
             self._bounds = []
             self._row_map = []
             return
-        # Remember current bound so we can keep the cursor on it after reload.
-        cur_bound = self._current_bound_idx()
-        self._bounds = al.bounds_for(self._project_id)
-        self._render(keep_bound=cur_bound)
+        if self._rendering:
+            return
+        self._rendering = True
+        try:
+            # Remember current bound so we can keep the cursor on it after reload.
+            cur_bound = self._current_bound_idx()
+            self._bounds = al.bounds_for(self._project_id)
+            self._render(keep_bound=cur_bound)
+        finally:
+            self._rendering = False
 
     def _all_rules(self) -> list[al.Rule]:
         return [r for b in self._bounds for r in b.members]
@@ -218,8 +232,7 @@ class NetworkRules(DataTable):
                  all_rules: list[al.Rule]) -> None:
         src = "[dim]baseline[/dim]" if r.source == "baseline" else "project"
         cat = r.category or "-"
-        ov = al.overlap_for(r, all_rules)
-        self.add_row(arrow, src, r.host, r.ports or "-", cat, ov)
+        self.add_row(arrow, src, r.host, r.ports or "-", cat)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
 
     # ---- selection / navigation ----
@@ -257,6 +270,33 @@ class NetworkRules(DataTable):
             return
         self._expanded.discard(b.id)
         self._render(keep_bound=dr.bound_idx)
+
+    def action_toggle_expand(self) -> None:
+        """Spacebar: expand a collapsed bound, collapse an expanded one."""
+        dr = self._current_row()
+        if not dr:
+            return
+        b = self._bounds[dr.bound_idx]
+        if not b.is_multi:
+            return
+        if b.id in self._expanded:
+            self._expanded.discard(b.id)
+        else:
+            self._expanded.add(b.id)
+        self._render(keep_bound=dr.bound_idx)
+
+    def action_toggle_all(self) -> None:
+        """`A`: expand all multi-bounds if any are collapsed, else collapse all."""
+        multi_ids = [b.id for b in self._bounds if b.is_multi]
+        if not multi_ids:
+            return
+        if any(i not in self._expanded for i in multi_ids):
+            self._expanded.update(multi_ids)
+            self.app.notify(f"expanded {len(multi_ids)} bound(s)")
+        else:
+            self._expanded.clear()
+            self.app.notify(f"collapsed {len(multi_ids)} bound(s)")
+        self._render(keep_bound=self._current_bound_idx())
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         if event.column_key is None:

@@ -7,6 +7,7 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Label, Select, Static
 
 from ..controllers import allowlist as al
+from ..widgets.navigable_table import NavigableDataTable
 
 
 class GlobalRuleFormScreen(ModalScreen):
@@ -102,9 +103,9 @@ class GlobalRulesScreen(VerticalScroll):
         self._cat_filter = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Network Rules (global)[/b] — baseline allowlist editor", id="gr-title")
+        yield Static("[b]Network Rules (Global)[/b] — baseline allowlist editor", id="gr-title")
         yield Static("type: (d)omain (i)p   /:filter   a:add  e:edit  d:delete", id="gr-help", markup=False)
-        table = DataTable(id="gr-table", cursor_type="row")
+        table = NavigableDataTable(id="gr-table", cursor_type="row")
         table.add_column("ENTRY", width=30)
         table.add_column("PORTS", width=12)
         table.add_column("CATEGORY", width=18)
@@ -113,6 +114,11 @@ class GlobalRulesScreen(VerticalScroll):
 
     def on_mount(self) -> None:
         self.refresh_table()
+        # UP at the top row returns focus to the top tab bar.
+        try:
+            self.query_one("#gr-table", NavigableDataTable).on_up = lambda: self.app._focus_top_tabs()
+        except Exception:
+            pass
 
     def refresh_table(self) -> None:
         table = self.query_one("#gr-table", DataTable)
