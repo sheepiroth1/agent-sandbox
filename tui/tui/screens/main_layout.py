@@ -1,6 +1,6 @@
 """Main layout: sandbox list (left) + right sub-tabs (Network Log default).
 
-Loads sandbox profiles from the cache, renders a STATUS/PROJECT/HARNESS table,
+Loads sandbox profiles from the cache, renders an icon/PROJECT/HARNESS table,
 and exposes the selected row for the app's key actions (start/stop/exec/info/
 new). Arrow keys at a table edge hand focus to a neighbour via
 NavigableDataTable callbacks.
@@ -19,71 +19,56 @@ from .mounts import MountsTable
 from .network_log import NetworkLog
 from .network_rule_per_project import NetworkRules
 
-# Status word markup for the STATUS column.
-_STATUS_MARKUP = {
-    sbc.RUNNING: "[green]running[/green]",
-    sbc.CREATING: "[yellow]creating[/yellow]",
-    sbc.STOPPED: "[red]stopped[/red]",
-    sbc.NONE: "[red]stopped[/red]",
+# Status icon + row colour. The icon carries the meaning (play = running,
+# stop square = stopped, half circle = creating); the colour reinforces it.
+_STATUS_ICON = {
+    sbc.RUNNING: "▶",
+    sbc.CREATING: "◐",
+    sbc.STOPPED: "■",
+    sbc.NONE: "■",
+}
+_STATUS_COLOR = {
+    sbc.RUNNING: "green",
+    sbc.CREATING: "yellow",
+    sbc.STOPPED: "red",
+    sbc.NONE: "red",
 }
 
-
-def _status_cell(row: sbc.SandboxRow) -> str:
-    """Coloured status word for the STATUS column."""
-    return _STATUS_MARKUP.get(row.status, "[red]stopped[/red]")
+_ICON_W = 1
+_HARNESS_MIN = 7      # len("HARNESS")
+_PROJECT_MIN = 8
+_CELL_PAD = 2         # DataTable renders each column as width + 2 (padding)
 
 
 def _wrap_lines(text: str, width: int) -> list[str]:
-    """Wrap `text` to `width` columns, returning the list of lines. Breaks at
-    spaces/hyphens, hard-breaks over-long tokens."""
+    """Wrap `text` to `width` columns (breaks at spaces/hyphens, hard-breaks
+    over-long tokens)."""
     if not text:
         return [""]
-    lines = textwrap.wrap(str(text), width=width,
+    lines = textwrap.wrap(str(text), width=max(width, 1),
                           break_long_words=True, break_on_hyphens=True)
     return lines if lines else [""]
 
 
-def _wrap(text: str, width: int) -> str:
-    """Wrap `text` to `width` columns, joining lines with `\n` so the DataTable
-    row grows to fit instead of truncating."""
-    return "\n".join(_wrap_lines(text, width))
-
-
-# Capped column widths — content wraps (newline) instead of being cut off.
-_STATUS_W = 10
-_PROJECT_W = 24
-_HARNESS_W = 12
-
-
-def _row_height(row: sbc.SandboxRow) -> int:
-    """Row height = the most wrapped lines among PROJECT/HARNESS (≥1). The
-    DataTable does not auto-grow row height for `\n`, so this must be passed to
-    `add_row(height=...)` or only the first line shows."""
-    return max(
-        len(_wrap_lines(row.profile.project_name, _PROJECT_W)),
-        len(_wrap_lines(row.profile.harness, _HARNESS_W)),
-        1,
-    )
-
-
-def _row_cells(row: sbc.SandboxRow) -> tuple[str, str, str]:
-    """(STATUS, PROJECT, HARNESS) cells for one sandbox row; PROJECT/HARNESS are
-    wrapped to their column width so nothing is truncated."""
-    return (_status_cell(row),
-            _wrap(row.profile.project_name, _PROJECT_W),
-            _wrap(row.profile.harness, _HARNESS_W))
+def _color(text: str, status: str) -> str:
+    c = _STATUS_COLOR.get(status, "red")
+    return "\n".join(f"[{c}]{ln}[/{c}]" for ln in text.split("\n"))
 
 
 class SandboxList(VerticalScroll):
-    """Left panel: sandbox status table.
+    """Left panel: sandbox status table (icon | PROJECT | HARNESS).
+
+    Column widths are computed from the panel width so the table never scrolls
+    horizontally; long values wrap onto extra lines instead of being cut off.
 
     enter on a row selects it → the app's action_start runs (the DataTable
     consumes `enter` before the App binding, so selection is the route in).
     """
 
     DEFAULT_CSS = """
-    SandboxList { width: 50; border: round $primary; padding: 0 1; }
-    SandboxList #sandbox-table { height: 1fr; }
+    SandboxList { width: 50; border: round $primary; padding: 0 1;
+                  overflow-x: hidden; }
+    SandboxList #sandbox-table { height: 1fr; overflow-x: hidden; }
     """
 
     def compose(self) -> ComposeResult:
@@ -93,24 +78,61 @@ class SandboxList(VerticalScroll):
             on_up=lambda: self.app._focus_top_tabs(),
             on_right=lambda: self.app._focus_right_pane(),
         )
-        table.add_column("STATUS", width=_STATUS_W)
-        table.add_column("PROJECT", width=_PROJECT_W)
-        table.add_column("HARNESS", width=_HARNESS_W)
+        table.add_column(" ", width=_ICON_W, key="icon")
+        table.add_column("PROJECT", width=_PROJECT_MIN, key="project")
+        table.add_column("HARNESS", width=_HARNESS_MIN, key="harness")
         yield table
 
     def on_mount(self) -> None:
+        self._rows = []
         self.refresh_rows()
 
-    def refresh_rows(self) -> None:
+    def on_resize(self, event) -> None:
+        self.render_rows(getattr(self, "_rows", []))
+
+    # ---- column sizing ----
+    def _widths(self, rows) -> tuple[int, int]:
+        """(project_w, harness_w) so icon+project+harness fit the panel."""
+        avail = self.content_size.width or 46
+        harness_w = max([_HARNESS_MIN] + [len(r.profile.harness) for r in rows])
+        # Don't let harness starve project on a narrow panel.
+        harness_w = min(harness_w, max(_HARNESS_MIN, avail // 3))
+        project_w = avail - _ICON_W - harness_w - 3 * _CELL_PAD
+        return max(project_w, _PROJECT_MIN), harness_w
+
+    def render_rows(self, rows, keep_cursor: bool = True) -> None:
+        """Render `rows` (icon, wrapped project, wrapped harness), sizing
+        columns to the panel so nothing is cut off or scrolls sideways."""
         table = self.query_one("#sandbox-table", DataTable)
+        cur = table.cursor_row
+        self._rows = list(rows)
+        project_w, harness_w = self._widths(self._rows)
+        try:
+            table.columns["project"].width = project_w
+            table.columns["harness"].width = harness_w
+        except Exception:
+            pass
         table.clear()
-        self._rows = sbc.list_rows()
         if not self._rows:
             table.add_row("", "[dim]no sandboxes — press n[/dim]", "")
-            self._rows = []
             return
         for r in self._rows:
-            table.add_row(*_row_cells(r), height=_row_height(r))
+            proj = _wrap_lines(r.profile.project_name, project_w)
+            harn = _wrap_lines(r.profile.harness, harness_w)
+            c = _STATUS_COLOR.get(r.status, "red")
+            icon = f"[{c}]{_STATUS_ICON.get(r.status, '■')}[/{c}]"
+            table.add_row(icon,
+                          _color("\n".join(proj), r.status),
+                          _color("\n".join(harn), r.status),
+                          height=max(len(proj), len(harn), 1))
+        if keep_cursor and cur is not None and 0 <= cur < len(self._rows):
+            try:
+                table.move_cursor(row=cur)
+            except Exception:
+                pass
+
+    def refresh_rows(self) -> None:
+        self.render_rows(sbc.list_rows())
 
     def selected(self) -> sbc.SandboxRow | None:
         table = self.query_one("#sandbox-table", DataTable)
@@ -124,6 +146,8 @@ class SandboxList(VerticalScroll):
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         # `enter` on a sandbox row → start (the App `enter` binding is consumed
         # by the DataTable's row-select; this is the route that actually fires).
+        if event.data_table.id != "sandbox-table":
+            return
         try:
             self.app.action_start()
         except Exception:
