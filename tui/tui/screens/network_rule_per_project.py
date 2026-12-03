@@ -269,10 +269,6 @@ class NetworkRules(NavigableDataTable):
             reverse=rev,
         )
         self._row_map = []
-        # clear() resets scroll_y to 0; save and restore it so the viewport
-        # never shifts on expand/collapse/sort. move_cursor(scroll=False) below
-        # doesn't auto-scroll, so the restore sticks (no async fight).
-        saved_scroll = self.scroll_y
         self.clear()
         target_row = None
         for bi, b in enumerate(self._bounds):
@@ -282,38 +278,28 @@ class NetworkRules(NavigableDataTable):
                     key=lambda r: _col_value(r, self._sort_col, all_rules),
                     reverse=rev,
                 )
+                n = len(members)
                 # Common portion = the superset's base (without the *. prefix),
                 # bolded in each member so the linkage is visible.
                 highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
                 for i, r in enumerate(members):
-                    arrow = "v" if i == 0 else " "
+                    arrow = "▼" if i == 0 else " "
                     self._add_row(bi, b, r, arrow, all_rules,
                                   highlight=highlight, colored=True)
                     if keep_bound == bi and i == 0:
                         target_row = len(self._row_map) - 1
             else:
-                arrow = ">" if b.is_multi else " "
+                arrow = "▶" if b.is_multi else " "
                 self._add_row(bi, b, b.superset, arrow, all_rules)
                 if keep_bound == bi:
                     target_row = len(self._row_map) - 1
         if target_row is None:
             target_row = 0
         if self._row_map:
-            # move_cursor triggers the cursor_coordinate watcher, which schedules
-            # an ASYNC _scroll_cursor_into_view (even with scroll=False). That
-            # late auto-scroll yanks the viewport back to the cursor — notably
-            # AFTER the user wheel-scrolls. Restore scroll_y synchronously AND
-            # again via call_after_refresh so it lands after the async auto-scroll.
             try:
-                self.move_cursor(row=target_row, scroll=False)
+                self.move_cursor(row=target_row)
             except Exception:
                 self.cursor_row = target_row
-            self.scroll_y = saved_scroll
-            self.app.call_after_refresh(self._restore_scroll, saved_scroll)
-
-    def _restore_scroll(self, value: float) -> None:
-        # Clamp to the current max (rows may have been added/removed).
-        self.scroll_y = min(value, self.max_scroll_y)
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
                  all_rules: list[al.Rule], highlight: str = "",

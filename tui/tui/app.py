@@ -117,7 +117,7 @@ class AgentSandboxApp(App):
         except Exception:
             return
         if in_right and right_active == "tab-rules":
-            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all  esc:back")
+            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all")
         elif in_right and right_active in ("tab-mounts", "tab-netlog"):
             kb.set_left("/:filter  esc:back")
         else:
@@ -216,8 +216,8 @@ class AgentSandboxApp(App):
             pass
 
     def _focus_right_pane_active_table(self) -> None:
-        """From the right-pane tab bar, DOWN enters the active sub-tab's
-        DataTable on its first data row."""
+        """From the right-pane tab bar, DOWN enters the active sub-tab's table on
+        its first data row."""
         try:
             rp = self.query_one(MainLayout).query_one(RightPane)
             active = rp.active
@@ -232,6 +232,7 @@ class AgentSandboxApp(App):
                     table.cursor_row = 0
             table.focus()
         except Exception:
+            # Sub-tab has no table (e.g. Network Log placeholder) — nothing to enter.
             pass
 
     # ---- global key handling: / : and top-tabs down ----
