@@ -5,22 +5,22 @@ via state.write_handover + exit code 42 (see state.py).
 """
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import reuse, state
+from .. import podman, reuse, state
 
 REPO_ROOT = reuse.REPO_ROOT
 START_SCRIPT = REPO_ROOT / "agent_sandbox_start.py"
 
 # Status constants + glyphs.
+PENDING = "pending"   # · grey (status not loaded yet)
 RUNNING = "running"   # ▶ green
 STOPPED = "stopped"   # ■ red
 CREATING = "creating" # ● yellow
 NONE = "none"         # no container (treat as stopped)
 
-GLYPH = {RUNNING: "▶", STOPPED: "■", CREATING: "●", NONE: "■"}
+GLYPH = {PENDING: "·", RUNNING: "▶", STOPPED: "■", CREATING: "●", NONE: "■"}
 
 
 @dataclass
@@ -30,50 +30,32 @@ class SandboxRow:
     container: str = ""
 
 
+def rows_pending() -> list[SandboxRow]:
+    """Rows from the profile cache only (no podman) — instant first paint;
+    the real status arrives from list_rows() in a worker."""
+    return [SandboxRow(profile=prof, status=PENDING) for prof in state.load()]
+
+
+def _match(prof: state.Profile, cont: dict[str, str]) -> tuple[str, str]:
+    """(container_name, status) for a profile given {name: state}."""
+    prefix = _container_prefix(prof.project_name, prof.harness)
+    name = next((n for n in sorted(cont) if n.startswith(prefix)), "")
+    if not name:
+        return "", NONE
+    return name, RUNNING if cont[name] == "running" else STOPPED
+
+
 def list_rows() -> list[SandboxRow]:
-    rows = []
-    for prof in state.load():
-        name, container, status = _lookup(prof)
-        rows.append(SandboxRow(profile=prof, status=status, container=container))
-    return rows
-
-
-def _all_containers() -> dict[str, tuple[str, str]]:
-    """Single podman ps -a → {container_name: (name, state)}.
-
-    Returns {} on error. One subprocess call replaces N per-profile lookups.
-    """
-    try:
-        out = subprocess.run(
-            ["podman", "ps", "-a", "--format", "{{.Names}}\t{{.State}}"],
-            capture_output=True, text=True, timeout=8,
-        ).stdout
-    except Exception:
-        return {}
-    m: dict[str, tuple[str, str]] = {}
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 2:
-            name, st = parts
-            m[name] = (name, st)
-    return m
-
-
-def list_rows_fast() -> list[SandboxRow]:
-    """list_rows using a single podman ps call (one subprocess for all profiles)."""
-    cont = _all_containers()
+    """All profiles with their container status — ONE podman query for all
+    (API when available, else one `podman ps -a`). Blocking: call from a
+    worker."""
+    cont = podman.containers()
     rows: list[SandboxRow] = []
     for prof in state.load():
-        prefix = _container_prefix(prof.project_name, prof.harness)
-        name = next((n for n in cont if n.startswith(prefix)), "")
-        if name and cont[name][1] == "running":
-            status = RUNNING
-        elif name:
-            status = STOPPED
-        else:
-            status = NONE
+        name, status = _match(prof, cont)
         rows.append(SandboxRow(profile=prof, status=status, container=name))
     return rows
+
 
 
 def _container_prefix(project_name: str, harness: str) -> str:
@@ -82,24 +64,9 @@ def _container_prefix(project_name: str, harness: str) -> str:
 
 
 def _lookup(prof: state.Profile) -> tuple[str, str, str]:
-    """Return (project_name, container_name, status) via podman ps -a."""
-    prefix = _container_prefix(prof.project_name, prof.harness)
-    try:
-        out = subprocess.run(
-            ["podman", "ps", "-a", "--format", "{{.Names}}\t{{.State}}"],
-            capture_output=True, text=True, timeout=8,
-        ).stdout
-    except Exception:
-        return prof.project_name, "", NONE
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) != 2:
-            continue
-        name, st = parts
-        if name.startswith(prefix):
-            status = RUNNING if st == "running" else STOPPED
-            return prof.project_name, name, status
-    return prof.project_name, "", NONE
+    """Return (project_name, container_name, status)."""
+    name, status = _match(prof, podman.containers())
+    return prof.project_name, name, status
 
 
 def start_argv(prof: state.Profile) -> list[str]:
@@ -119,11 +86,11 @@ def start(prof: state.Profile) -> None:
 
 
 def stop(prof: state.Profile) -> tuple[bool, str]:
-    name = _lookup(prof)[1]
-    if not name:
+    _p, name, status = _lookup(prof)
+    if not name or status != RUNNING:
         return False, "no running container"
-    r = subprocess.run(["podman", "stop", name], capture_output=True, text=True, timeout=30)
-    return r.returncode == 0, r.stdout.strip() or r.stderr.strip()
+    ok, msg = podman.stop(name)
+    return ok, msg or ("stopped " + name if ok else "stop failed")
 
 
 def exec_argv(prof: state.Profile) -> list[str] | None:
@@ -150,20 +117,10 @@ def info(prof: state.Profile) -> dict:
         "trust": "",
     }
     if container:
-        try:
-            r = subprocess.run(
-                ["podman", "inspect", "--format",
-                 "{{.ImageName}}|{{.NetworkSettings.Networks}}",
-                 container],
-                capture_output=True, text=True, timeout=8,
-            )
-            if r.returncode == 0 and r.stdout:
-                parts = r.stdout.strip().split("|", 1)
-                data["image"] = parts[0]
-                nets = parts[1] if len(parts) > 1 else ""
-                data["net"] = nets
-        except Exception:
-            pass
+        d = podman.inspect_container(container) or {}
+        data["image"] = d.get("ImageName") or ""
+        nets = ((d.get("NetworkSettings") or {}).get("Networks") or {})
+        data["net"] = ", ".join(sorted(nets)) if isinstance(nets, dict) else str(nets)
     return data
 
 
@@ -172,14 +129,9 @@ def remove(prof: state.Profile) -> tuple[bool, str]:
     _name, container, status = _lookup(prof)
     if container:
         if status == RUNNING:
-            try:
-                subprocess.run(["podman", "stop", container],
-                               capture_output=True, text=True, timeout=30)
-            except Exception:
-                pass
-        r = subprocess.run(["podman", "rm", "-f", container],
-                           capture_output=True, text=True, timeout=30)
-        if r.returncode != 0:
-            return False, r.stderr.strip() or r.stdout.strip() or "rm failed"
+            podman.stop(container)
+        ok, msg = podman.rm_force(container)
+        if not ok:
+            return False, msg or "rm failed"
     state.remove(prof.id)
     return True, "removed"

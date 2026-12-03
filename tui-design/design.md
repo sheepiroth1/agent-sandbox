@@ -332,6 +332,25 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
   sandbox stop/remove, build completion, gateway commands) — so there is no
   stale data.
 
+### Never block the UI on podman
+- Each podman **CLI** call costs ~170–280 ms on rootless WSL (process start +
+  state load), even `podman version`. The **libpod REST API** on the user
+  socket answers the same queries in ~0.2–12 ms.
+- `tui/podman.py` uses the API when the socket is reachable
+  (`$AGENT_SANDBOX_PODMAN_SOCK`, `$CONTAINER_HOST`, or
+  `$XDG_RUNTIME_DIR/podman/podman.sock`; enable with
+  `systemctl --user enable --now podman.socket`), else falls back to the CLI.
+  Both paths return the same JSON shapes; the socket is re-probed every 30 s
+  while down, so enabling it later is picked up without restarting.
+- Every podman / `clip.exe` / admin-script call runs in a worker thread
+  (`App.run_bg`); the UI updates when it returns. Stop/remove/admin show a
+  "stopping…" notice.
+- First paint comes from the profile cache (status `·` grey) — no podman wait.
+- `/` on the sandbox list filters the loaded rows in memory.
+- Status and gateway workers use **separate worker groups**: an `exclusive`
+  worker cancels every worker in its group, so sharing the default group made
+  `r` silently cancel the status reload.
+
 ### Hangs fixed
 - `list_rows` called `podman ps` **per profile** → one call for all profiles.
 - `on_data_table_row_highlighted` fired for every DataTable → a

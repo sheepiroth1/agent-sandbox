@@ -22,12 +22,14 @@ from .network_rule_per_project import NetworkRules
 # Status icon + row colour. The icon carries the meaning (play = running,
 # stop square = stopped, half circle = creating); the colour reinforces it.
 _STATUS_ICON = {
+    sbc.PENDING: "·",
     sbc.RUNNING: "▶",
     sbc.CREATING: "◐",
     sbc.STOPPED: "■",
     sbc.NONE: "■",
 }
 _STATUS_COLOR = {
+    sbc.PENDING: "grey50",
     sbc.RUNNING: "green",
     sbc.CREATING: "yellow",
     sbc.STOPPED: "red",
@@ -94,10 +96,19 @@ class SandboxList(VerticalScroll):
 
     def on_mount(self) -> None:
         self._rows = []
+        self._all_rows = []
+        self._needle = ""
+        # Paint immediately from the profile cache (no podman); the app's
+        # status worker fills in the real status a moment later.
         self.refresh_rows()
 
     def on_resize(self, event) -> None:
-        self.render_rows(getattr(self, "_rows", []))
+        self.render_rows(getattr(self, "_all_rows", []))
+
+    def filter(self, needle: str) -> None:
+        """`/` search: filter the loaded rows by project name (in memory)."""
+        self._needle = needle.lower()
+        self.render_rows(self._all_rows, keep_cursor=False)
 
     # ---- column sizing ----
     def _widths(self, rows) -> tuple[int, int]:
@@ -114,7 +125,10 @@ class SandboxList(VerticalScroll):
         columns to the panel so nothing is cut off or scrolls sideways."""
         table = self.query_one("#sandbox-table", DataTable)
         cur = table.cursor_row
-        self._rows = list(rows)
+        self._all_rows = list(rows)
+        needle = getattr(self, "_needle", "")
+        self._rows = [r for r in self._all_rows
+                      if not needle or needle in r.profile.project_name.lower()]
         project_w, harness_w = self._widths(self._rows)
         try:
             table.columns["project"].width = project_w
@@ -141,7 +155,13 @@ class SandboxList(VerticalScroll):
                 pass
 
     def refresh_rows(self) -> None:
-        self.render_rows(sbc.list_rows())
+        """Instant repaint from the profile cache, then a background status
+        reload (never blocks on podman)."""
+        self.render_rows(sbc.rows_pending())
+        try:
+            self.app._refresh_status()
+        except Exception:
+            pass
 
     def selected(self) -> sbc.SandboxRow | None:
         table = self.query_one("#sandbox-table", DataTable)
