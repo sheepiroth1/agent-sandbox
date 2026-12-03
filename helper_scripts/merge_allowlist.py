@@ -530,27 +530,44 @@ class Bound:
         return len(self.members) > 1
 
 
+def _port_overlap(a: Rule, b: Rule) -> bool:
+    """True if the two rules' port sets overlap. An empty port spec means "all
+    ports", which overlaps anything. Disjoint ports (e.g. :443 vs :80 on the
+    same host) do NOT overlap — such rules match different traffic and must not
+    be grouped as a parent/child bound."""
+    if not a.ports or not b.ports:
+        return True
+    try:
+        pa = set(parse_port_spec(a.ports))
+        pb = set(parse_port_spec(b.ports))
+        return not pa.isdisjoint(pb)
+    except Exception:
+        return True
+
+
 def _host_overlap(a: Rule, b: Rule) -> bool:
     if a.kind != b.kind:
         return False
     if a.kind == "domain":
         if a.host == b.host:
-            return True
+            return _port_overlap(a, b)
         for x, y in ((a, b), (b, a)):
             if x.host.startswith("*."):
                 base = x.host[1:]  # ".github.com"
                 if base and y.host.endswith(base) and y.host != base[1:]:
-                    return True
+                    return _port_overlap(a, b)
         return False
     # ip / cidr / @keyword
     if a.host.startswith("@") or b.host.startswith("@"):
-        return a.host == b.host
+        return a.host == b.host and _port_overlap(a, b)
     try:
         na = ipaddress.ip_network(a.host, strict=False)
         nb = ipaddress.ip_network(b.host, strict=False)
-        return na.overlaps(nb)
+        if na.overlaps(nb):
+            return _port_overlap(a, b)
+        return False
     except Exception:
-        return a.host == b.host
+        return a.host == b.host and _port_overlap(a, b)
 
 
 def _permissiveness(r: Rule) -> tuple:

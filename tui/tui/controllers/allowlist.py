@@ -117,17 +117,17 @@ def bounds_for(project_id: str) -> list[Bound]:
 
 
 def file_for(rule: Rule) -> str:
-    """The .conf file a rule came from (relative to its rules dir), for the
-    FILE column. Baseline catch-all -> the main file; baseline category ->
-    ``allowed_<kind>.d/<category>.conf``; project -> ``allowed_<kind>.conf``."""
+    """The .conf file basename a rule came from, for the FILE column (no path).
+    Baseline catch-all -> the main file; baseline category -> ``<category>.conf``;
+    project -> ``allowed_<kind>.conf``."""
     if rule.kind == "domain":
-        main, ddir = "allowed_domains.conf", "allowed_domains.d"
+        main = "allowed_domains.conf"
     else:
-        main, ddir = "allowed_ips.conf", "allowed_ips.d"
+        main = "allowed_ips.conf"
     if rule.source == "project":
         return main
     if rule.category:
-        return f"{ddir}/{rule.category}.conf"
+        return f"{rule.category}.conf"
     return main
 
 

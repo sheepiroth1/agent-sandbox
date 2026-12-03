@@ -26,3 +26,31 @@ def wrap_cell(text: str, width: int) -> str:
 def line_count(text: str, width: int) -> int:
     """Number of lines ``text`` occupies at ``width`` (>= 1)."""
     return len(wrap_lines(text, width))
+
+
+def fit_columns(table, container_width: int, specs) -> None:
+    """Set dynamic column widths so the table fills ``container_width``.
+
+    ``specs`` is a list of ``(key, kind, base_width[, weight])`` where kind is
+    ``"fixed"`` or ``"dynamic"``. Fixed columns keep their base width; dynamic
+    columns share the remaining space, split by weight (default 1). Each
+    column's render width is ``width + 2``, so the budget accounts for that.
+    """
+    n = len(specs)
+    fixed = sum(s[2] for s in specs if s[1] == "fixed")
+    dyn = [s for s in specs if s[1] == "dynamic"]
+    if not dyn:
+        return
+    budget = container_width - 2 * n - 2
+    if budget < 1:
+        budget = 1
+    dyn_budget = max(budget - fixed, len(dyn) * 6)
+    total_weight = sum((s[3] if len(s) > 3 else 1) for s in dyn) or 1
+    for s in dyn:
+        w = max(int(dyn_budget * (s[3] if len(s) > 3 else 1) / total_weight), 6)
+        try:
+            col = table.columns.get(s[0])
+            if col is not None:
+                col.width = w
+        except Exception:
+            pass

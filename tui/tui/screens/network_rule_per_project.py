@@ -51,9 +51,17 @@ def _wrap_host(host: str, width: int, highlight: str = "") -> str:
             out.extend(wrap_lines(ln, width))
     rendered = "\n".join(out)
     if highlight and rendered.endswith(highlight):
-        rendered = rendered[: -len(highlight)] + f"[u]{highlight}[/u]"
+        rendered = rendered[: -len(highlight)] + f"[bold]{highlight}[/bold]"
     return rendered
 _COL_W = {"arrow": 1, "SOURCE": 9, "ENTRY": 24, "PORTS": 10, "FILE": 22}
+# (key, kind, base_width[, weight]) — dynamic columns fill the available width.
+_COL_SPECS = [
+    ("arrow", "fixed", 1),
+    ("SOURCE", "fixed", 9),
+    ("PORTS", "fixed", 10),
+    ("ENTRY", "dynamic", 24, 2),
+    ("FILE", "dynamic", 18, 1),
+]
 
 
 @dataclass
@@ -199,6 +207,30 @@ class NetworkRules(NavigableDataTable):
         self.add_column("ENTRY", width=_COL_W["ENTRY"], key="ENTRY")
         self.add_column("PORTS", width=_COL_W["PORTS"], key="PORTS")
         self.add_column("FILE", width=_COL_W["FILE"], key="FILE")
+        self._fit_columns()
+
+    def _col_width(self, key: str) -> int:
+        """Current rendered width of a column (falls back to the base width)."""
+        try:
+            col = self.columns.get(key)
+            if col is not None and col.width:
+                return col.width
+        except Exception:
+            pass
+        return _COL_W.get(key, 20)
+
+    def _fit_columns(self) -> None:
+        """Size dynamic columns (ENTRY, FILE) to fill the right pane."""
+        from ..textutil import fit_columns
+        w = self.size.width
+        if not w:
+            return
+        fit_columns(self, w, _COL_SPECS)
+        if self._project_id:
+            self._render(keep_bound=self._current_bound_idx())
+
+    def on_resize(self, event) -> None:
+        self._fit_columns()
 
     def set_project(self, project_id: str) -> None:
         # No-op when the project hasn't changed — avoids the render →
@@ -248,17 +280,12 @@ class NetworkRules(NavigableDataTable):
                 )
                 n = len(members)
                 # Common portion = the superset's base (without the *. prefix),
-                # underlined in each member so the linkage is visible.
+                # bolded in each member so the linkage is visible.
                 highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
                 for i, r in enumerate(members):
-                    # Folder-tree connectors so expanded members read as a group.
-                    if i == 0:
-                        arrow = "▼"
-                    elif i == n - 1:
-                        arrow = "└"
-                    else:
-                        arrow = "│"
-                    self._add_row(bi, b, r, arrow, all_rules, highlight=highlight)
+                    arrow = "▼" if i == 0 else " "
+                    self._add_row(bi, b, r, arrow, all_rules,
+                                  highlight=highlight, colored=True)
                     if keep_bound == bi and i == 0:
                         target_row = len(self._row_map) - 1
             else:
@@ -275,12 +302,27 @@ class NetworkRules(NavigableDataTable):
                 self.cursor_row = target_row
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
-                 all_rules: list[al.Rule], highlight: str = "") -> None:
-        src = "[dim]baseline[/dim]" if r.source == "baseline" else "project"
-        entry = _wrap_host(r.host, _COL_W["ENTRY"], highlight=highlight)
-        file_cell = wrap_cell(al.file_for(r), _COL_W["FILE"])
+                 all_rules: list[al.Rule], highlight: str = "",
+                 colored: bool = False) -> None:
+        if colored:
+            src = f"[cyan]{r.source}[/cyan]"
+        else:
+            src = f"[dim]{r.source}[/dim]"
+        entry_w = self._col_width("ENTRY")
+        file_w = self._col_width("FILE")
+        entry = _wrap_host(r.host, entry_w, highlight=highlight)
+        file_cell = wrap_cell(al.file_for(r), file_w)
+        if colored:
+            # Wrap cells in a group color so expanded members read as a block
+            # (the bold common suffix inside the entry still stands out).
+            entry = f"[cyan]{entry}[/cyan]"
+            file_cell = f"[cyan]{file_cell}[/cyan]"
+            ports = f"[cyan]{r.ports or '-'}[/cyan]"
+            arrow = f"[cyan]{arrow}[/cyan]"
+        else:
+            ports = r.ports or "-"
         height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
-        self.add_row(arrow, src, entry, r.ports or "-", file_cell, height=height)
+        self.add_row(arrow, src, entry, ports, file_cell, height=height)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
 
     # ---- selection / navigation ----
