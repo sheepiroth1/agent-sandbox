@@ -33,21 +33,37 @@ def _status_cell(row: sbc.SandboxRow) -> str:
     return _STATUS_MARKUP.get(row.status, "[red]stopped[/red]")
 
 
-def _wrap(text: str, width: int) -> str:
-    """Wrap `text` to `width` columns, joining lines with `\n` so the DataTable
-    row grows to fit instead of truncating. Breaks at spaces/hyphens, hard-breaks
-    over-long tokens."""
+def _wrap_lines(text: str, width: int) -> list[str]:
+    """Wrap `text` to `width` columns, returning the list of lines. Breaks at
+    spaces/hyphens, hard-breaks over-long tokens."""
     if not text:
-        return ""
+        return [""]
     lines = textwrap.wrap(str(text), width=width,
                           break_long_words=True, break_on_hyphens=True)
-    return "\n".join(lines) if lines else ""
+    return lines if lines else [""]
+
+
+def _wrap(text: str, width: int) -> str:
+    """Wrap `text` to `width` columns, joining lines with `\n` so the DataTable
+    row grows to fit instead of truncating."""
+    return "\n".join(_wrap_lines(text, width))
 
 
 # Capped column widths — content wraps (newline) instead of being cut off.
 _STATUS_W = 10
 _PROJECT_W = 24
 _HARNESS_W = 12
+
+
+def _row_height(row: sbc.SandboxRow) -> int:
+    """Row height = the most wrapped lines among PROJECT/HARNESS (≥1). The
+    DataTable does not auto-grow row height for `\n`, so this must be passed to
+    `add_row(height=...)` or only the first line shows."""
+    return max(
+        len(_wrap_lines(row.profile.project_name, _PROJECT_W)),
+        len(_wrap_lines(row.profile.harness, _HARNESS_W)),
+        1,
+    )
 
 
 def _row_cells(row: sbc.SandboxRow) -> tuple[str, str, str]:
@@ -94,7 +110,7 @@ class SandboxList(VerticalScroll):
             self._rows = []
             return
         for r in self._rows:
-            table.add_row(*_row_cells(r))
+            table.add_row(*_row_cells(r), height=_row_height(r))
 
     def selected(self) -> sbc.SandboxRow | None:
         table = self.query_one("#sandbox-table", DataTable)

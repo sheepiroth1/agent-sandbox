@@ -161,7 +161,7 @@ class BuildImagesScreen(VerticalScroll):
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Build & Images[/b]   b:build  r:rebuild  R:rebuild all stale  l:view log", id="bi-title")
+        yield Static("[b]Build & Images[/b]", id="bi-title")
         table = NavigableDataTable(id="bi-table", cursor_type="row")
         table.add_column("IMAGE", width=42)
         table.add_column("STATE", width=8)
@@ -172,9 +172,12 @@ class BuildImagesScreen(VerticalScroll):
 
     def on_mount(self) -> None:
         self.refresh_table()
-        # UP at the top row returns focus to the top tab bar.
+        # UP/LEFT/RIGHT at an edge return focus to the top tab bar.
         try:
-            self.query_one("#bi-table", NavigableDataTable).on_up = lambda: self.app._focus_top_tabs()
+            t = self.query_one("#bi-table", NavigableDataTable)
+            t.on_up = lambda: self.app._focus_top_tabs()
+            t.on_left = lambda: self.app._focus_top_tabs()
+            t.on_right = lambda: self.app._focus_top_tabs()
         except Exception:
             pass
 

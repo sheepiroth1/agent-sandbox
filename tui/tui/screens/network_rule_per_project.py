@@ -153,10 +153,12 @@ class NetworkRules(NavigableDataTable):
         self._rendering = False  # re-entrancy guard for refresh_rules → render
 
     def on_mount(self) -> None:
-        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT) so the
-        # user can switch sub-tabs or exit to the sandbox. Expand/collapse is via
-        # spacebar (toggle) / A (toggle all) — NOT arrows, which are navigation.
+        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
+        # so the user can switch sub-tabs or exit to the sandbox. Expand/collapse
+        # is via spacebar (toggle) / A (toggle all) — NOT arrows, which are
+        # navigation.
         self.on_left = lambda: self.app._focus_right_pane()
+        self.on_right = lambda: self.app._focus_right_pane()
         self.on_up = lambda: self.app._focus_right_pane()
         self.add_column(" ", width=1, key="arrow")
         self.add_column("SOURCE", width=9, key="SOURCE")
@@ -210,13 +212,20 @@ class NetworkRules(NavigableDataTable):
                     key=lambda r: _col_value(r, self._sort_col, all_rules),
                     reverse=rev,
                 )
+                n = len(members)
                 for i, r in enumerate(members):
-                    arrow = "v" if i == 0 else " "
+                    # Folder-tree connectors so expanded members read as a group.
+                    if i == 0:
+                        arrow = "▼"
+                    elif i == n - 1:
+                        arrow = "└"
+                    else:
+                        arrow = "│"
                     self._add_row(bi, b, r, arrow, all_rules)
                     if keep_bound == bi and i == 0:
                         target_row = len(self._row_map) - 1
             else:
-                arrow = ">" if b.is_multi else " "
+                arrow = "▶" if b.is_multi else " "
                 self._add_row(bi, b, b.superset, arrow, all_rules)
                 if keep_bound == bi:
                     target_row = len(self._row_map) - 1
