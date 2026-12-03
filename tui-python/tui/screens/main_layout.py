@@ -71,6 +71,15 @@ class SandboxList(VerticalScroll):
     SandboxList #sandbox-table { height: 1fr; overflow-x: hidden; }
     """
 
+    # Row actions only apply while focus is in the sandbox list (enter=start
+    # arrives via on_data_table_row_selected, since the DataTable eats enter).
+    BINDINGS = [
+        ("x", "app.stop", "stop"),
+        ("e", "app.exec_sandbox", "exec"),
+        ("D", "app.remove", "remove"),
+        ("i", "app.info", "info"),
+    ]
+
     def compose(self) -> ComposeResult:
         table = NavigableDataTable(
             id="sandbox-table",
@@ -202,6 +211,12 @@ class MainLayout(Horizontal):
     MainLayout > TabbedContent { width: 1fr; }
     #nl-table { height: 1fr; }
     """
+
+    # Sandboxes-tab-wide keys (not active on the other top tabs).
+    BINDINGS = [
+        ("n", "app.new_sandbox", "new"),
+        ("r", "app.refresh", "refresh"),
+    ]
 
     def compose(self) -> ComposeResult:
         yield SandboxList()

@@ -220,11 +220,22 @@ class BuildImagesScreen(VerticalScroll):
         self._rows = rows
         self._render_rows()
 
+    def filter(self, needle: str) -> None:
+        """`/` search: show images whose name contains needle."""
+        self._needle = needle.lower()
+        self._render_rows()
+        self.query_one("#bi-table", DataTable).focus()
+
+    def _visible_rows(self) -> list:
+        needle = getattr(self, "_needle", "")
+        rows = getattr(self, "_rows", [])
+        return [r for r in rows if needle in r.name.lower()] if needle else rows
+
     def _render_rows(self) -> None:
         table = self.query_one("#bi-table", DataTable)
         cur = table.cursor_row
         table.clear()
-        for r in getattr(self, "_rows", []):
+        for r in self._visible_rows():
             state = (
                 "[green]current[/green]" if r.state == "current"
                 else "[red]stale[/red]" if r.state == "stale"
@@ -237,7 +248,7 @@ class BuildImagesScreen(VerticalScroll):
     def _selected(self) -> imgc.ImageRow | None:
         table = self.query_one("#bi-table", DataTable)
         idx = table.cursor_row
-        rows = getattr(self, "_rows", [])
+        rows = self._visible_rows()
         if idx is None or idx < 0 or idx >= len(rows):
             return None
         return rows[idx]

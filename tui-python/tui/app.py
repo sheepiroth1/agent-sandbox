@@ -36,18 +36,14 @@ class AgentSandboxApp(App):
     /* Data tables fill their panel and scroll internally (height: auto would
        grow to all rows and clip the bottom with no scroll). */
     #rules-table, #mounts-table, #gr-table, #bi-table { height: 1fr; }
-    KeyBar { dock: bottom; height: 1; }
+    KeyBar { dock: bottom; height: 2; }
     """
 
     TITLE = "Agent Sandbox"
+    # Only truly global keys live here. Per-tab actions are bound on the tab's
+    # own widgets (SandboxList / MainLayout / rules / global / build), so they
+    # never fire from another tab.
     BINDINGS = [
-        ("enter", "start", "start"),
-        ("x", "stop", "stop"),
-        ("e", "exec_sandbox", "exec"),
-        ("D", "remove", "remove"),
-        ("i", "info", "info"),
-        ("n", "new_sandbox", "new"),
-        ("r", "refresh", "refresh"),
         ("?", "help", "help"),
         ("escape", "back", "back"),
         ("ctrl+c", "quit", "quit"),
@@ -70,28 +66,26 @@ class AgentSandboxApp(App):
     def on_mount(self) -> None:
         # Default focus on the sandbox table so action keys work.
         self._focus_table()
-        # Only the container-status poll runs in the background (2s). The
-        # gateway indicator is painted once on launch and refreshed after the
-        # TUI actions that can change it (start/stop/restart via :command, the
-        # `r` refresh key) — no periodic gateway poll, so no stale-data churn.
+        # No background polling. Container status + gateway are loaded on
+        # launch and refreshed after the TUI actions that change them, when the
+        # Sandboxes tab is re-entered, and on `r`.
         self._refresh_gateway()
         self._refresh_status()
-        self.set_interval(2.0, self._refresh_status)
         self._update_keybar_for_focus()
 
     # ---- contextual bottom keybar ----
-    def watch_focused(self, focused) -> None:
-        try:
-            self._update_keybar_for_focus()
-        except Exception:
-            pass
+    # NOTE: App.focused is a plain property (not reactive), so a
+    # `watch_focused` on the App never fires — listen for focus events instead.
+    def on_descendant_focus(self, event) -> None:
+        self.call_after_refresh(self._update_keybar_for_focus)
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         # Top tab or right-pane sub-tab changed → refresh the contextual keybar.
-        try:
-            self._update_keybar_for_focus()
-        except Exception:
-            pass
+        self.call_after_refresh(self._update_keybar_for_focus)
+        # Entering the Sandboxes tab reloads container status (no poll).
+        if event.tabbed_content.id == "top-tabs" and \
+                getattr(event.pane, "id", None) == "tab-sandboxes":
+            self._refresh_status()
 
     def _update_keybar_for_focus(self) -> None:
         try:
@@ -102,11 +96,18 @@ class AgentSandboxApp(App):
             active_top = self.query_one("#top-tabs", TabbedContent).active
         except Exception:
             active_top = "tab-sandboxes"
+        try:
+            top_tabs = self.query_one("#top-tabs", TabbedContent).query_one("Tabs")
+        except Exception:
+            top_tabs = None
+        if top_tabs is not None and self.focused is top_tabs:
+            kb.set_left("←/→:switch tab  ↓:enter")
+            return
         if active_top == "tab-build":
             kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log")
             return
         if active_top == "tab-global":
-            kb.set_left("")
+            kb.set_left("a:add  e:edit  d:delete  click header:sort")
             return
         # Sandboxes top tab — depends on focus + right-pane sub-tab.
         try:
@@ -116,10 +117,18 @@ class AgentSandboxApp(App):
             in_right = self._focused_within(rp)
         except Exception:
             return
-        if in_right and right_active == "tab-rules":
-            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all")
-        elif in_right and right_active in ("tab-mounts", "tab-netlog"):
-            kb.set_left("/:filter  esc:back")
+        try:
+            rp_tabs = rp.query_one("Tabs")
+        except Exception:
+            rp_tabs = None
+        if rp_tabs is not None and self.focused is rp_tabs:
+            kb.set_left("←/→:switch sub-tab  ↓:enter")
+        elif in_right and right_active == "tab-rules":
+            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all  click header:sort")
+        elif in_right and right_active == "tab-mounts":
+            kb.set_left("/:filter")
+        elif in_right:
+            kb.set_left("")
         else:
             kb.set_left("enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh")
 
@@ -194,17 +203,19 @@ class AgentSandboxApp(App):
             self._focus_table_row0("#bi-table")
 
     def _focus_table_row0(self, selector: str = "#sandbox-table") -> None:
-        """Focus a DataTable and place the cursor on its first data row."""
+        """Focus a DataTable, keeping its previous selection (the cursor is
+        only reset to row 0 if it's out of range)."""
         try:
-            table = self.query_one(selector, DataTable)
-            if table.row_count:
-                try:
-                    table.move_cursor(row=0)
-                except Exception:
-                    table.cursor_row = 0
-            table.focus()
+            self._focus_keep_cursor(self.query_one(selector, DataTable))
         except Exception:
             pass
+
+    @staticmethod
+    def _focus_keep_cursor(table: DataTable) -> None:
+        cur = table.cursor_row
+        if table.row_count and (cur is None or not 0 <= cur < table.row_count):
+            table.move_cursor(row=0)
+        table.focus()
 
     def _focus_right_pane(self) -> None:
         """Focus the right-pane's sub-tab bar (Network Log/Rules/Mounts) so the
@@ -224,13 +235,7 @@ class AgentSandboxApp(App):
             if not active:
                 return
             pane = rp.query_one(f"#{active}")
-            table = pane.query_one(DataTable)
-            if table.row_count:
-                try:
-                    table.move_cursor(row=0)
-                except Exception:
-                    table.cursor_row = 0
-            table.focus()
+            self._focus_keep_cursor(pane.query_one(DataTable))
         except Exception:
             # Sub-tab has no table (e.g. Network Log placeholder) — nothing to enter.
             pass
@@ -248,6 +253,12 @@ class AgentSandboxApp(App):
         ch = event.character
         if ch == "/":
             event.prevent_default(); event.stop()
+            # Remember where focus was: the popup steals it.
+            try:
+                self._search_in_right = self._focused_within(
+                    self.query_one(MainLayout).query_one(RightPane))
+            except Exception:
+                self._search_in_right = False
             self.push_screen(SearchOverlay(on_submit=self._handle_search))
             return
         if ch == ":":
@@ -287,19 +298,30 @@ class AgentSandboxApp(App):
 
     # ---- search ----
     def _handle_search(self, needle: str) -> None:
-        """Filter the in-focus frame."""
+        """Filter the frame the user is in (the active top tab; on Sandboxes,
+        the right-pane sub-tab if focus was there, else the sandbox list)."""
+        active_top = self.query_one("#top-tabs", TabbedContent).active
+        if active_top == "tab-global":
+            self.query_one(GlobalRulesScreen).filter(needle)
+            return
+        if active_top == "tab-build":
+            self.query_one(BuildImagesScreen).filter(needle)
+            return
         try:
             ml = self.query_one(MainLayout)
         except Exception:
             return
         right = ml.query_one(RightPane)
-        active = right.active
-        if active == "tab-netlog":
-            ml.query_one(NetworkLog).filter(needle)
-            return
-        if active == "tab-mounts":
+        if self._search_in_right:
             from .screens.mounts import MountsTable
-            ml.query_one(MountsTable).filter(needle)
+            from .screens.network_rule_per_project import NetworkRules
+            target = {"tab-netlog": NetworkLog, "tab-mounts": MountsTable,
+                      "tab-rules": NetworkRules}.get(right.active)
+            if target is not None:
+                w = ml.query_one(target)
+                w.filter(needle)
+                if w.can_focus:
+                    w.focus()
             return
         # Default: filter the sandbox list by project name (case-insensitive).
         needle_l = needle.lower()
@@ -333,6 +355,17 @@ class AgentSandboxApp(App):
         else:
             self.notify(f"{tool}\ncommand: {cmd}", severity="error", timeout=10)
 
+    _search_in_right = False
+
+    def _reload_sandboxes(self) -> None:
+        """After a sandbox CRUD action: reload the list + the right panes."""
+        try:
+            ml = self.query_one(MainLayout)
+            ml.sandbox_list.refresh_rows()
+            ml.sync_right_panes()
+        except Exception:
+            pass
+
     def action_stop(self) -> None:
         row = self._selected()
         if not row:
@@ -341,7 +374,7 @@ class AgentSandboxApp(App):
         ok, msg = sbc.stop(row.profile)
         self.notify(msg or ("stopped" if ok else "failed"),
                     severity="information" if ok else "error")
-        self.query_one(MainLayout).sandbox_list.refresh_rows()
+        self._reload_sandboxes()
         self._focus_table()
 
     def action_exec_sandbox(self) -> None:
@@ -383,10 +416,7 @@ class AgentSandboxApp(App):
             ok, msg = sbc.remove(row.profile)
             self.notify(msg or ("removed" if ok else "failed"),
                         severity="information" if ok else "error")
-            try:
-                self.query_one(MainLayout).sandbox_list.refresh_rows()
-            except Exception:
-                pass
+            self._reload_sandboxes()
             self._focus_table()
 
         # Reuse ConfirmScreen from build_images for the confirm modal.
@@ -401,7 +431,13 @@ class AgentSandboxApp(App):
     def action_refresh(self) -> None:
         self._refresh_status()
         self._refresh_gateway_async()
-        self._focus_table()
+        try:
+            from .screens.mounts import MountsTable
+            from .screens.network_rule_per_project import NetworkRules
+            self.query_one(NetworkRules).refresh_rules()
+            self.query_one(MountsTable).refresh_mounts()
+        except Exception:
+            pass
         self.notify("refreshed")
 
     def action_help(self) -> None:

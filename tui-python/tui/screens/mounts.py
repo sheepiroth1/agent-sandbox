@@ -24,6 +24,7 @@ class MountsTable(NavigableDataTable):
         super().__init__(cursor_type="row", id="mounts-table")
         self._profile_id = ""
         self._needle = ""
+        self._fit_w = None
 
     def on_mount(self) -> None:
         # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
@@ -41,8 +42,9 @@ class MountsTable(NavigableDataTable):
     def _fit_columns(self) -> None:
         from ..textutil import fit_columns
         w = self.size.width
-        if not w:
-            return
+        if not w or w == self._fit_w:
+            return  # width unchanged (tab shown/hidden, content height change)
+        self._fit_w = w
         fit_columns(self, w, self._COL_SPECS)
         self.refresh_mounts()
 
@@ -56,13 +58,14 @@ class MountsTable(NavigableDataTable):
         if profile_id == self._profile_id:
             return
         self._profile_id = profile_id
-        self.refresh_mounts()
+        self.refresh_mounts(keep_cursor=False)  # different sandbox -> top
 
     def filter(self, needle: str) -> None:
         self._needle = needle.lower()
         self.refresh_mounts()
 
-    def refresh_mounts(self) -> None:
+    def refresh_mounts(self, keep_cursor: bool = True) -> None:
+        cur = self.cursor_row if keep_cursor else 0
         self.clear()
         if not self._profile_id:
             return
@@ -75,3 +78,5 @@ class MountsTable(NavigableDataTable):
                     and self._needle not in m.host.lower():
                 continue
             self.add_row(*row)
+        if cur and 0 < cur < self.row_count:
+            self.move_cursor(row=cur)
