@@ -432,11 +432,11 @@ func (m *Model) View() string {
 	case tabSandboxes:
 		body = m.renderSandboxesBody()
 	case tabGlobal:
-		// top bar(1) + tab bar(1) + section title(1) = y=3; table flush left.
-		m.global.table.SetOrigin(0, 3)
+		// top bar(1) + tab bar(1) = y=2; table flush left (no in-body title).
+		m.global.table.SetOrigin(0, 2)
 		body = m.global.View(m.width, m.tableViewHeight())
 	case tabBuild:
-		m.build.table.SetOrigin(0, 3)
+		m.build.table.SetOrigin(0, 2)
 		body = m.build.View(m.width, m.tableViewHeight())
 	}
 	keybar := m.renderKeyBar()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -144,6 +145,22 @@ func HandoverExists() bool {
 	}
 	return false
 }
+
+// RunHandover executes handover.sh in the foreground (tty connected) so the
+// start script takes over the terminal. Mirrors the outer wrapper the Python
+// console-script relies on. Returns the run error.
+func RunHandover() error {
+	p := handoverFile()
+	if _, err := os.Stat(p); err != nil {
+		return nil
+	}
+	cmd := exec.Command("sh", p)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// ClearHandover removes the handover file (after it has run).
+func ClearHandover() { _ = os.Remove(handoverFile()) }
 
 // RepoRoot exposes the repo root (dir containing paths.env) for callers that
 // need START_SCRIPT etc.

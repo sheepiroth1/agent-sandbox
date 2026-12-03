@@ -442,7 +442,7 @@ func (g *globalScreen) View(w, h int) string {
 	if len(g.rules) == 0 {
 		return lipglossNewStyle().Padding(0, 1).Render("No baseline rules. Press a to add.")
 	}
-	return lipglossTitle("Network Rules (Global)") + "\n" + g.table.Render(w, h-1)
+	return g.table.Render(w, h)
 }
 
 func (g *globalScreen) sortBy(key string) {
@@ -562,7 +562,7 @@ func (b *buildScreen) refresh(m *Model) {
 }
 
 func (b *buildScreen) View(w, h int) string {
-	return lipglossTitle("Build & Images") + "\n" + b.table.Render(w, h-1)
+	return b.table.Render(w, h)
 }
 
 func (b *buildScreen) selected() *images.Row {
