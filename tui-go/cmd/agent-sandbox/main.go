@@ -17,20 +17,30 @@ func main() {
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 	}
-	p := tea.NewProgram(ui.NewModel(), opts...)
-	final, err := p.Run()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "agent-sandbox: %v\n", err)
-		os.Exit(1)
+	// Loop so the create-sandbox handover can run in the foreground and then
+	// the TUI relaunches — the same contract the Python console-script wrapper
+	// provides (exit 42 → run handover.sh → relaunch).
+	for {
+		p := tea.NewProgram(ui.NewModel(), opts...)
+		final, err := p.Run()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent-sandbox: %v\n", err)
+			os.Exit(1)
+		}
+		exitCode := 0
+		if m, ok := final.(*ui.Model); ok {
+			exitCode = m.ExitCode()
+		}
+		if exitCode == state.HandoverExitCode && state.HandoverExists() {
+			// The model wrote handover.sh (cd '<project>' && exec
+			// agent_sandbox_start.py …); run it in the foreground with the tty,
+			// then relaunch the TUI.
+			if err := state.RunHandover(); err != nil {
+				fmt.Fprintf(os.Stderr, "agent-sandbox: handover failed: %v\n", err)
+			}
+			state.ClearHandover()
+			continue
+		}
+		os.Exit(exitCode)
 	}
-	exitCode := 0
-	if m, ok := final.(*ui.Model); ok {
-		exitCode = m.ExitCode()
-	}
-	// Create-sandbox handover: exit 42 so the outer wrapper runs handover.sh
-	// (cd + exec agent_sandbox_start.py) in the foreground, then relaunches.
-	if exitCode == state.HandoverExitCode || state.HandoverExists() {
-		os.Exit(state.HandoverExitCode)
-	}
-	os.Exit(exitCode)
 }
