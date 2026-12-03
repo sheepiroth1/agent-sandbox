@@ -33,6 +33,9 @@ class AgentSandboxApp(App):
     #topbar #gw.stopped { color: $error; }
     #topbar #gw.unknown { color: grey; }
     #top-tabs { height: 1fr; }
+    /* Data tables fill their panel and scroll internally (height: auto would
+       grow to all rows and clip the bottom with no scroll). */
+    #rules-table, #mounts-table, #gr-table, #bi-table { height: 1fr; }
     KeyBar { dock: bottom; height: 1; }
     """
 
