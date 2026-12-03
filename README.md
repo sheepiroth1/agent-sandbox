@@ -134,9 +134,9 @@ Use the `--exec` option. Put the full command in quotes. The command must start 
 There is a terminal UI, `agent-sandbox`, for managing sandboxes and allowlists without retyping flags. It runs on the host (not in a container) and drives the existing scripts — it adds no new operations.
 
 ```bash
-# one-time install (creates tui/.venv and the agent-sandbox command)
-python3 -m venv ~/agent-sandbox/tui/.venv
-~/agent-sandbox/tui/.venv/bin/pip install -e ~/agent-sandbox/tui
+# one-time install (creates tui-python/.venv and the agent-sandbox command)
+python3 -m venv ~/agent-sandbox/tui-python/.venv
+~/agent-sandbox/tui-python/.venv/bin/pip install -e ~/agent-sandbox/tui-python
 
 # run it
 ~/agent-sandbox/agent-sandbox

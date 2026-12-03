@@ -8,7 +8,7 @@ specificity precedence. Imported by:
   ``egress/sing-box/scripts/singbox_loader.py`` — the loader turns a
   ``MergedResult`` into sing-box's rule format; the daemon watches the allowlist
   dirs and reruns merge → load on change.
-- the TUI — imports this module directly (``tui/tui/reuse.py`` puts
+- the TUI — imports this module directly (``tui-python/tui/reuse.py`` puts
   ``helper_scripts`` on ``sys.path``) and calls ``write_json`` / ``merge`` /
   ``merged_to_json`` for its source-of-truth view. No CLI subprocess.
 

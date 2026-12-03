@@ -6,11 +6,11 @@ on the host (not inside a container) and drives the existing repo scripts.
 ## Install
 
 ```sh
-python3 -m venv tui/.venv
-tui/.venv/bin/pip install -e tui
+python3 -m venv tui-python/.venv
+tui-python/.venv/bin/pip install -e tui-python
 ```
 
-This creates `tui/.venv/bin/agent-sandbox`.
+This creates `tui-python/.venv/bin/agent-sandbox`.
 
 ## Run
 
@@ -23,7 +23,7 @@ From the repo root:
 Or directly:
 
 ```sh
-tui/.venv/bin/agent-sandbox
+tui-python/.venv/bin/agent-sandbox
 ```
 
 ## Layout
