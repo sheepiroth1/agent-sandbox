@@ -50,6 +50,11 @@ class MountsTable(NavigableDataTable):
         self._fit_columns()
 
     def set_profile(self, profile_id: str) -> None:
+        # No-op when the project hasn't changed — otherwise the 2s sandbox
+        # auto-refresh (move_cursor → RowHighlighted → sync_right_panes) would
+        # rebuild this table every tick and reset the cursor to row 0.
+        if profile_id == self._profile_id:
+            return
         self._profile_id = profile_id
         self.refresh_mounts()
 
