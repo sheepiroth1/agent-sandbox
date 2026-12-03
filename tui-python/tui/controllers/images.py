@@ -1,11 +1,10 @@
 """Build & Images controller: inventory, freshness, build/rebuild, cascade."""
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import paths, reuse
+from .. import paths, podman, reuse
 
 REPO_ROOT = reuse.REPO_ROOT
 BUILD_SCRIPT = REPO_ROOT / "image_build" / "build_sandbox_image.py"
@@ -26,19 +25,6 @@ class ImageRow:
     harness: str = ""  # for project/harness images
 
 
-def _podman(args: list[str], timeout: int = 10) -> str:
-    try:
-        r = subprocess.run(["podman", *args], capture_output=True, text=True, timeout=timeout)
-        return r.stdout if r.returncode == 0 else ""
-    except Exception:
-        return ""
-
-
-def _exists(image: str) -> bool:
-    r = subprocess.run(["podman", "image", "exists", image], capture_output=True)
-    return r.returncode == 0
-
-
 def list_harnesses() -> list[str]:
     hdir = paths.harness_layer_dir()
     if not hdir.is_dir():
@@ -47,19 +33,9 @@ def list_harnesses() -> list[str]:
 
 
 def _all_images() -> dict[str, tuple[int, str]]:
-    """{ref: (size_bytes, created_at)} for every local image — ONE podman call
-    (the old per-image exists+inspect loop took ~2s and blocked the UI)."""
-    import json
-    out = _podman(["images", "--format", "json"], timeout=15)
-    try:
-        data = json.loads(out) if out.strip() else []
-    except ValueError:
-        return {}
-    imgs: dict[str, tuple[int, str]] = {}
-    for x in data:
-        for name in x.get("Names") or []:
-            imgs[name] = (x.get("Size") or 0, x.get("CreatedAt") or "")
-    return imgs
+    """{ref: (size_bytes, YYYY-MM-DD)} for every local image — one query
+    (API when available, else one `podman images --format json`)."""
+    return podman.images()
 
 
 def inventory() -> list[ImageRow]:

@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-import subprocess
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Static, TabbedContent, TabPane, DataTable, Input
 
-from . import clipboard
+from . import clipboard, podman
 from .controllers import sandbox as sbc
 from .screens.build_images import BuildImagesScreen
 from .screens.create_sandbox import CreateSandboxScreen
@@ -69,7 +68,9 @@ class AgentSandboxApp(App):
         # No background polling. Container status + gateway are loaded on
         # launch and refreshed after the TUI actions that change them, when the
         # Sandboxes tab is re-entered, and on `r`.
-        self._refresh_gateway()
+        # Both load in background threads: the first frame paints immediately
+        # from the profile cache (status "·" until the query returns).
+        self._refresh_gateway_async()
         self._refresh_status()
         self._update_keybar_for_focus()
 
@@ -323,13 +324,38 @@ class AgentSandboxApp(App):
                 if w.can_focus:
                     w.focus()
             return
-        # Default: filter the sandbox list by project name (case-insensitive).
-        needle_l = needle.lower()
-        rows = sbc.list_rows()
-        if needle_l:
-            rows = [r for r in rows if needle_l in r.profile.project_name.lower()]
-        ml.sandbox_list.render_rows(rows, keep_cursor=False)
+        # Default: filter the already-loaded sandbox rows (no podman query).
+        ml.sandbox_list.filter(needle)
         self._focus_table()
+
+    # ---- background jobs ----
+    def run_bg(self, fn, done=None, *, start_msg: str | None = None,
+               group: str = "action", exclusive: bool = False) -> None:
+        """Run blocking ``fn`` (podman, clip.exe, scripts) in a thread so the UI
+        never waits on it; ``done(result)`` then runs on the UI loop."""
+        if start_msg:
+            self.notify(start_msg)
+
+        async def job():
+            try:
+                res = await asyncio.to_thread(fn)
+            except Exception as e:  # surface, don't crash the app
+                self.notify(f"error: {e}", severity="error")
+                return
+            if done is not None:
+                done(res)
+
+        self.run_worker(job(), group=group, exclusive=exclusive)
+
+    def _copy_cmd(self, cmd: str) -> None:
+        """Copy ``cmd`` to the clipboard (clip.exe is ~100ms+) off the UI loop."""
+        def done(res):
+            ok, tool = res
+            if ok:
+                self.notify(f"copied ({tool}): {cmd}", severity="information")
+            else:
+                self.notify(f"{tool}\ncommand: {cmd}", severity="error", timeout=10)
+        self.run_bg(lambda: clipboard.copy_text(cmd), done)
 
     # ---- sandbox actions ----
     def _selected(self):
@@ -348,59 +374,64 @@ class AgentSandboxApp(App):
             self.action_exec_sandbox()
             return
         argv = sbc.start_argv(row.profile)
-        cmd = f"cd {shlex.quote(str(row.profile.project_path))} && " + shlex.join(argv)
-        ok, tool = clipboard.copy_text(cmd)
-        if ok:
-            self.notify(f"copied ({tool}): {cmd}", severity="information")
-        else:
-            self.notify(f"{tool}\ncommand: {cmd}", severity="error", timeout=10)
+        self._copy_cmd(f"cd {shlex.quote(str(row.profile.project_path))} && " + shlex.join(argv))
 
     _search_in_right = False
 
     def _reload_sandboxes(self) -> None:
-        """After a sandbox CRUD action: reload the list + the right panes."""
-        try:
-            ml = self.query_one(MainLayout)
-            ml.sandbox_list.refresh_rows()
-            ml.sync_right_panes()
-        except Exception:
-            pass
+        """After a sandbox CRUD action: reload status + the right panes."""
+        self._refresh_status()
 
     def action_stop(self) -> None:
         row = self._selected()
         if not row:
             self.notify("no sandbox selected", severity="warning")
             return
-        ok, msg = sbc.stop(row.profile)
-        self.notify(msg or ("stopped" if ok else "failed"),
-                    severity="information" if ok else "error")
-        self._reload_sandboxes()
-        self._focus_table()
+
+        def done(res):
+            ok, msg = res
+            self.notify(msg or ("stopped" if ok else "failed"),
+                        severity="information" if ok else "error")
+            self._reload_sandboxes()
+
+        self.run_bg(lambda: sbc.stop(row.profile), done,
+                    start_msg=f"stopping {row.profile.project_name}…")
 
     def action_exec_sandbox(self) -> None:
         row = self._selected()
         if not row:
             self.notify("no sandbox selected", severity="warning")
             return
-        argv = sbc.exec_argv(row.profile)
-        if not argv:
-            self.notify("no running container to exec into", severity="warning")
-            return
-        # Copy the exec command to the clipboard; the user pastes it into their
-        # own console. No tty handover.
-        cmd = shlex.join(argv)
-        ok, tool = clipboard.copy_text(cmd)
-        if ok:
-            self.notify(f"copied ({tool}): {cmd}", severity="information")
-        else:
-            self.notify(f"{tool}\ncommand: {cmd}", severity="error", timeout=10)
+
+        # Look up the live container, then copy `podman exec` to the clipboard;
+        # the user pastes it into their own console. No tty handover.
+        def find_and_copy():
+            argv = sbc.exec_argv(row.profile)
+            if not argv:
+                return None, None
+            cmd = shlex.join(argv)
+            return cmd, clipboard.copy_text(cmd)
+
+        def done(res):
+            cmd, copied = res
+            if cmd is None:
+                self.notify("no running container to exec into", severity="warning")
+                return
+            ok, tool = copied
+            if ok:
+                self.notify(f"copied ({tool}): {cmd}", severity="information")
+            else:
+                self.notify(f"{tool}\ncommand: {cmd}", severity="error", timeout=10)
+
+        self.run_bg(find_and_copy, done)
 
     def action_info(self) -> None:
         row = self._selected()
         if not row:
             self.notify("no sandbox selected", severity="warning")
             return
-        self.push_screen(SandboxInfoScreen(sbc.info(row.profile)))
+        self.run_bg(lambda: sbc.info(row.profile),
+                    lambda info: self.push_screen(SandboxInfoScreen(info)))
 
     def action_new_sandbox(self) -> None:
         self.push_screen(CreateSandboxScreen())
@@ -412,12 +443,16 @@ class AgentSandboxApp(App):
             return
         name = row.profile.project_name
 
-        def on_confirm():
-            ok, msg = sbc.remove(row.profile)
+        def done(res):
+            ok, msg = res
             self.notify(msg or ("removed" if ok else "failed"),
                         severity="information" if ok else "error")
             self._reload_sandboxes()
             self._focus_table()
+
+        def on_confirm():
+            self.run_bg(lambda: sbc.remove(row.profile), done,
+                        start_msg=f"removing {name}…")
 
         # Reuse ConfirmScreen from build_images for the confirm modal.
         from .screens.build_images import ConfirmScreen
@@ -444,44 +479,30 @@ class AgentSandboxApp(App):
         self.push_screen(HelpOverlay())
 
     # ---- async status / gateway refresh ----
+    # Separate worker groups: an exclusive worker cancels every other worker in
+    # its group, so status + gateway sharing the default group meant starting
+    # one (e.g. `r`) silently cancelled the other.
     def _refresh_status(self) -> None:
-        # Skip while a modal screen is open.
-        if isinstance(self.screen, ModalScreen):
-            return
-        self.run_worker(self._refresh_status_worker(), exclusive=True)
-
-    async def _refresh_status_worker(self) -> None:
-        loop = asyncio.get_event_loop()
-        rows = await loop.run_in_executor(None, sbc.list_rows_fast)
-        self._apply_rows(rows)
+        self.run_bg(sbc.list_rows, self._apply_rows, group="status", exclusive=True)
 
     def _apply_rows(self, rows) -> None:
         try:
-            self.query_one(MainLayout).sandbox_list.render_rows(rows)
+            ml = self.query_one(MainLayout)
+            ml.sandbox_list.render_rows(rows)
+            ml.sync_right_panes()
         except Exception:
             pass
 
     def _refresh_gateway_async(self) -> None:
-        if isinstance(self.screen, ModalScreen):
-            return
-        self.run_worker(self._refresh_gateway_worker(), exclusive=True)
+        self.run_bg(self._gateway_status, self._apply_gateway,
+                    group="gateway", exclusive=True)
 
-    async def _refresh_gateway_worker(self) -> None:
-        loop = asyncio.get_event_loop()
-        status = await loop.run_in_executor(None, self._gateway_status)
-        self._apply_gateway(status)
-
-    def _gateway_status(self) -> str | None:
+    @staticmethod
+    def _gateway_status() -> str | None:
         try:
-            r = subprocess.run(
-                ["podman", "inspect", "egress-gateway", "--format", "{{.State.Status}}"],
-                capture_output=True, text=True, timeout=6,
-            )
+            return podman.container_state("egress-gateway") or "stopped"
         except Exception:
             return None
-        if r.returncode != 0 or not r.stdout.strip():
-            return "stopped"
-        return r.stdout.strip()
 
     def _apply_gateway(self, status: str | None) -> None:
         try:
@@ -499,10 +520,6 @@ class AgentSandboxApp(App):
         else:
             gw.add_class("stopped")
 
-    def _refresh_gateway(self) -> None:
-        """Synchronous gateway refresh (kept for direct/immediate use)."""
-        self._apply_gateway(self._gateway_status())
-
     # ---- admin (M8) ----
     def _run_admin_command(self, line: str) -> None:
         from .controllers import admin as adm
@@ -510,7 +527,6 @@ class AgentSandboxApp(App):
         cmd = adm.parse(line)
         if cmd is None:
             self.notify(f"unknown command: {line!r}", severity="warning")
-            self._focus_table()
             return
         if cmd.stream:
             self.app.push_screen(BuildLogScreen(cmd.argv))
@@ -525,8 +541,12 @@ class AgentSandboxApp(App):
 
     def _exec_admin(self, cmd) -> None:
         from .controllers import admin as adm
-        ok, out = adm.run(cmd)
-        self.notify(out[:200] or ("done" if ok else "failed"),
-                    severity="information" if ok else "error")
-        self._refresh_gateway_async()
-        self._focus_table()
+
+        def done(res):
+            ok, out = res
+            self.notify(out[:200] or ("done" if ok else "failed"),
+                        severity="information" if ok else "error")
+            self._refresh_gateway_async()
+            self._refresh_status()
+
+        self.run_bg(lambda: adm.run(cmd), done, start_msg=f"running {cmd.description}…")

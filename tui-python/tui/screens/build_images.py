@@ -275,15 +275,17 @@ class BuildImagesScreen(VerticalScroll):
         self._with_cascade(row.name, rebuild=True)
 
     def _with_cascade(self, ref: str, rebuild: bool) -> None:
-        affected = imgc.cascade_affected(ref)
-        if affected:
-            self.app.push_screen(ConfirmScreen(
-                f"confirm {'rebuild' if rebuild else 'build'} - {ref}",
-                affected,
-                lambda: self._run_build(ref, rebuild),
-            ))
-        else:
-            self._run_build(ref, rebuild)
+        # The affected-children lookup queries podman — do it off the UI loop.
+        def done(affected):
+            if affected:
+                self.app.push_screen(ConfirmScreen(
+                    f"confirm {'rebuild' if rebuild else 'build'} - {ref}",
+                    affected,
+                    lambda: self._run_build(ref, rebuild),
+                ))
+            else:
+                self._run_build(ref, rebuild)
+        self.app.run_bg(lambda: imgc.cascade_affected(ref), done)
 
     def action_rebuild_all_stale(self) -> None:
         stale = [r.name for r in getattr(self, "_rows", []) if r.state == "stale"]
