@@ -155,7 +155,7 @@ class GlobalRulesScreen(VerticalScroll):
         self._fit_columns()
 
     # Domains and IPs share one table; colour tells them apart.
-    _KIND_COLOR = {"domain": "cyan", "ip": "magenta"}
+    _KIND_COLOR = {"domain": "cyan", "ip": "medium_purple1"}
 
     def refresh_table(self) -> None:
         from ..textutil import wrap_cell

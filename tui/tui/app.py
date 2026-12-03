@@ -106,7 +106,7 @@ class AgentSandboxApp(App):
             kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log")
             return
         if active_top == "tab-global":
-            kb.set_left("a:add  e:edit  d:delete   [cyan]domain[/cyan] [magenta]ip[/magenta]")
+            kb.set_left("a:add  e:edit  d:delete   [cyan]domain[/cyan] [medium_purple1]ip[/medium_purple1]")
             return
         # Sandboxes top tab — depends on focus + right-pane sub-tab.
         try:
