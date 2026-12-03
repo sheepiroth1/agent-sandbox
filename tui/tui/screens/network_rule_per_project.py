@@ -268,11 +268,11 @@ class NetworkRules(NavigableDataTable):
             key=lambda b: _col_value(b.superset, self._sort_col, all_rules),
             reverse=rev,
         )
-        # Preserve the viewport so expand/collapse/sort never shifts the view —
-        # the user keeps their eye-line; expanded rows below the fold are reached
-        # by scrolling.
-        saved_scroll = self.scroll_y
         self._row_map = []
+        # clear() resets scroll_y to 0; save and restore it so the viewport
+        # never shifts on expand/collapse/sort. move_cursor(scroll=False) below
+        # doesn't auto-scroll, so the restore sticks (no async fight).
+        saved_scroll = self.scroll_y
         self.clear()
         target_row = None
         for bi, b in enumerate(self._bounds):
@@ -299,12 +299,14 @@ class NetworkRules(NavigableDataTable):
         if target_row is None:
             target_row = 0
         if self._row_map:
+            # scroll=False: move the cursor without auto-scrolling, so
+            # expand/collapse/sort never yanks the viewport. The user keeps
+            # their eye-line; expanded rows below the fold are reached by
+            # scrolling (and wheel-scroll stays where they left it).
             try:
-                self.move_cursor(row=target_row)
+                self.move_cursor(row=target_row, scroll=False)
             except Exception:
                 self.cursor_row = target_row
-            # Restore the viewport AFTER move_cursor (which auto-scrolls to the
-            # cursor) so expand/collapse doesn't yank the view.
             self.scroll_y = saved_scroll
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
