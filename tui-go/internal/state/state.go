@@ -1,24 +1,20 @@
 // Package state manages the sandbox profile cache (~/.config/agent-sandbox/
-// sandboxes.json) and the start/exec handover file, mirroring tui/state.py.
+// sandboxes.json), mirroring tui/state.py. Start/exec copy the command to the
+// clipboard for the user to run themselves — there is no handover file.
 package state
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"agent-sandbox-tui/internal/paths"
 	"agent-sandbox-tui/internal/project"
-	"agent-sandbox-tui/internal/shquote"
 )
 
-// HandoverExitCode is returned by main when a handover.sh was written, so the
-// outer wrapper runs it in the foreground then relaunches the TUI.
-const HandoverExitCode = 42
+func cacheFile() string { return filepath.Join(configDir(), "sandboxes.json") }
 
 func configDir() string {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
@@ -27,8 +23,6 @@ func configDir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "agent-sandbox")
 }
-func cacheFile() string  { return filepath.Join(configDir(), "sandboxes.json") }
-func handoverFile() string { return filepath.Join(configDir(), "handover.sh") }
 
 // Flags are the per-profile toggles.
 type Flags struct {
@@ -128,39 +122,6 @@ func Remove(id string) {
 	}
 	_ = save(out)
 }
-
-// WriteHandover writes handover.sh: cd '<cwd>' && exec <argv...>, mode 0700.
-func WriteHandover(argv []string, cwd string) error {
-	ensureDir()
-	parts := []string{fmt.Sprintf("cd %s", shquote.Quote(cwd)), "exec"}
-	parts = append(parts, argv...)
-	body := strings.Join(parts, " ") + "\n"
-	return os.WriteFile(handoverFile(), []byte(body), 0o700)
-}
-
-// HandoverExists reports whether a handover.sh is present (main returns 42).
-func HandoverExists() bool {
-	if _, err := os.Stat(handoverFile()); err == nil {
-		return true
-	}
-	return false
-}
-
-// RunHandover executes handover.sh in the foreground (tty connected) so the
-// start script takes over the terminal. Mirrors the outer wrapper the Python
-// console-script relies on. Returns the run error.
-func RunHandover() error {
-	p := handoverFile()
-	if _, err := os.Stat(p); err != nil {
-		return nil
-	}
-	cmd := exec.Command("sh", p)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
-}
-
-// ClearHandover removes the handover file (after it has run).
-func ClearHandover() { _ = os.Remove(handoverFile()) }
 
 // RepoRoot exposes the repo root (dir containing paths.env) for callers that
 // need START_SCRIPT etc.

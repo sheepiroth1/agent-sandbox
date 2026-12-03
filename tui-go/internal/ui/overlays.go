@@ -2,6 +2,8 @@ package ui
 
 import (
 	"bufio"
+	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -10,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"agent-sandbox-tui/internal/clipboard"
 	"agent-sandbox-tui/internal/sandbox"
 	"agent-sandbox-tui/internal/state"
 )
@@ -344,7 +347,8 @@ func (o *createSandboxOverlay) update(msg tea.Msg) (overlay, tea.Cmd, bool) {
 				o.ti.Blur()
 				return o, nil, false
 			}
-			return o, o.create(), true
+			cmd, done := o.create()
+			return o, cmd, done
 		case "tab":
 			o.idx = (o.idx + 1) % 4
 			if o.idx == 0 {
@@ -377,20 +381,41 @@ func (o *createSandboxOverlay) update(msg tea.Msg) (overlay, tea.Cmd, bool) {
 	return o, nil, false
 }
 
-func (o *createSandboxOverlay) create() tea.Cmd {
+// create validates the folder, registers the profile, and copies the start
+// command to the clipboard (the user pastes it into their own console to start
+// the container — same path as enter:start / e:exec). Returns (cmd, done):
+// done is false when validation failed so the overlay stays open.
+func (o *createSandboxOverlay) create() (tea.Cmd, bool) {
 	folder := strings.TrimSpace(o.ti.Value())
 	if folder == "" {
 		o.err = "project folder is required"
-		return nil
+		return nil, false
 	}
-	// synchronous validation + register; return a cmd that signals handover
-	return func() tea.Msg {
-		flags := state.Flags{IPv6: o.ipv6, BypassEgress: !o.egress}
-		prof := state.Register(folder, o.harness, flags)
-		state.UpdateLastStarted(prof.ID)
-		_ = state.WriteHandover(sandbox.StartArgv(prof), prof.ProjectPath)
-		return createDoneMsg{prof: prof}
+	info, err := os.Stat(folder)
+	if err != nil || !info.IsDir() {
+		o.err = "not a directory: " + folder
+		return nil, false
 	}
+	if o.m.hasEnv && state.InsideSandboxDir(folder, o.m.env) {
+		o.err = folder + " is inside the sandbox folder (no-go area)"
+		return nil, false
+	}
+	o.err = ""
+	flags := state.Flags{IPv6: o.ipv6, BypassEgress: !o.egress}
+	prof := state.Register(folder, o.harness, flags)
+	argv := sandbox.StartArgv(prof)
+	cmd := fmt.Sprintf("cd %s && %s", prof.ProjectPath, strings.Join(argv, " "))
+	ok, tool := clipboard.Copy(cmd)
+	var msg string
+	if ok {
+		msg = fmt.Sprintf("created %s; copied (%s): %s", prof.ProjectName, tool, cmd)
+	} else {
+		msg = fmt.Sprintf("created %s; %s\ncommand: %s", prof.ProjectName, tool, cmd)
+	}
+	return tea.Batch(
+		func() tea.Msg { return actionResultMsg{text: msg} },
+		func() tea.Msg { return reloadRowsMsg{} },
+	), true
 }
 
 func (o *createSandboxOverlay) view(w, h int, behind string) string {
