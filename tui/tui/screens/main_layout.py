@@ -1,49 +1,86 @@
 """Main layout: sandbox list (left) + right sub-tabs (Network Log default).
 
-Loads sandbox profiles from the cache, renders status glyphs, and exposes the
-selected row for the app's key actions (start/stop/exec/info/new).
+Loads sandbox profiles from the cache, renders a STATUS/PROJECT/HARNESS table,
+and exposes the selected row for the app's key actions (start/stop/exec/info/
+new). Arrow keys at a table edge hand focus to a neighbour via
+NavigableDataTable callbacks.
 """
 from __future__ import annotations
+
+import textwrap
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import DataTable, Static, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
+from ..widgets.navigable_table import NavigableDataTable
 from .mounts import MountsTable
 from .network_log import NetworkLog
 from .network_rule_per_project import NetworkRules
 
-# Status → colored glyph.
-_GLYPH = {
-    sbc.RUNNING: "[green]▶[/green]",
-    sbc.STOPPED: "[red]■[/red]",
-    sbc.CREATING: "[yellow]●[/yellow]",
-    sbc.NONE: "[red]■[/red]",
+# Status word markup for the STATUS column.
+_STATUS_MARKUP = {
+    sbc.RUNNING: "[green]running[/green]",
+    sbc.CREATING: "[yellow]creating[/yellow]",
+    sbc.STOPPED: "[red]stopped[/red]",
+    sbc.NONE: "[red]stopped[/red]",
 }
 
 
+def _status_cell(row: sbc.SandboxRow) -> str:
+    """Coloured status word for the STATUS column."""
+    return _STATUS_MARKUP.get(row.status, "[red]stopped[/red]")
+
+
+def _wrap(text: str, width: int) -> str:
+    """Wrap `text` to `width` columns, joining lines with `\n` so the DataTable
+    row grows to fit instead of truncating. Breaks at spaces/hyphens, hard-breaks
+    over-long tokens."""
+    if not text:
+        return ""
+    lines = textwrap.wrap(str(text), width=width,
+                          break_long_words=True, break_on_hyphens=True)
+    return "\n".join(lines) if lines else ""
+
+
+# Capped column widths — content wraps (newline) instead of being cut off.
+_STATUS_W = 10
+_PROJECT_W = 24
+_HARNESS_W = 12
+
+
+def _row_cells(row: sbc.SandboxRow) -> tuple[str, str, str]:
+    """(STATUS, PROJECT, HARNESS) cells for one sandbox row; PROJECT/HARNESS are
+    wrapped to their column width so nothing is truncated."""
+    return (_status_cell(row),
+            _wrap(row.profile.project_name, _PROJECT_W),
+            _wrap(row.profile.harness, _HARNESS_W))
+
+
 class SandboxList(VerticalScroll):
-    """Left [Sandbox] panel: status table + action row + new-sandbox hint."""
+    """Left panel: sandbox status table.
+
+    enter on a row selects it → the app's action_start runs (the DataTable
+    consumes `enter` before the App binding, so selection is the route in).
+    """
 
     DEFAULT_CSS = """
-    SandboxList { width: 40; border: round $primary; padding: 0 1; }
+    SandboxList { width: 50; border: round $primary; padding: 0 1; }
     SandboxList #sandbox-table { height: 1fr; }
-    SandboxList #actions { color: grey; }
-    SandboxList #legend { color: grey; }
-    SandboxList #new-sb { color: cyan; }
     """
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Sandbox[/b]", id="sb-title")
-        table = DataTable(id="sandbox-table", cursor_type="row")
-        table.add_column("▶", width=3)
-        table.add_column("PROJECT", width=20)
-        table.add_column("HARN", width=6)
+        table = NavigableDataTable(
+            id="sandbox-table",
+            cursor_type="row",
+            on_up=lambda: self.app._focus_top_tabs(),
+            on_right=lambda: self.app._focus_right_pane(),
+        )
+        table.add_column("STATUS", width=_STATUS_W)
+        table.add_column("PROJECT", width=_PROJECT_W)
+        table.add_column("HARNESS", width=_HARNESS_W)
         yield table
-        yield Static("stop   exec   remove   info", id="actions")
-        yield Static("+ New Sandbox  (n)", id="new-sb")
-        yield Static("▶ run  ■ stop  ● create", id="legend")
 
     def on_mount(self) -> None:
         self.refresh_rows()
@@ -57,7 +94,7 @@ class SandboxList(VerticalScroll):
             self._rows = []
             return
         for r in self._rows:
-            table.add_row(_GLYPH.get(r.status, "■"), r.profile.project_name, r.profile.harness)
+            table.add_row(*_row_cells(r))
 
     def selected(self) -> sbc.SandboxRow | None:
         table = self.query_one("#sandbox-table", DataTable)
@@ -68,9 +105,52 @@ class SandboxList(VerticalScroll):
             return None
         return self._rows[idx]
 
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        # `enter` on a sandbox row → start (the App `enter` binding is consumed
+        # by the DataTable's row-select; this is the route that actually fires).
+        try:
+            self.app.action_start()
+        except Exception:
+            pass
+
 
 class RightPane(TabbedContent):
-    """Right pane: Network Log / Network Rules / Mounts sub-tabs."""
+    """Right pane: Network Log / Network Rules / Mounts sub-tabs.
+
+    The tab bar's LEFT is overridden so that at the leftmost sub-tab (Network
+    Log) it exits to the sandbox list instead of switching tabs; elsewhere LEFT
+    switches to the previous sub-tab (default). UP/DOWN are handled at the App
+    level (Tabs doesn't bind them).
+    """
+
+    _FIRST_TAB = "tab-netlog"
+
+    def on_mount(self) -> None:
+        # The ContentTabs child isn't mounted yet during our on_mount, so defer
+        # the override until the widget tree is ready.
+        self.call_after_refresh(self._install_left_exit)
+
+    def _install_left_exit(self) -> None:
+        try:
+            from textual.widgets._tabbed_content import ContentTabs
+            tabs = self.query_one(ContentTabs)
+        except Exception:
+            return
+        orig_prev = type(tabs).action_previous_tab
+
+        def previous_tab(_tabs=tabs):
+            # `self` is the RightPane (TabbedContent); its `active` is the TabPane
+            # id (e.g. "tab-netlog"), unlike `_tabs.active` (an internal id).
+            if self.active == self._FIRST_TAB:
+                # Leftmost: LEFT exits to the sandbox table.
+                try:
+                    self.app._focus_table()
+                except Exception:
+                    pass
+            else:
+                orig_prev(_tabs)
+
+        tabs.action_previous_tab = previous_tab
 
 
 class MainLayout(Horizontal):
@@ -78,7 +158,7 @@ class MainLayout(Horizontal):
 
     DEFAULT_CSS = """
     MainLayout { height: 1fr; }
-    MainLayout > VerticalScroll { width: 40; }
+    MainLayout > VerticalScroll { width: 50; }
     MainLayout > TabbedContent { width: 1fr; }
     #nl-header { height: 1; color: grey; }
     #nl-table { height: 1fr; }
@@ -113,9 +193,18 @@ class MainLayout(Horizontal):
                 pass
         if event.tab and getattr(event.tab, "id", None) == "tab-rules":
             self.sync_right_panes()
+        # A sub-tab change should refresh the bottom contextual keybar.
+        try:
+            self.app._update_keybar_for_focus()
+        except Exception:
+            pass
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        # Sandbox selection changed -> scope the right panes.
+        # Only react to the sandbox table — the rules/mounts tables highlighting
+        # would otherwise re-trigger set_project → render → move_cursor → another
+        # RowHighlighted and freeze the UI.
+        if event.data_table.id != "sandbox-table":
+            return
         self.sync_right_panes()
 
     def sync_right_panes(self) -> None:
