@@ -451,14 +451,23 @@ func (m *Model) View() string {
 }
 
 var activeTabStyle = lipgloss.NewStyle().Bold(true).Background(cCyan).Foreground(cBlack)
+var activeTabUnfocusedStyle = lipgloss.NewStyle().Bold(true).Foreground(cCyan)
 var inactiveTabStyle = lipgloss.NewStyle().Foreground(cDim)
 
+// renderTabBar renders the top (parent) tab bar. The active tab gets the cyan
+// pill ONLY when this bar has focus; when unfocused it is bold cyan without a
+// background, so the user can see which bar (parent vs child) holds focus.
 func (m *Model) renderTabBar() string {
+	focused := m.focus == focusTopTabs
 	var parts []string
 	for i, name := range topTabNames {
 		s := " " + name + " "
 		if topTab(i) == m.topTab {
-			s = activeTabStyle.Render(s)
+			if focused {
+				s = activeTabStyle.Render(s)
+			} else {
+				s = activeTabUnfocusedStyle.Render(s)
+			}
 		} else {
 			s = inactiveTabStyle.Render(s)
 		}
@@ -493,11 +502,16 @@ func (m *Model) renderSandboxesBody() string {
 }
 
 func (m *Model) renderRightTabBar() string {
+	focused := m.focus == focusRightTabs
 	var parts []string
 	for i, name := range rightTabNames {
 		s := " " + name + " "
 		if rightTab(i) == m.rightTab {
-			s = activeTabStyle.Render(s)
+			if focused {
+				s = activeTabStyle.Render(s)
+			} else {
+				s = activeTabUnfocusedStyle.Render(s)
+			}
 		} else {
 			s = inactiveTabStyle.Render(s)
 		}
