@@ -254,6 +254,7 @@ func (r *rulesScreen) action(m *Model, key string) tea.Cmd {
 		} else {
 			r.expanded[b.ID()] = true
 		}
+		r.render(m)
 		return nil
 	case "A":
 		anyCollapsed := false
@@ -277,6 +278,7 @@ func (r *rulesScreen) action(m *Model, key string) tea.Cmd {
 		} else {
 			m.notifyf("collapsed bound(s)")
 		}
+		r.render(m)
 		return nil
 	case "a":
 		if r.projectID == "" {

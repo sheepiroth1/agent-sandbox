@@ -36,6 +36,12 @@ type Table struct {
 	Sortable bool
 	widths   map[string]int
 	hasWidth bool
+	// originX/originY are the screen coordinates of the table's top-left
+	// (header) cell, set by the app before Render so mouse clicks can map to
+	// columns. colRanges records each column's absolute x-range during Render.
+	originX   int
+	originY   int
+	colRanges [][2]int
 }
 
 func NewTable(cols []tableCol) *Table {
@@ -45,6 +51,9 @@ func NewTable(cols []tableCol) *Table {
 	}
 	return t
 }
+
+// SetOrigin sets the table's screen-space origin (used for header-click sort).
+func (t *Table) SetOrigin(x, y int) { t.originX, t.originY = x, y }
 
 func (t *Table) ColWidth(key string) int {
 	if w, ok := t.widths[key]; ok {
@@ -185,19 +194,17 @@ func (t *Table) ensureCursor() {
 	}
 }
 
-// HeaderClick reports the column key hit by a mouse click at (x, y) where y==0
-// is the header row. Returns "" if not on a header column.
-func (t *Table) HeaderClick(x, y int) string {
-	if y != 0 {
+// ClickSort reports the column key hit by a mouse click at absolute screen
+// coords (x, y), using the origin/colRanges recorded during the last Render.
+// Returns "" if the click isn't on the header row.
+func (t *Table) ClickSort(x, y int) string {
+	if y != t.originY {
 		return ""
 	}
-	cx := 0
-	for _, c := range t.Cols {
-		w := t.ColWidth(c.Key) + 2 // cell padding
-		if x >= cx && x < cx+w {
-			return c.Key
+	for i, r := range t.colRanges {
+		if x >= r[0] && x < r[1] {
+			return t.Cols[i].Key
 		}
-		cx += w
 	}
 	return ""
 }
@@ -215,8 +222,11 @@ func (t *Table) Render(width, height int) string {
 	if !t.hasWidth {
 		t.SetWidth(width)
 	}
-	// Header
+	// Header — cells joined with the same 2-space gap the rows use, so column
+	// x-positions line up for mouse clicks.
 	headerCells := make([]string, len(t.Cols))
+	t.colRanges = make([][2]int, len(t.Cols))
+	cx := t.originX
 	for i, c := range t.Cols {
 		w := t.ColWidth(c.Key)
 		title := c.Title
@@ -228,8 +238,10 @@ func (t *Table) Render(width, height int) string {
 			}
 		}
 		headerCells[i] = padTrunc(title, w)
+		t.colRanges[i] = [2]int{cx, cx + w + 2} // include the inter-col gap
+		cx += w + 2
 	}
-	header := lipgloss.JoinHorizontal(lipgloss.Top, headerCells...)
+	header := strings.Join(headerCells, "  ")
 	headerLine := tHeaderStyle.Render(header)
 
 	// Rows
