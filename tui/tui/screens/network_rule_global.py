@@ -102,17 +102,26 @@ class GlobalRulesScreen(VerticalScroll):
         self._kind_filter = "domain"
         self._cat_filter = ""
 
+    # (key, kind, base_width[, weight]) — ENTRY + CATEGORY fill the screen.
+    _COL_SPECS = [
+        ("ENTRY", "dynamic", 28, 2),
+        ("PORTS", "fixed", 12),
+        ("CATEGORY", "dynamic", 20, 1),
+        ("KIND", "fixed", 6),
+    ]
+
     def compose(self) -> ComposeResult:
         yield Static("[b]Network Rules (Global)[/b]", id="gr-title")
         table = NavigableDataTable(id="gr-table", cursor_type="row")
-        table.add_column("ENTRY", width=28)
-        table.add_column("PORTS", width=12)
-        table.add_column("CATEGORY", width=20)
-        table.add_column("KIND", width=6)
+        table.add_column("ENTRY", width=28, key="ENTRY")
+        table.add_column("PORTS", width=12, key="PORTS")
+        table.add_column("CATEGORY", width=20, key="CATEGORY")
+        table.add_column("KIND", width=6, key="KIND")
         yield table
 
     def on_mount(self) -> None:
         self.refresh_table()
+        self._fit_columns()
         # UP/LEFT/RIGHT at an edge return focus to the top tab bar (this table
         # has no left/right actions of its own, so those arrows navigate).
         try:
@@ -123,6 +132,32 @@ class GlobalRulesScreen(VerticalScroll):
         except Exception:
             pass
 
+    def _col_width(self, key: str) -> int:
+        try:
+            col = self.query_one("#gr-table", NavigableDataTable).columns.get(key)
+            if col is not None and col.width:
+                return col.width
+        except Exception:
+            pass
+        return {"ENTRY": 28, "PORTS": 12, "CATEGORY": 20, "KIND": 6}.get(key, 20)
+
+    def _fit_columns(self) -> None:
+        from ..textutil import fit_columns
+        try:
+            table = self.query_one("#gr-table", NavigableDataTable)
+        except Exception:
+            return
+        w = table.size.width
+        if not w:
+            w = self.size.width
+        if not w:
+            return
+        fit_columns(table, w, self._COL_SPECS)
+        self.refresh_table()
+
+    def on_resize(self, event) -> None:
+        self._fit_columns()
+
     def refresh_table(self) -> None:
         from ..textutil import wrap_cell
         table = self.query_one("#gr-table", DataTable)
@@ -130,9 +165,11 @@ class GlobalRulesScreen(VerticalScroll):
         self._rules = [r for r in al.load_baseline() if r.kind == self._kind_filter]
         if self._cat_filter:
             self._rules = [r for r in self._rules if r.category == self._cat_filter]
+        ew = self._col_width("ENTRY")
+        cw = self._col_width("CATEGORY")
         for r in self._rules:
-            entry = wrap_cell(r.host, 28)
-            cat = wrap_cell(r.category or "-", 20)
+            entry = wrap_cell(r.host, ew)
+            cat = wrap_cell(r.category or "-", cw)
             height = max(entry.count("\n") + 1, cat.count("\n") + 1, 1)
             table.add_row(entry, r.ports or "-", cat, r.kind, height=height)
 
