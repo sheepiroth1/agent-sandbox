@@ -94,12 +94,10 @@ class GlobalRulesScreen(VerticalScroll):
         ("a", "add", "add"),
         ("e", "edit", "edit"),
         ("d", "delete", "delete"),
-        ("t", "toggle_kind", "toggle domain/ip"),
     ]
 
     def __init__(self) -> None:
         super().__init__()
-        self._kind_filter = "domain"
         self._cat_filter = ""
 
     # (key, kind, base_width[, weight]) — ENTRY + CATEGORY fill the screen.
@@ -107,7 +105,6 @@ class GlobalRulesScreen(VerticalScroll):
         ("ENTRY", "dynamic", 28, 2),
         ("PORTS", "fixed", 12),
         ("CATEGORY", "dynamic", 20, 1),
-        ("KIND", "fixed", 6),
     ]
 
     def compose(self) -> ComposeResult:
@@ -116,7 +113,6 @@ class GlobalRulesScreen(VerticalScroll):
         table.add_column("ENTRY", width=28, key="ENTRY")
         table.add_column("PORTS", width=12, key="PORTS")
         table.add_column("CATEGORY", width=20, key="CATEGORY")
-        table.add_column("KIND", width=6, key="KIND")
         yield table
 
     def on_mount(self) -> None:
@@ -139,7 +135,7 @@ class GlobalRulesScreen(VerticalScroll):
                 return col.width
         except Exception:
             pass
-        return {"ENTRY": 28, "PORTS": 12, "CATEGORY": 20, "KIND": 6}.get(key, 20)
+        return {"ENTRY": 28, "PORTS": 12, "CATEGORY": 20}.get(key, 20)
 
     def _fit_columns(self) -> None:
         from ..textutil import fit_columns
@@ -158,40 +154,57 @@ class GlobalRulesScreen(VerticalScroll):
     def on_resize(self, event) -> None:
         self._fit_columns()
 
+    # Domains and IPs share one table; colour tells them apart.
+    _KIND_COLOR = {"domain": "cyan", "ip": "magenta"}
+
     def refresh_table(self) -> None:
         from ..textutil import wrap_cell
         table = self.query_one("#gr-table", DataTable)
+        cur = table.cursor_row
         table.clear()
-        self._rules = [r for r in al.load_baseline() if r.kind == self._kind_filter]
+        rules = al.load_baseline()
         if self._cat_filter:
-            self._rules = [r for r in self._rules if r.category == self._cat_filter]
+            rules = [r for r in rules if r.category == self._cat_filter]
+        # Domains first, then IPs; stable within each group (file order).
+        self._rules = ([r for r in rules if r.kind == "domain"]
+                       + [r for r in rules if r.kind != "domain"])
         ew = self._col_width("ENTRY")
         cw = self._col_width("CATEGORY")
         for r in self._rules:
+            c = self._KIND_COLOR.get(r.kind, "white")
             entry = wrap_cell(r.host, ew)
             cat = wrap_cell(r.category or "-", cw)
             height = max(entry.count("\n") + 1, cat.count("\n") + 1, 1)
-            table.add_row(entry, r.ports or "-", cat, r.kind, height=height)
+            entry_m = "\n".join(f"[{c}]{ln}[/{c}]" for ln in entry.split("\n"))
+            table.add_row(entry_m, f"[{c}]{r.ports or '-'}[/{c}]", cat, height=height)
+        if cur is not None and 0 <= cur < len(self._rules):
+            try:
+                table.move_cursor(row=cur)
+            except Exception:
+                pass
 
     def on_key(self, event) -> None:
         # Let the table handle its own keys when focused.
         pass
 
-    def action_toggle_kind(self) -> None:
-        self._kind_filter = "ip" if self._kind_filter == "domain" else "domain"
-        self.refresh_table()
-        self.app.notify(f"kind: {self._kind_filter}")
-
     # ---- actions on the table ----
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         pass  # selection only
+
+    def _selected_kind(self) -> str:
+        table = self.query_one("#gr-table", DataTable)
+        idx = table.cursor_row
+        rules = getattr(self, "_rules", [])
+        if idx is not None and 0 <= idx < len(rules):
+            return rules[idx].kind
+        return "domain"
 
     def action_add(self) -> None:
         def on_save(kind, full, cat):
             al.add_baseline(cat, kind, full)
             self.refresh_table()
             self.app.notify("baseline rule added")
-        self.app.push_screen(GlobalRuleFormScreen(kind=self._kind_filter, on_save=on_save))
+        self.app.push_screen(GlobalRuleFormScreen(kind=self._selected_kind(), on_save=on_save))
 
     def action_edit(self) -> None:
         table = self.query_one("#gr-table", DataTable)

@@ -14,7 +14,7 @@ from . import clipboard
 from .controllers import sandbox as sbc
 from .screens.build_images import BuildImagesScreen
 from .screens.create_sandbox import CreateSandboxScreen
-from .screens.main_layout import MainLayout, RightPane, _row_cells, _row_height
+from .screens.main_layout import MainLayout, RightPane
 from .screens.network_log import NetworkLog
 from .screens.network_rule_global import GlobalRulesScreen
 from .screens.overlays import SearchOverlay, CommandOverlay, HelpOverlay
@@ -106,7 +106,7 @@ class AgentSandboxApp(App):
             kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log")
             return
         if active_top == "tab-global":
-            kb.set_left("a:add  e:edit  d:delete  t:toggle")
+            kb.set_left("a:add  e:edit  d:delete   [cyan]domain[/cyan] [magenta]ip[/magenta]")
             return
         # Sandboxes top tab — depends on focus + right-pane sub-tab.
         try:
@@ -303,15 +303,10 @@ class AgentSandboxApp(App):
             return
         # Default: filter the sandbox list by project name (case-insensitive).
         needle_l = needle.lower()
-        table = ml.sandbox_list.query_one("#sandbox-table")
         rows = sbc.list_rows()
-        table.clear()
-        ml.sandbox_list._rows = (
-            [r for r in rows if needle_l in r.profile.project_name.lower()]
-            if needle_l else rows
-        )
-        for r in ml.sandbox_list._rows:
-            table.add_row(*_row_cells(r), height=_row_height(r))
+        if needle_l:
+            rows = [r for r in rows if needle_l in r.profile.project_name.lower()]
+        ml.sandbox_list.render_rows(rows, keep_cursor=False)
         self._focus_table()
 
     # ---- sandbox actions ----
@@ -426,24 +421,7 @@ class AgentSandboxApp(App):
 
     def _apply_rows(self, rows) -> None:
         try:
-            ml = self.query_one(MainLayout)
-        except Exception:
-            return
-        try:
-            table = ml.sandbox_list.query_one("#sandbox-table", DataTable)
-        except Exception:
-            return
-        cur = table.cursor_row
-        ml.sandbox_list._rows = rows
-        table.clear()
-        if not rows:
-            table.add_row("", "[dim]no sandboxes — press n[/dim]", "")
-            return
-        for r in rows:
-            table.add_row(*_row_cells(r), height=_row_height(r))
-        try:
-            if cur is not None and 0 <= cur < len(rows):
-                table.move_cursor(row=cur)
+            self.query_one(MainLayout).sandbox_list.render_rows(rows)
         except Exception:
             pass
 
