@@ -11,6 +11,15 @@ from ..widgets.navigable_table import NavigableDataTable
 class MountsTable(NavigableDataTable):
     """Container bind mounts + persist symlinks for the selected sandbox."""
 
+    # (key, kind, base_width[, weight]) — CONTAINER PATH + HOST SOURCE fill.
+    _COL_SPECS = [
+        ("CONTAINER PATH", "dynamic", 32, 1),
+        ("HOST SOURCE", "dynamic", 34, 1),
+        ("MODE", "fixed", 4),
+        ("TYPE", "fixed", 5),
+        ("PERSIST", "fixed", 7),
+    ]
+
     def __init__(self) -> None:
         super().__init__(cursor_type="row", id="mounts-table")
         self._profile_id = ""
@@ -22,11 +31,23 @@ class MountsTable(NavigableDataTable):
         self.on_left = lambda: self.app._focus_right_pane()
         self.on_right = lambda: self.app._focus_right_pane()
         self.on_up = lambda: self.app._focus_right_pane()
-        self.add_column("CONTAINER PATH", width=32)
-        self.add_column("HOST SOURCE", width=34)
-        self.add_column("MODE", width=4)
-        self.add_column("TYPE", width=5)
-        self.add_column("PERSIST", width=7)
+        self.add_column("CONTAINER PATH", width=32, key="CONTAINER PATH")
+        self.add_column("HOST SOURCE", width=34, key="HOST SOURCE")
+        self.add_column("MODE", width=4, key="MODE")
+        self.add_column("TYPE", width=5, key="TYPE")
+        self.add_column("PERSIST", width=7, key="PERSIST")
+        self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        from ..textutil import fit_columns
+        w = self.size.width
+        if not w:
+            return
+        fit_columns(self, w, self._COL_SPECS)
+        self.refresh_mounts()
+
+    def on_resize(self, event) -> None:
+        self._fit_columns()
 
     def set_profile(self, profile_id: str) -> None:
         self._profile_id = profile_id

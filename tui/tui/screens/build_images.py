@@ -160,18 +160,28 @@ class BuildImagesScreen(VerticalScroll):
         ("l", "view_log", "view log"),
     ]
 
+    # (key, kind, base_width[, weight]) — IMAGE fills the screen.
+    _COL_SPECS = [
+        ("IMAGE", "dynamic", 42, 1),
+        ("STATE", "fixed", 8),
+        ("SIZE", "fixed", 10),
+        ("BUILT", "fixed", 14),
+        ("SECTION", "fixed", 10),
+    ]
+
     def compose(self) -> ComposeResult:
         yield Static("[b]Build & Images[/b]", id="bi-title")
         table = NavigableDataTable(id="bi-table", cursor_type="row")
-        table.add_column("IMAGE", width=42)
-        table.add_column("STATE", width=8)
-        table.add_column("SIZE", width=10)
-        table.add_column("BUILT", width=14)
-        table.add_column("SECTION", width=10)
+        table.add_column("IMAGE", width=42, key="IMAGE")
+        table.add_column("STATE", width=8, key="STATE")
+        table.add_column("SIZE", width=10, key="SIZE")
+        table.add_column("BUILT", width=14, key="BUILT")
+        table.add_column("SECTION", width=10, key="SECTION")
         yield table
 
     def on_mount(self) -> None:
         self.refresh_table()
+        self._fit_columns()
         # UP/LEFT/RIGHT at an edge return focus to the top tab bar.
         try:
             t = self.query_one("#bi-table", NavigableDataTable)
@@ -180,6 +190,21 @@ class BuildImagesScreen(VerticalScroll):
             t.on_right = lambda: self.app._focus_top_tabs()
         except Exception:
             pass
+
+    def _fit_columns(self) -> None:
+        from ..textutil import fit_columns
+        try:
+            t = self.query_one("#bi-table", NavigableDataTable)
+        except Exception:
+            return
+        w = t.size.width or self.size.width
+        if not w:
+            return
+        fit_columns(t, w, self._COL_SPECS)
+        self.refresh_table()
+
+    def on_resize(self, event) -> None:
+        self._fit_columns()
 
     def refresh_table(self) -> None:
         table = self.query_one("#bi-table", DataTable)
