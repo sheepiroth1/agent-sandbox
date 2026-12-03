@@ -35,7 +35,7 @@ class AgentSandboxApp(App):
     #top-tabs { height: 1fr; }
     /* Data tables fill their panel and scroll internally (height: auto would
        grow to all rows and clip the bottom with no scroll). */
-    #rules-table, #mounts-table, #gr-table, #bi-table { height: 1fr; }
+    #rules-tree, #mounts-table, #gr-table, #bi-table { height: 1fr; }
     KeyBar { dock: bottom; height: 1; }
     """
 
@@ -117,7 +117,7 @@ class AgentSandboxApp(App):
         except Exception:
             return
         if in_right and right_active == "tab-rules":
-            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all")
+            kb.set_left("a:add  e:edit  d:delete  space:toggle  shift+space:all  esc:back")
         elif in_right and right_active in ("tab-mounts", "tab-netlog"):
             kb.set_left("/:filter  esc:back")
         else:
@@ -216,14 +216,24 @@ class AgentSandboxApp(App):
             pass
 
     def _focus_right_pane_active_table(self) -> None:
-        """From the right-pane tab bar, DOWN enters the active sub-tab's table on
-        its first data row."""
+        """From the right-pane tab bar, DOWN enters the active sub-tab's primary
+        widget — a DataTable (first data row) or the rules Tree."""
         try:
             rp = self.query_one(MainLayout).query_one(RightPane)
             active = rp.active
             if not active:
                 return
             pane = rp.query_one(f"#{active}")
+        except Exception:
+            return
+        # Rules sub-tab is now a Tree, not a DataTable.
+        try:
+            tree = pane.query_one("#rules-tree")
+            tree.focus()
+            return
+        except Exception:
+            pass
+        try:
             table = pane.query_one(DataTable)
             if table.row_count:
                 try:
@@ -232,7 +242,6 @@ class AgentSandboxApp(App):
                     table.cursor_row = 0
             table.focus()
         except Exception:
-            # Sub-tab has no table (e.g. Network Log placeholder) — nothing to enter.
             pass
 
     # ---- global key handling: / : and top-tabs down ----

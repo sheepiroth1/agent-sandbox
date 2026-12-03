@@ -1,37 +1,59 @@
 """Network Rules — per-project right tab + add/edit form.
 
-Renders the merged baseline∪project allowlist as **collapsable bound units**:
-overlapping rules group into a bound; collapsed shows only the most-permissive
-(superset) rule with a `>` gutter arrow; `→` expands to show the members
-(also sorted by the active column); `←` collapses. Sorting orders units by
-their superset's value; a bound never splits across the table.
+Renders the merged baseline∪project allowlist as a **Tree** of collapsable
+bound units: each bound is a parent node showing its superset (most-permissive)
+rule; expanding reveals the member rules. Using a Tree (instead of a DataTable)
+means expand/collapse never shifts the viewport — the view stays put and the
+user scrolls to see children that fall below.
+
+Sorting is multi-column (see ``sorting.SortEngine``): click a heading to sort by
+it (toggle direction on repeat); shift-click to add a column as a secondary
+tie-breaker.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Input, Label, Static
+from textual.widgets import Input, Label, Static, Tree
+from textual.widgets.tree import TreeNode
 
 from ..controllers import allowlist as al
-from ..textutil import wrap_cell, wrap_lines
-from ..widgets.navigable_table import NavigableDataTable
+from ..sorting import SortEngine
+from ..textutil import wrap_lines
 
 
+# Column order + fixed widths (the Tree indents children, so perfect column
+# alignment across levels isn't possible; columns within each row stay aligned).
 COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
+_COL_W = {"SOURCE": 9, "ENTRY": 24, "PORTS": 10, "FILE": 18}
+# Tree reserves ~2 cells for its expand icon; the header pads to match.
+_TREE_PAD = 2
+
+
+def _col_value(r: al.Rule, col: str) -> str:
+    if col == "SOURCE":
+        return r.source
+    if col == "ENTRY":
+        return r.host
+    if col == "PORTS":
+        return r.ports or ""
+    if col == "FILE":
+        return al.file_for(r)
+    return ""
 
 
 def _wrap_host(host: str, width: int, highlight: str = "") -> str:
-    """Wrap a host/cidr to ``width`` breaking at dots (cleaner than mid-token
-    hard breaks). If ``highlight`` is set and ``host`` ends with it, the common
-    suffix is underlined so expanded members show what they share."""
+    """Wrap a host to ``width`` breaking at dots; bold the trailing
+    ``highlight`` (the bound's common suffix) so the linkage reads."""
     text = str(host)
     if len(text) <= width:
         lines = [text]
     else:
-        # Break at dot boundaries (keep the trailing dot on the upper line).
         parts = text.split(".")
         lines, cur = [], ""
         for i, p in enumerate(parts):
@@ -43,44 +65,259 @@ def _wrap_host(host: str, width: int, highlight: str = "") -> str:
                 cur = piece
         if cur:
             lines.append(cur)
-    out = []
-    for ln in lines:
-        if len(ln) <= width:
-            out.append(ln)
-        else:
-            out.extend(wrap_lines(ln, width))
-    rendered = "\n".join(out)
+        out = []
+        for ln in lines:
+            if len(ln) <= width:
+                out.append(ln)
+            else:
+                out.extend(wrap_lines(ln, width))
+        lines = out
+    rendered = "\n".join(lines)
     if highlight and rendered.endswith(highlight):
         rendered = rendered[: -len(highlight)] + f"[bold]{highlight}[/bold]"
     return rendered
-_COL_W = {"arrow": 1, "SOURCE": 9, "ENTRY": 24, "PORTS": 10, "FILE": 22}
-# (key, kind, base_width[, weight]) — dynamic columns fill the available width.
-_COL_SPECS = [
-    ("arrow", "fixed", 1),
-    ("SOURCE", "fixed", 9),
-    ("PORTS", "fixed", 10),
-    ("ENTRY", "dynamic", 24, 2),
-    ("FILE", "dynamic", 18, 1),
-]
 
 
 @dataclass
-class _DisplayRow:
+class _NodeData:
+    """Carried on each TreeNode so selection/CRUD can recover the rule."""
+    rule: al.Rule | None
     bound_idx: int
-    rule: al.Rule
-    arrow: str  # ">" | "v" | " "
 
 
-def _col_value(r: al.Rule, col: str, all_rules: list[al.Rule]) -> str:
-    if col == "SOURCE":
-        return r.source
-    if col == "ENTRY":
-        return r.host
-    if col == "PORTS":
-        return r.ports or ""
-    if col == "FILE":
-        return al.file_for(r)
-    return ""
+class _Hdr(Static):
+    """A clickable column heading."""
+
+    class SortClicked(Message):
+        def __init__(self, column: str, additive: bool) -> None:
+            self.column = column
+            self.additive = additive
+            super().__init__()
+
+    def __init__(self, column: str, width: int) -> None:
+        super().__init__("", id=f"hdr-{column}", markup=True)
+        self.column = column
+        self._width = width
+
+    def render_label(self, direction: str | None) -> str:
+        arrow = {"asc": " ▲", "desc": " ▼"}.get(direction, "")
+        return f"{self.column}{arrow}"
+
+    def set_direction(self, direction: str | None) -> None:
+        self.update(self.render_label(direction))
+
+    def on_click(self, event) -> None:
+        event.stop()
+        self.post_message(self.SortClicked(self.column, bool(getattr(event, "shift", False))))
+
+
+class NetworkRules(Vertical):
+    """Per-project merged allowlist as a sortable, collapsable Tree."""
+
+    DEFAULT_CSS = """
+    NetworkRules { height: 1fr; }
+    NetworkRules #rules-header { height: 1; }
+    NetworkRules #rules-header Horizontal { height: 1; }
+    NetworkRules #rules-tree { height: 1fr; }
+    NetworkRules _Hdr { color: $accent; width: auto; }
+    """
+
+    BINDINGS = [
+        ("a", "add_rule", "add"),
+        ("e", "edit_rule", "edit"),
+        ("d", "delete_rule", "delete"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._project_id = ""
+        self._bounds: list[al.Bound] = []
+        self._sort = SortEngine(
+            extractors={c: (lambda col=c: (lambda r: _col_value(r, col)))() for c in COLS}
+        )
+
+    # ---- compose ----
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="rules-header"):
+            yield Static(" " * _TREE_PAD)
+            for c in COLS:
+                yield _Hdr(c, _COL_W[c])
+        yield Tree("rules", id="rules-tree")
+
+    def on_mount(self) -> None:
+        tree = self.query_one("#rules-tree", Tree)
+        tree.show_root = False
+        tree.show_guides = False
+        tree.guide_depth = 0   # children align with parents → columns stay aligned
+        tree.auto_expand = False
+        # Arrow-edge navigation: LEFT exits to the right-pane tab bar.
+        tree.focus()
+        self._install_tree_nav()
+
+    def _install_tree_nav(self) -> None:
+        """Make LEFT on the tree hand focus to the right-pane tab bar (UP is left
+        to the tree's own cursor navigation; `esc` exits globally)."""
+        tree = self.query_one("#rules-tree", Tree)
+        orig_on_key = type(tree)._on_key
+
+        async def _on_key(event):
+            if event.key == "left":
+                try:
+                    self.app._focus_right_pane()
+                except Exception:
+                    pass
+                event.stop(); event.prevent_default()
+                return
+            await orig_on_key(tree, event)
+
+        tree._on_key = _on_key
+
+    # ---- data ----
+    def set_project(self, project_id: str) -> None:
+        if project_id == self._project_id:
+            return
+        self._project_id = project_id
+        self.refresh_rules()
+
+    def refresh_rules(self) -> None:
+        if not self._project_id:
+            self._bounds = []
+            self._rebuild()
+            return
+        self._bounds = al.bounds_for(self._project_id)
+        self._rebuild()
+
+    # ---- rendering ----
+    def _row_label(self, r: al.Rule, highlight: str = "", dim: bool = False) -> Text:
+        style = "dim" if dim else ""
+        segs = []
+        for c in COLS:
+            w = _COL_W[c]
+            if c == "ENTRY":
+                val = _wrap_host(r.host, w, highlight=highlight)
+            else:
+                val = _col_value(r, c)
+            # pad each line to the column width
+            padded = "\n".join(ln.ljust(w) for ln in val.split("\n"))
+            segs.append((padded, style) if style else (padded, ""))
+        return Text.assemble(*segs)
+
+    def _rebuild(self) -> None:
+        tree = self.query_one("#rules-tree", Tree)
+        # remember which bound was under the cursor so we can restore it
+        cur = tree.cursor_node
+        keep_bound = cur.data.bound_idx if cur is not None and cur.data else None
+        tree.reset("rules")
+        root = tree.root
+        # sort bounds by their superset's sort key; members within each bound too.
+        bound_order = sorted(range(len(self._bounds)),
+                             key=lambda i: self._sort.key(self._bounds[i].superset))
+        target_node = None
+        for i in bound_order:
+            b = self._bounds[i]
+            highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
+            if b.is_multi:
+                node = root.add(self._row_label(b.superset, highlight=highlight),
+                                data=_NodeData(b.superset, i))
+                members = self._sort.sort(b.members)
+                for m in members:
+                    node.add_leaf(self._row_label(m, highlight=highlight, dim=(m.source == "baseline")),
+                                  data=_NodeData(m, i))
+                if keep_bound == i:
+                    target_node = node
+            else:
+                node = root.add_leaf(self._row_label(b.superset),
+                                     data=_NodeData(b.superset, i))
+                if keep_bound == i:
+                    target_node = node
+        root.expand()
+        if target_node is not None:
+            try:
+                tree.cursor_node = target_node
+            except Exception:
+                pass
+        else:
+            try:
+                tree.cursor_node = root.children[0] if root.children else None
+            except Exception:
+                pass
+
+    # ---- header sort ----
+    def _refresh_header(self) -> None:
+        for c in COLS:
+            try:
+                self.query_one(f"#hdr-{c}", _Hdr).set_direction(self._sort.direction(c))
+            except Exception:
+                pass
+
+    def on_hdr_sort_clicked(self, message: _Hdr.SortClicked) -> None:
+        if message.additive:
+            self._sort.add(message.column)
+        else:
+            self._sort.click(message.column)
+        self._refresh_header()
+        self._rebuild()
+
+    # ---- selection / CRUD ----
+    def _selected_rule(self) -> al.Rule | None:
+        tree = self.query_one("#rules-tree", Tree)
+        node = tree.cursor_node
+        if node is None or node.data is None:
+            return None
+        return node.data.rule
+
+    def _refocus(self, result=None) -> None:
+        def _do():
+            try:
+                self.query_one("#rules-tree", Tree).focus()
+            except Exception:
+                pass
+        self.app.call_after_refresh(_do)
+
+    def action_add_rule(self) -> None:
+        if not self._project_id:
+            self.app.notify("select a sandbox first", severity="warning")
+            return
+
+        def on_save(kind, full):
+            al.add_project(self._project_id, kind, full)
+            self.refresh_rules()
+            self.app.notify("rule added")
+
+        self.app.push_screen(RuleFormScreen(self._project_id, on_save=on_save),
+                             callback=self._refocus)
+
+    def action_edit_rule(self) -> None:
+        r = self._selected_rule()
+        if r is None or r.source != "project":
+            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
+                            severity="warning")
+            return
+        kind = r.kind
+        parts = r.raw.split(":", 1)
+        entry = parts[0]
+        ports = parts[1] if len(parts) == 2 else ""
+        old = r.raw
+
+        def on_save(k, full):
+            al.edit_project(self._project_id, k, old, full)
+            self.refresh_rules()
+            self.app.notify("rule updated")
+
+        self.app.push_screen(RuleFormScreen(self._project_id, kind=kind, entry=entry,
+                                            ports=ports, editing=True, on_save=on_save),
+                             callback=self._refocus)
+
+    def action_delete_rule(self) -> None:
+        r = self._selected_rule()
+        if r is None or r.source != "project":
+            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
+                            severity="warning")
+            return
+        al.delete_project(self._project_id, r.kind, r.raw)
+        self.refresh_rules()
+        self.app.notify("rule deleted")
+        self._refocus()
 
 
 class RuleFormScreen(ModalScreen):
@@ -171,286 +408,3 @@ class RuleFormScreen(ModalScreen):
         if self.on_save:
             self.on_save(kind, full)
         self.dismiss()
-
-
-class NetworkRules(NavigableDataTable):
-    """Per-project merged allowlist with collapsable bound units."""
-
-    BINDINGS = [
-        ("a", "add_rule", "add"),
-        ("e", "edit_rule", "edit"),
-        ("d", "delete_rule", "delete"),
-        ("space", "toggle_expand", "toggle expand/collapse"),
-        ("A", "toggle_all", "expand/collapse all"),
-    ]
-
-    def __init__(self) -> None:
-        super().__init__(cursor_type="row", id="rules-table")
-        self._project_id = ""
-        self._bounds: list[al.Bound] = []
-        self._row_map: list[_DisplayRow] = []
-        self._expanded: set[str] = set()
-        self._sort_col = "ENTRY"
-        self._sort_rev = False
-        self._rendering = False  # re-entrancy guard for refresh_rules → render
-
-    def on_mount(self) -> None:
-        # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
-        # so the user can switch sub-tabs or exit to the sandbox. Expand/collapse
-        # is via spacebar (toggle) / A (toggle all) — NOT arrows, which are
-        # navigation.
-        self.on_left = lambda: self.app._focus_right_pane()
-        self.on_right = lambda: self.app._focus_right_pane()
-        self.on_up = lambda: self.app._focus_right_pane()
-        self.add_column(" ", width=_COL_W["arrow"], key="arrow")
-        self.add_column("SOURCE", width=_COL_W["SOURCE"], key="SOURCE")
-        self.add_column("ENTRY", width=_COL_W["ENTRY"], key="ENTRY")
-        self.add_column("PORTS", width=_COL_W["PORTS"], key="PORTS")
-        self.add_column("FILE", width=_COL_W["FILE"], key="FILE")
-        self._fit_columns()
-
-    def _col_width(self, key: str) -> int:
-        """Current rendered width of a column (falls back to the base width)."""
-        try:
-            col = self.columns.get(key)
-            if col is not None and col.width:
-                return col.width
-        except Exception:
-            pass
-        return _COL_W.get(key, 20)
-
-    def _fit_columns(self) -> None:
-        """Size dynamic columns (ENTRY, FILE) to fill the right pane."""
-        from ..textutil import fit_columns
-        w = self.size.width
-        if not w:
-            return
-        fit_columns(self, w, _COL_SPECS)
-        if self._project_id:
-            self._render(keep_bound=self._current_bound_idx())
-
-    def on_resize(self, event) -> None:
-        self._fit_columns()
-
-    def set_project(self, project_id: str) -> None:
-        # No-op when the project hasn't changed — avoids the render →
-        # move_cursor → RowHighlighted → set_project feedback storm.
-        if project_id == self._project_id:
-            return
-        self._project_id = project_id
-        self.refresh_rules()
-
-    def refresh_rules(self) -> None:
-        if not self._project_id:
-            self.clear()
-            self._bounds = []
-            self._row_map = []
-            return
-        if self._rendering:
-            return
-        self._rendering = True
-        try:
-            # Remember current bound so we can keep the cursor on it after reload.
-            cur_bound = self._current_bound_idx()
-            self._bounds = al.bounds_for(self._project_id)
-            self._render(keep_bound=cur_bound)
-        finally:
-            self._rendering = False
-
-    def _all_rules(self) -> list[al.Rule]:
-        return [r for b in self._bounds for r in b.members]
-
-    def _render(self, keep_bound: int | None = None) -> None:
-        all_rules = self._all_rules()
-        rev = self._sort_rev
-        # Order units by their superset's value in the active sort column.
-        self._bounds.sort(
-            key=lambda b: _col_value(b.superset, self._sort_col, all_rules),
-            reverse=rev,
-        )
-        self._row_map = []
-        self.clear()
-        target_row = None
-        for bi, b in enumerate(self._bounds):
-            if b.is_multi and b.id in self._expanded:
-                members = sorted(
-                    b.members,
-                    key=lambda r: _col_value(r, self._sort_col, all_rules),
-                    reverse=rev,
-                )
-                n = len(members)
-                # Common portion = the superset's base (without the *. prefix),
-                # bolded in each member so the linkage is visible.
-                highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
-                for i, r in enumerate(members):
-                    arrow = "▼" if i == 0 else " "
-                    self._add_row(bi, b, r, arrow, all_rules,
-                                  highlight=highlight, colored=True)
-                    if keep_bound == bi and i == 0:
-                        target_row = len(self._row_map) - 1
-            else:
-                arrow = "▶" if b.is_multi else " "
-                self._add_row(bi, b, b.superset, arrow, all_rules)
-                if keep_bound == bi:
-                    target_row = len(self._row_map) - 1
-        if target_row is None:
-            target_row = 0
-        if self._row_map:
-            try:
-                self.move_cursor(row=target_row)
-            except Exception:
-                self.cursor_row = target_row
-
-    def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
-                 all_rules: list[al.Rule], highlight: str = "",
-                 colored: bool = False) -> None:
-        if colored:
-            src = f"[cyan]{r.source}[/cyan]"
-        else:
-            src = f"[dim]{r.source}[/dim]"
-        entry_w = self._col_width("ENTRY")
-        file_w = self._col_width("FILE")
-        entry = _wrap_host(r.host, entry_w, highlight=highlight)
-        file_cell = wrap_cell(al.file_for(r), file_w)
-        if colored:
-            # Wrap cells in a group color so expanded members read as a block
-            # (the bold common suffix inside the entry still stands out).
-            entry = f"[cyan]{entry}[/cyan]"
-            file_cell = f"[cyan]{file_cell}[/cyan]"
-            ports = f"[cyan]{r.ports or '-'}[/cyan]"
-            arrow = f"[cyan]{arrow}[/cyan]"
-        else:
-            ports = r.ports or "-"
-        height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
-        self.add_row(arrow, src, entry, ports, file_cell, height=height)
-        self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow))
-
-    # ---- selection / navigation ----
-
-    def _current_row(self) -> _DisplayRow | None:
-        idx = self.cursor_row
-        if idx is None or idx < 0 or idx >= len(self._row_map):
-            return None
-        return self._row_map[idx]
-
-    def _current_bound_idx(self) -> int | None:
-        dr = self._current_row()
-        return dr.bound_idx if dr else None
-
-    def selected_rule(self) -> al.Rule | None:
-        dr = self._current_row()
-        return dr.rule if dr else None
-
-    def action_expand(self) -> None:
-        dr = self._current_row()
-        if not dr:
-            return
-        b = self._bounds[dr.bound_idx]
-        if not b.is_multi or b.id in self._expanded:
-            return
-        self._expanded.add(b.id)
-        self._render(keep_bound=dr.bound_idx)
-
-    def action_collapse(self) -> None:
-        dr = self._current_row()
-        if not dr:
-            return
-        b = self._bounds[dr.bound_idx]
-        if not b.is_multi or b.id not in self._expanded:
-            return
-        self._expanded.discard(b.id)
-        self._render(keep_bound=dr.bound_idx)
-
-    def action_toggle_expand(self) -> None:
-        """Spacebar: expand a collapsed bound, collapse an expanded one."""
-        dr = self._current_row()
-        if not dr:
-            return
-        b = self._bounds[dr.bound_idx]
-        if not b.is_multi:
-            return
-        if b.id in self._expanded:
-            self._expanded.discard(b.id)
-        else:
-            self._expanded.add(b.id)
-        self._render(keep_bound=dr.bound_idx)
-
-    def action_toggle_all(self) -> None:
-        """`A`: expand all multi-bounds if any are collapsed, else collapse all."""
-        multi_ids = [b.id for b in self._bounds if b.is_multi]
-        if not multi_ids:
-            return
-        if any(i not in self._expanded for i in multi_ids):
-            self._expanded.update(multi_ids)
-            self.app.notify(f"expanded {len(multi_ids)} bound(s)")
-        else:
-            self._expanded.clear()
-            self.app.notify(f"collapsed {len(multi_ids)} bound(s)")
-        self._render(keep_bound=self._current_bound_idx())
-
-    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
-        if event.column_key is None:
-            return
-        key = str(event.column_key.value)
-        if key not in COLS:
-            return
-        if self._sort_col == key:
-            self._sort_rev = not self._sort_rev
-        else:
-            self._sort_col = key
-            self._sort_rev = False
-        self._render(keep_bound=self._current_bound_idx())
-
-    # ---- CRUD (project rows only) ----
-
-    def _refocus(self, result=None) -> None:
-        def _do():
-            try:
-                self.focus()
-            except Exception:
-                pass
-        self.app.call_after_refresh(_do)
-
-    def action_add_rule(self) -> None:
-        if not self._project_id:
-            self.app.notify("select a sandbox first", severity="warning")
-            return
-
-        def on_save(kind, full):
-            al.add_project(self._project_id, kind, full)
-            self.refresh_rules()
-            self.app.notify("rule added")
-
-        self.app.push_screen(RuleFormScreen(self._project_id, on_save=on_save),
-                             callback=self._refocus)
-
-    def action_edit_rule(self) -> None:
-        r = self.selected_rule()
-        if r is None or r.source != "project":
-            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
-                            severity="warning")
-            return
-        kind = r.kind
-        parts = r.raw.split(":", 1)
-        entry = parts[0]
-        ports = parts[1] if len(parts) == 2 else ""
-        old = r.raw
-
-        def on_save(k, full):
-            al.edit_project(self._project_id, k, old, full)
-            self.refresh_rules()
-            self.app.notify("rule updated")
-
-        self.app.push_screen(RuleFormScreen(self._project_id, kind=kind, entry=entry,
-                                            ports=ports, editing=True, on_save=on_save),
-                             callback=self._refocus)
-
-    def action_delete_rule(self) -> None:
-        r = self.selected_rule()
-        if r is None or r.source != "project":
-            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
-                            severity="warning")
-            return
-        al.delete_project(self._project_id, r.kind, r.raw)
-        self.refresh_rules()
-        self.app.notify("rule deleted")
