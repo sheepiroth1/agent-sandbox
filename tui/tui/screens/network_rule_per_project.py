@@ -193,15 +193,6 @@ class NetworkRules(NavigableDataTable):
         self._sort_col = "ENTRY"
         self._sort_rev = False
         self._rendering = False  # re-entrancy guard for refresh_rules → render
-        self._suppress_cursor_scroll = False  # suppress async auto-scroll in _render
-
-    def _scroll_cursor_into_view(self, *args, **kwargs) -> None:
-        # The cursor_coordinate watcher schedules this async, which would yank
-        # the viewport back to the cursor after the user wheel-scrolls. Suppress
-        # it during _render (which restores scroll_y itself).
-        if getattr(self, "_suppress_cursor_scroll", False):
-            return
-        super()._scroll_cursor_into_view(*args, **kwargs)
 
     def on_mount(self) -> None:
         # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
@@ -308,20 +299,21 @@ class NetworkRules(NavigableDataTable):
         if target_row is None:
             target_row = 0
         if self._row_map:
-            # move_cursor(scroll=False) still triggers the cursor_coordinate
-            # watcher, which schedules an async _scroll_cursor_into_view — that
-            # late auto-scroll is what yanked the viewport after wheel input.
-            # Suppress it for this render and restore scroll_y ourselves.
-            self._suppress_cursor_scroll = True
+            # move_cursor triggers the cursor_coordinate watcher, which schedules
+            # an ASYNC _scroll_cursor_into_view (even with scroll=False). That
+            # late auto-scroll yanks the viewport back to the cursor — notably
+            # AFTER the user wheel-scrolls. Restore scroll_y synchronously AND
+            # again via call_after_refresh so it lands after the async auto-scroll.
             try:
                 self.move_cursor(row=target_row, scroll=False)
             except Exception:
                 self.cursor_row = target_row
             self.scroll_y = saved_scroll
-            self.app.call_after_refresh(self._clear_cursor_scroll_suppress)
+            self.app.call_after_refresh(self._restore_scroll, saved_scroll)
 
-    def _clear_cursor_scroll_suppress(self) -> None:
-        self._suppress_cursor_scroll = False
+    def _restore_scroll(self, value: float) -> None:
+        # Clamp to the current max (rows may have been added/removed).
+        self.scroll_y = min(value, self.max_scroll_y)
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
                  all_rules: list[al.Rule], highlight: str = "",
