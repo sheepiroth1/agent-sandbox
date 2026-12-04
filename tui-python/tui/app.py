@@ -70,6 +70,9 @@ class AgentSandboxApp(App):
         # Sandboxes tab is re-entered, and on `r`.
         # Both load in background threads: the first frame paints immediately
         # from the profile cache (status "·" until the query returns).
+        # Start (or find) the podman API socket in the background; until it
+        # answers, podman calls use the CLI. See tui/podman.py.
+        self.run_bg(podman.warm_up, group="podman")
         self._refresh_gateway_async()
         self._refresh_status()
         self._update_keybar_for_focus()

@@ -1,18 +1,28 @@
-"""Podman access: REST API over the unix socket when it's there, CLI otherwise.
+"""Podman access: REST API over a unix socket, CLI as the fallback.
 
-Every podman CLI call costs ~170-280 ms on rootless WSL (process start + state
-load), even ``podman version``. The libpod REST API on the user socket answers
-the same queries in a few ms, so it's used whenever the socket is reachable;
-the CLI is the fallback (identical results — both return the same JSON shapes).
+Every podman CLI call costs ~170-280 ms on rootless WSL (process start +
+user-namespace entry + config/DB load), even ``podman version``. A long-running
+``podman system service`` has done that setup once and answers the same
+queries over HTTP-on-a-unix-socket in ~1 ms. Both paths return the same JSON.
 
-Socket lookup order: ``$AGENT_SANDBOX_PODMAN_SOCK``, ``$CONTAINER_HOST``
-(``unix://`` only), ``$XDG_RUNTIME_DIR/podman/podman.sock``. Enable it with
-``systemctl --user enable --now podman.socket``.
+Socket selection (first that answers /_ping wins):
+  1. ``$AGENT_SANDBOX_PODMAN_SOCK`` or ``$CONTAINER_HOST`` (unix://) — explicit;
+     never spawns anything.
+  2. The user's standard socket ``$XDG_RUNTIME_DIR/podman/podman.sock`` (only if
+     podman.socket is already running — we never enable it).
+  3. A **private** service the TUI starts itself:
+     ``podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman.sock``
+     — no systemd, no persistent change; the dir is 0700 on the per-user tmpfs.
+     The TUI stops it on exit; if the TUI dies, it exits after 120 s idle. If it
+     has exited while the TUI is open, the next call falls back to the CLI and
+     a new service is started. Another TUI instance reuses a running one.
 
 All functions are blocking — call them from a worker thread, never the UI loop.
 """
 from __future__ import annotations
 
+import atexit
+import fcntl
 import http.client
 import json
 import os
@@ -24,24 +34,48 @@ import urllib.parse
 from datetime import datetime, timezone
 
 _API = "/v4.0.0/libpod"
-_RECHECK_S = 30.0  # how often to re-probe the socket after it was unreachable
+_IDLE_S = 120          # private service exits after this long without requests
+_RECHECK_S = 30.0      # re-probe interval while no socket is usable
+_STARTING_RECHECK_S = 0.2  # ...while our private service is starting up
+_READY_TIMEOUT_S = 8.0
 
 _lock = threading.Lock()
-_state = {"ok": None, "checked": 0.0}
+_state = {"ok": None, "checked": 0.0, "path": ""}
+_proc: subprocess.Popen | None = None  # the private service we own
 
 
-# ---- socket transport ----
+# ---- socket paths ----
 
-def socket_path() -> str:
+def _explicit_socket() -> str:
     p = os.environ.get("AGENT_SANDBOX_PODMAN_SOCK")
     if p:
         return p
     ch = os.environ.get("CONTAINER_HOST", "")
-    if ch.startswith("unix://"):
-        return ch[len("unix://"):]
-    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return os.path.join(run, "podman", "podman.sock")
+    return ch[len("unix://"):] if ch.startswith("unix://") else ""
 
+
+def _runtime_dir() -> str:
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return run if os.path.isdir(run) else f"/tmp/agent-sandbox-{os.getuid()}"
+
+
+def private_socket() -> str:
+    return os.path.join(_runtime_dir(), "agent-sandbox", "podman.sock")
+
+
+def _candidates() -> list[str]:
+    exp = _explicit_socket()
+    if exp:
+        return [exp]
+    return [os.path.join(_runtime_dir(), "podman", "podman.sock"), private_socket()]
+
+
+def socket_path() -> str:
+    """The socket in use (or the first candidate if none is up yet)."""
+    return _state["path"] or _candidates()[0]
+
+
+# ---- transport ----
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, path: str, timeout: float) -> None:
@@ -55,8 +89,9 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = s
 
 
-def _request(method: str, path: str, timeout: float = 10.0) -> tuple[int, bytes]:
-    conn = _UnixHTTPConnection(socket_path(), timeout)
+def _request(method: str, path: str, timeout: float = 10.0,
+             sock: str | None = None) -> tuple[int, bytes]:
+    conn = _UnixHTTPConnection(sock or _state["path"], timeout)
     try:
         conn.request(method, _API + path, headers={"Host": "d"})
         r = conn.getresponse()
@@ -65,27 +100,134 @@ def _request(method: str, path: str, timeout: float = 10.0) -> tuple[int, bytes]
         conn.close()
 
 
+def _ping(path: str) -> bool:
+    if not os.path.exists(path):
+        return False
+    try:
+        return _request("GET", "/_ping", timeout=2.0, sock=path)[0] == 200
+    except OSError:
+        return False
+
+
+# ---- private service lifecycle ----
+
+_spawner: threading.Thread | None = None
+
+
+def _starting() -> bool:
+    return _spawner is not None and _spawner.is_alive()
+
+
+def _spawn_and_wait() -> None:
+    """Start our own `podman system service` and wait until it answers.
+
+    The flock is held until the service is ready (or failed), so another TUI
+    instance starting at the same moment waits, then finds it answering and
+    reuses it — instead of seeing a failed ping and unlinking its socket."""
+    global _proc
+    path = private_socket()
+    d = os.path.dirname(path)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    with open(os.path.join(d, "spawn.lock"), "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        if _ping(path):
+            return  # another instance's service — reuse it
+        try:
+            os.unlink(path)  # stale socket file from a service that exited
+        except FileNotFoundError:
+            pass
+        try:
+            proc = subprocess.Popen(
+                ["podman", "system", "service", f"--time={_IDLE_S}", f"unix://{path}"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+        except OSError:
+            return
+        _proc = proc
+        deadline = time.monotonic() + _READY_TIMEOUT_S
+        while time.monotonic() < deadline and proc.poll() is None:
+            if _ping(path):
+                return
+            time.sleep(0.05)
+
+
+def _spawn_private() -> None:
+    """Kick off _spawn_and_wait in the background (caller holds _lock)."""
+    global _spawner
+    if _starting():
+        return
+    _spawner = threading.Thread(target=_spawn_and_wait, name="podman-service",
+                                daemon=True)
+    _spawner.start()
+
+
 def api_available() -> bool:
-    """True if the API socket answers /_ping (cached; re-probed every 30s
-    while down, so starting podman.socket later is picked up)."""
+    """True if some socket answers /_ping. When none does (and no explicit
+    socket is configured), start the private service in the background and
+    return False — that call uses the CLI; later calls switch to the API."""
     with _lock:
         now = time.monotonic()
-        if _state["ok"] or (_state["ok"] is False and now - _state["checked"] < _RECHECK_S):
-            return bool(_state["ok"])
-        ok = False
-        if os.path.exists(socket_path()):
-            try:
-                ok = _request("GET", "/_ping", timeout=2.0)[0] == 200
-            except OSError:
-                ok = False
-        _state.update(ok=ok, checked=now)
-        return ok
+        if _state["ok"]:
+            return True
+        recheck = _STARTING_RECHECK_S if _starting() else _RECHECK_S
+        if _state["ok"] is False and now - _state["checked"] < recheck:
+            return False
+        for path in _candidates():
+            if _ping(path):
+                _state.update(ok=True, checked=now, path=path)
+                return True
+        if not _explicit_socket():
+            _spawn_private()
+        _state.update(ok=False, checked=now)
+        return False
+
+
+def warm_up() -> str:
+    """Blocking: make sure an API socket is up (starting the private service
+    if needed) and wait until it answers. Returns the backend in use. Run it
+    once at startup from a worker thread."""
+    deadline = time.monotonic() + _READY_TIMEOUT_S
+    while True:
+        if api_available():
+            return "api"
+        if _explicit_socket() or time.monotonic() > deadline:
+            return "cli"
+        if not _starting():
+            # The spawner finished: one last probe (it may have just come up,
+            # or failed — then it's the CLI).
+            with _lock:
+                _state["checked"] = 0.0
+            return "api" if api_available() and not _starting() else "cli"
+        time.sleep(0.05)
 
 
 def _api_failed() -> None:
-    """Mark the API down after a transport error (falls back to the CLI)."""
+    """Transport error: the service went away (e.g. idle exit). Fall back to
+    the CLI and re-probe (and respawn) on the next call."""
     with _lock:
-        _state.update(ok=False, checked=time.monotonic())
+        _state.update(ok=False, checked=0.0)
+
+
+def shutdown() -> None:
+    """Stop the private service if this process started it."""
+    global _proc
+    proc, _proc = _proc, None
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    try:
+        os.unlink(private_socket())
+    except OSError:
+        pass
+
+
+atexit.register(shutdown)
 
 
 def backend() -> str:

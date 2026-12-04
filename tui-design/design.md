@@ -359,12 +359,27 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
 - Each podman **CLI** call costs ~170–280 ms on rootless WSL (process start +
   state load), even `podman version`. The **libpod REST API** on the user
   socket answers the same queries in ~0.2–12 ms.
-- `tui/podman.py` uses the API when the socket is reachable
-  (`$AGENT_SANDBOX_PODMAN_SOCK`, `$CONTAINER_HOST`, or
-  `$XDG_RUNTIME_DIR/podman/podman.sock`; enable with
-  `systemctl --user enable --now podman.socket`), else falls back to the CLI.
-  Both paths return the same JSON shapes; the socket is re-probed every 30 s
-  while down, so enabling it later is picked up without restarting.
+- **How the socket works:** `podman system service` is a long-running podman
+  process that does the expensive setup once, then listens on a unix socket
+  (a file-path endpoint for local IPC) and speaks HTTP — the libpod REST API.
+  The TUI sends e.g. `GET /v4.0.0/libpod/containers/json?all=true` and gets
+  JSON back. It runs as the user, with exactly the rights of their own
+  `podman` CLI.
+- **No system modification.** `tui/podman.py` picks the first socket that
+  answers: an explicit `$AGENT_SANDBOX_PODMAN_SOCK` / `$CONTAINER_HOST`; the
+  user's standard socket if podman.socket *already* runs (never enabled by
+  us); otherwise a **private service the TUI starts itself**:
+  `podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman.sock`
+  (dir 0700, per-user tmpfs, wiped at logout/reboot; no systemd unit).
+  - Started in the background at launch (~0.3 s); calls use the CLI until it
+    answers, then switch to the API.
+  - Stopped on TUI exit (atexit). If the TUI is killed, it exits after 120 s
+    idle. If it exits while the TUI is open, the next call falls back to the
+    CLI and a new service is started.
+  - Multiple TUI instances share one service: spawning holds a `flock` until
+    the service is ready, so a second instance waits and reuses it instead of
+    removing its socket.
+- Both paths return the same JSON shapes (verified identical results).
 - Every podman / `clip.exe` / admin-script call runs in a worker thread
   (`App.run_bg`); the UI updates when it returns. Stop/remove/admin show a
   "stopping…" notice.
