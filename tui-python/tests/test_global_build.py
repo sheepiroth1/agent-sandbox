@@ -93,17 +93,29 @@ async def run(t: Checker) -> None:
         t.check("build sandbox-base: confirm lists the child images",
                 type(scr).__name__ == "ConfirmScreen" and "localhost/pi:latest" in str(scr.query_one(".c-list").render()))
         acts = str(scr.query_one("ActionPanel").render())
-        t.check("confirm actions in keybar style", acts == "y:yes  n:no", acts)
+        t.check("confirm actions in keybar style", acts == "y: yes • n: no", acts)
         await pilot.press("y"); await pilot.pause(0.4)
         t.check("confirmed -> build started (stubbed — no real build)",
                 ("build", "localhost/sandbox-base:latest", False) in calls, calls[-2:])
         gw_row = next((i for i, n in enumerate(names) if "egress-gateway" in n), None)
         if gw_row is not None:
             b.move_cursor(row=gw_row); await pilot.pause(0.1)
+            n = len(calls)
             await pilot.press("r"); await pilot.pause(0.5)
+            scr = app.screen
+            t.check("rebuild egress gateway: asks to confirm first (nothing built yet)",
+                    type(scr).__name__ == "ConfirmScreen" and "egress gateway" in str(
+                        scr.query_one(".c-header").render()) and len(calls) == n)
+            await pilot.press("n"); await pilot.pause(0.3)
+            t.check("n: nothing built", not [c for c in calls[n:] if c[0] == "build"])
+            await pilot.press("b"); await pilot.pause(0.5)
+            await pilot.press("y"); await pilot.pause(0.6)
+            t.check("y: the gateway build starts (stubbed)",
+                    ("build", "localhost/egress-gateway:latest", False) in calls, calls[-2:])
             from tui.controllers import images as imgc
             argv = imgc.build_argv("localhost/egress-gateway:latest", True)
-            t.check("gateway image has no build command here", argv is None)
+            t.check("gateway image builds with image_build/egress/build.sh",
+                    argv is not None and argv[-1].endswith("image_build/egress/build.sh"), argv)
         # a: rebuild this and every child, in order
         b.move_cursor(row=0); await pilot.pause(0.1)
         await pilot.press("a"); await pilot.pause(0.6)

@@ -126,7 +126,7 @@ def _validate(project_id: str, harness: str, text: str) -> None:
         try:
             reuse.start_script.read_persist(harness_conf(harness), tmp, _mounted(harness))
         except RuntimeError as e:
-            raise ValueError(str(e).replace(str(tmp), str(real))) from None
+            raise ValueError(str(e).replace(str(tmp), paths.shown(real))) from None
 
 
 def _write(project_id: str, harness: str, lines: list[str]) -> None:
@@ -157,7 +157,7 @@ def add(project_id: str, harness: str, name: str, path: str, folder: bool) -> En
     e = Entry(name, path, folder, "project")
     store = project_dir(project_id, harness) / name
     if store.exists() and store.is_dir() != folder:
-        raise ValueError(f"{store} is a {'folder' if store.is_dir() else 'file'} — "
+        raise ValueError(f"{paths.shown(store)} is a {'folder' if store.is_dir() else 'file'} — "
                          f"mark it as {'a folder' if store.is_dir() else 'a file'}")
     if any(n == name for n, _, _ in _read(project_conf(project_id, harness))):
         raise ValueError(f"{name} is already in the project list")

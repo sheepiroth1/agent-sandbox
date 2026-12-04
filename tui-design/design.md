@@ -23,14 +23,18 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 |    photo_merge    pi      |                                             |
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
-| c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh |  per-tab actions
-| ctrl-c:exit  /:search  g:gateway  esc:back                             |  global commands
+| Couldn't stop photo_merge: ...                                         |  message line (errors /
+| c:create • e:edit • d:delete • space:start/stop • s:shell • i:info • r:refresh |  warnings; hidden if none)
+| ctrl-c:exit • /:search • g:gateway • esc:back                          |  global commands
 +------------------------------------------------------------------------+
 ```
 
+Above the bar, the **message line** shows errors and warnings (section 2);
+it takes no space while empty.
+
 The bottom hint bar is **two left-aligned lines**:
 - **Line 1** = the actions of the focused tab/panel (swaps on every focus change).
-- **Line 2** = global commands, always the same: `ctrl-c:exit  /:search  g:gateway  esc:back`.
+- **Line 2** = global commands, always the same: `ctrl-c: exit • /: search • g: gateway • S: settings • esc: back`.
 
 There is **no always-visible input line**. `/`, `:`, `?` each open a popup
 overlay (section 4).
@@ -44,23 +48,29 @@ overlay (section 4).
 - Line 1: per-tab actions; updated on **every focus change** (in Textual,
   `App.focused` is not reactive, so listen to `DescendantFocus`, not
   `watch_focused`).
-- Line 2: global commands `ctrl-c:exit  /:search  g:gateway  esc:back`.
+- Line 2: global commands `ctrl-c: exit • /: search • g: gateway • S: settings • esc: back`.
 - **Per-tab keys are bound on that tab's widgets, never on the App**, so a
   tab's actions can't fire from another tab (e.g. `space:start/stop` on the Global tab).
 - `?:help` is **not** shown in the bar, but `?` still opens the help popup.
 - `esc:back` is global (section 9).
 
+### Format
+Every action bar — both keybar lines, popup action panels, the message
+line's keys, notes, the help popup — is `c: create • e: edit • d: delete`:
+key bold in the key colour, `: `, action text, a dim ` • ` between entries
+(§13b, `widgets/form.actions_markup`).
+
 ### Contextual hints by location
 | Focus | Left hint |
 |---|---|
-| Sandbox list | `c:create  e:edit  d:delete  space:start/stop  s:shell  i:info  r:refresh` |
-| Right pane — Network Rules | `c:create  e:edit  d:delete  space:expand  A:expand all  s:sort` (`A:collapse all` once everything is expanded) |
-| Right pane — Persist | `a:add suggestion  c:create  d:delete` |
+| Sandbox list | `c: create • e: edit • d: delete • space: start/stop • s: shell • i: info • r: refresh` |
+| Right pane — Network Rules | `c: create • e: edit • d: delete • space: expand • A: expand all • s: sort` (`A:collapse all` once everything is expanded) |
+| Right pane — Persist | `a: add suggestion • c: create • d: delete` |
 | Right pane — Mounts | `/:filter` |
 | Right pane — Network Log | *(empty — placeholder)* |
 | Top tab bar / right-pane tab bar | *(empty)* |
-| Network Rules (Global) tab | `c:create  e:edit  d:delete  s:sort` |
-| Build & Images tab | `b:build  r:rebuild  a:rebuild+children  R:rebuild-stale  p:prune  l:log` |
+| Network Rules (Global) tab | `c: create • e: edit • d: delete • s: sort` |
+| Build & Images tab | `b: build • r: rebuild • a: rebuild+children • R: rebuild-stale • p: prune • l: log` |
 
 The sandbox-list hint is **the same whatever the selected sandbox's status**
 (`space` starts a stopped one, stops a running one), so the bar never jumps.
@@ -73,18 +83,30 @@ and anywhere CRUD applies. A key only works in the tab whose hint shows it.
 list's `c:clean` moved into the gateway popup; the sort popup's `c:clear` is
 now `r:reset`. `a` is unused.
 
-### Inline banner (disallowed actions) vs toast
-An action that **can't be done here** (edit a baseline rule from the project
-view, shell into a stopped sandbox, build an image with no build here, no
-sandbox selected…) shows a **persistent one-line banner directly above the
-table**, with the next step as a key:
+### Message line (errors, warnings) vs toast
+Errors and warnings go to **one full-width message line just above the
+keybar, on every tab** (`widgets/banner.py`) — it used to be a banner above
+each table, which was easy to miss. Red = error (a failed operation, a rules
+file the gateway can't load); yellow = warning / "can't do that here" (edit a
+baseline rule from the project view, shell into a stopped sandbox, no sandbox
+selected…), with the next step as a key:
 ```
  baseline rules are edited in Network Rules (Global)   o:open it there
  <name> isn't running                                   space:start it
 ```
-It stays until the user acts on it, presses `esc`, moves the cursor, or leaves
-the table. Failures (gateway script errors etc.) use the same banner in red.
-Toasts are only for fire-and-forget confirmations (`copied: …`, `stopped`).
+It stays until the user acts on it, presses `esc`, moves the cursor in the
+table it's about, or leaves that table. **Sticky** messages (a broken rules
+file) stay until fixed / deleted / `esc`; while their table isn't on screen
+they're hidden and come back with it. `notify(severity="error"|"warning")` is
+routed here too.
+**Toasts are only for transient confirmations** (`copied: …`, `stopped`,
+`rule created`).
+
+### Paths in messages
+Every path in a message is **copy-pasteable from any working directory**:
+absolute, with the home folder as `~`
+(`~/agent-sandbox/network_rules/global_rules/allowed_domains.conf:12`), never
+relative (`global_rules/…`) — `paths.shown()`.
 
 ### Filter indicator
 When `/` filters a table, a one-line bar appears **directly above that table**
@@ -95,9 +117,9 @@ When `/` filters a table, a one-line bar appears **directly above that table**
 It sits on the data it affects, so it's seen and can't be confused with another
 tab. `esc` on a filtered table clears the filter first; a second `esc` goes back.
 
-### Notifications
-Lower-centre, just above the keybar (not Textual's bottom-right), and markup
-is allowed — e.g. `edit baseline rules in **Network Rules (Global)**`.
+### Notifications (toasts)
+Lower-centre, just above the bottom area (not Textual's bottom-right), and
+markup is allowed. Confirmations only (see the message line above).
 
 `/` search filters the frame the user is in: the active top tab, or on
 Sandboxes the right-pane sub-tab if focus was there, else the sandbox list.
@@ -108,10 +130,10 @@ Sandboxes the right-pane sub-tab if focus was there, else the sandbox list.
 
 ### Decision
 - Three columns: **icon**, **NAME**, **HARNESS**.
-- Status is an **icon + row colour**, not a word:
-  - `>` green = running
-  - `○` yellow = creating  *(half-circle; pick a glyph your framework renders clearly)*
-  - `■` red = stopped
+- Status is an **icon + row colour**, not a word (§13b):
+  - `●` green = running
+  - `◐` orange = creating  *(half-circle; pick a glyph your framework renders clearly)*
+  - `○` red = stopped
 - The NAME and HARNESS text use the **same colour** as the icon, so the whole
   row reads as running/stopped/creating.
 - **No horizontal scroll.** Column widths are computed from the panel width and
@@ -134,7 +156,7 @@ shows and the rest is clipped.
 - **No `:` command line** (removed). Its useful actions became plain keys:
   | Was | Now |
   |---|---|
-  | `:gateway start/stop/restart` | `g` (anywhere) → gateway popup: status + `s` start · `x` stop · `r` restart (stop/restart confirm) |
+  | `:gateway start/stop/restart` | `g` (anywhere) → gateway popup: status + `s` **toggles** (stop when running, start otherwise) · `r` restart (stop/restart confirm) |
   | `:image prune` | `p:prune` on Build & Images (confirm) |
   | `:gc_instances` | `c` in the gateway popup: "clean up crashed" (confirm) — runs `egress/gc_sandboxes.py` |
   | `:build …`, `:status` | dropped — Build & Images covers builds |
@@ -156,7 +178,7 @@ shows and the rest is clipped.
 ### Decision
 - `space` toggles: on a stopped sandbox it **copies the start command**, on a
   running one it stops it (in a worker; the UI doesn't block). `s:shell`
-  copies the `podman exec` command (banner `space:start it` if not running).
+  copies the `podman exec` command (message `space:start it` if not running).
   The user pastes commands into their own console. The TUI does **not**
   launch/exec directly and does **not** exit. `enter`/`x` do nothing.
 - `d:delete` stops the container (if running), `podman rm -f`, unregisters the
@@ -262,8 +284,13 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
   fewer toggle.
 
 ### Wrapping (no cut-off)
+**Every column whose value comes from user input wraps** — nothing is cut off
+(this was a bug: `test-tui-add.com:80,443,88-1111` lost its ports).
 - ENTRY wraps at dots (cleaner than mid-token hard breaks).
-- FILE wraps via `textwrap`.
+- PORTS wraps after commas, so a port or range is never split
+  (`textutil.wrap_ports`) — both rules tables.
+- FILE wraps via `textwrap`; so do the Mounts paths (CONTAINER PATH, HOST
+  SOURCE) and the Persist NAME / CONTAINER PATH / NOTE.
 - Row height = max wrapped lines across cells; passed to `add_row(height=)`.
 
 ### Scroll behaviour — CRITICAL (this was a recurring bug)
@@ -320,7 +347,7 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
 - No panel title (the tab name says it). Sorting as in section 6 (`s` popup,
   header click).
 - FILE column shows the `.conf` basename (no path).
-- Bottom hint: `c:create  e:edit  d:delete  s:sort`.
+- Bottom hint: `c: create • e: edit • d: delete • s: sort`.
 - Baseline CRUD also refreshes the per-project rules view (it merges baseline).
 - `c:create` / `e:edit` open the rule form; on save the table refreshes, and
   the created/edited rule is **selected and scrolled to the middle of the
@@ -334,8 +361,8 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
 │ Entry                     example.com                     │   type = ip:
 │ Ports                     443, 8000-8100                  │   [192.168.1.1     ] / [32]
 │ Category                  ai-providers                    │   (Global only)
-│                                                           │
-│ enter:create  space:select type                           │
+│                           ╭ ai-providers ╮ <- dropdown     │
+│ enter:create  space:select type  tab:next  shift+tab:prev │
 ╰───────────────────────────────────────────────────────────╯
 ```
 - Type is a dropdown (`domain` / `ip`); no overlap line.
@@ -346,9 +373,22 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   text.
 - **Ports are required**: the gateway skips a rule without ports ("allows
   nothing"), so the form says so instead of saving a no-op rule.
+- **Domains are checked in the TUI, in plain English** (`check_domain`)
+  before the gateway's own check, whose messages are technical: `tui_add.com`
+  gives `a domain can't contain _ (underscore) — use letters, digits, dots
+  and hyphens only, e.g. tui-add.com`, not `Invalid internationalized
+  domain: tui_add.com`. Also covered: `http://` or a path, a port after the
+  domain, spaces, a `*` anywhere but the start, `..`, a part starting or
+  ending with `-`, length limits. Anything else the gateway still rejects
+  shows `not a valid domain name: <entry>`.
+- **Ports are checked in the TUI**: only digits, `,`, `-` and spaces can be
+  typed, and `check_ports` explains a bad spec in plain words (`port out of
+  range (1-65535): 70000`, `range goes backwards: 90-80`) — never a Python
+  message like `invalid literal for int()`.
 - **Category** (Global only; was "File"): blank = the catch-all file; a new
-  name creates `allowed_domains.d/<name>.conf` + `allowed_ips.d/<name>.conf`;
-  existing names are suggested inline.
+  name creates `allowed_domains.d/<name>.conf` + `allowed_ips.d/<name>.conf`.
+  Existing names come as ghost text and a dropdown (an AssistInput, like the
+  project folder — section 8c).
 - **Changing the type on edit moves the rule to the other file** (an ip rule
   always lands in `allowed_ips*`). This was a bug: edit used the old type's
   file, so an ip line was written into a domains file.
@@ -358,7 +398,7 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   can't load; duplicates are refused.
 - **Delete asks first** (both tables), showing the rule and its file.
 - **A file broken by hand** (the gateway rejects the whole allowlist): both
-  tables show a sticky red banner `<file>:<line> can't be loaded: <reason>
+  tables show a sticky red message `<file>:<line> can't be loaded: <reason>
   x:delete that line` (confirm shows the line) instead of crashing. It stays
   when the cursor moves; fixing the file removes it.
 
@@ -404,7 +444,8 @@ Principle: **arrows are logical and hierarchical; never randomly jump focus.**
   tab bar. Right-pane tab bar → previous sub-tab; at the leftmost (Network Log)
   → sandbox table. Top tab bar → previous top tab.
 - **DOWN at the last row stays** (no auto-jump to a sibling).
-- **Tab / Shift+Tab** still work as a fallback.
+- **Tab / Shift+Tab** still work as a fallback. (Inside popups, tab /
+  shift+tab are *the* way between fields — section 8c.)
 
 ### `esc:back` (global)
 - If a modal is open, it closes the modal.
@@ -429,34 +470,87 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
 - **One layout for every popup** (`widgets/form.py`): width 80; one row per
   field with a fixed 26-col label column (label highlighted when its row has
   focus) and a blank line between rows; then the **action panel** in the
-  keybar's style (`enter:create  space:select type`) — actions only, no
-  `esc`/`↑↓`/`tab` hints.
-- **Errors never shift the form.** `Popup.show_error(msg, field)` focuses the
-  bad field, turns its row's label red, and shows a red box (plain text, no
-  ✗/✓) **directly under that field, drawn over the rows below** — an overlay
-  (`overlay: screen`) inside the box, so it takes no layout space; it's shifted
-  from its natural spot (the box's content bottom-left) to the field. The box
-  hides when focus moves to another row (it would cover it) — the label stays
-  red — and everything clears as soon as the field is edited.
+  keybar's style; forms with several fields end it with `tab:next
+  shift+tab:prev` (`enter:create • space:select type • tab:next • shift+tab:prev`).
+  No `esc` hint.
+- **Field messages — one standard for errors and hints.** Every message
+  about a field (`Popup.show_field_message`) is a bordered box **directly
+  above the field**: its left edge on the field's, **as wide as the field**
+  (text wraps), a small title, drawn **over** whatever is above (the row
+  above, or the popup's top border for the first row) — nothing in the form
+  moves, and it goes on the next key / edit.
+  - **error** — red border + title `error`; the field's row label turns red
+    and the field is focused. Gone as soon as the field is edited; moving to
+    another field hides the box (the label stays red until fixed).
+  - **note** — yellow border + title `note` (e.g. enter with a list open).
+    Gone on the next key or focus change.
   ```
-  │ Entry                     [bad..domain           ]          │
-  │ Ports                     ╭──────────────────────────────╮  │  <- over Ports
-  │                           │ Invalid domain: bad..domain  │  │
-  │ enter:create  space:se…   ╰──────────────────────────────╯  │
+  │                           ╭ error ─────────────────────────────╮ │
+  │ Entry                     │ enter the ports, e.g. 443 — a rule │ │  <- over the
+  │                           │ without ports allows nothing       │ │     row above
+  │ Ports                     ╰────────────────────────────────────╯ │
+  │                           [443 · 80,443 · 8000-8100           ]  │
   ```
-  Alternatives considered: a reserved blank error line (never shifts, but
-  always costs a line and sits far from the field); a second popup under the
-  form (detached from the field). Pitfalls: an `absolute` widget mounted on
-  the *screen* still counts in the screen's `align: center middle`, moving the
-  whole box by a line; and an overlay's region isn't known until after a
-  render, so its offset is computed, not measured.
-- `↑`/`↓` move between rows (skipping hidden fields); with nothing focused,
-  `↓`/`↑` focus the first field. `tab` cycles the fields and **wraps** to the
-  first.
-- Dropdowns: `space` opens and `space` selects (closes); ←/→ do nothing.
-- **`enter` only ever confirms the form.** It never opens a list and never
-  picks from an open one: in an open dropdown, enter closes it *unchanged*
-  and submits. Picking is `space` (and `tab` in the folder list).
+  Why above, not below: below is where a combo box's list opens, and one
+  position for every message reads as one system. Implementation: the box is
+  `overlay: screen; position: absolute` inside the popup box, so its offset is
+  from the box's content origin — exact on the first frame. Its height is
+  computed from the wrapped text (measuring raced the re-wrap). Pitfalls: an
+  `absolute` widget mounted on the *screen* counts in the screen's `align:
+  center middle` and moved the popup by a line; a plain overlay's resting
+  spot (after the last row) moves during the first frames, so offsets
+  measured from it came out a row off.
+- **Tab / Shift+Tab vs ↑/↓** (popups only — not the main-page navigation):
+  - `tab` / `shift+tab` move between fields (and **wrap**); with nothing
+    focused, `tab` focuses the first field.
+  - `↑`/`↓` never move between fields. On a **combo box** (a field with a
+    dropdown: folder, Category, Type, Harness) the first `↓` **shows the
+    list** — every option when the field is empty, so the user can look and
+    pick instead of remembering names — and focus stays in the field; the
+    next `↓` enters the list and `↑`/`↓` traverse it. **Lists never wrap**:
+    `↓` on the last option stays there; `↑` on the first option goes back to
+    the field (folder / Category — the list stays open, typing filters it,
+    `↓` re-enters it) or, in a Select (Type / Harness), stays on it.
+    In a plain single-line field (`↑`/`↓` with no dropdown) nothing happens.
+- **Two-step tab** (every text field with ghost text or a dropdown —
+  `widgets/assist_input.py`: project folder, rule category, IP prefix,
+  persist container path):
+  1. ghost text showing, or the dropdown open → `tab` **accepts** it (the
+     ghost text, else the dropdown's first option), closes the dropdown and
+     stays in the field;
+  2. nothing to accept → `tab` moves to the next field.
+  `shift+tab` always moves back — it never accepts.
+  *Ghost text* = the faded completion after the cursor, or — in an empty
+  field whose placeholder is a real value (`/home/user`, `32`,
+  `/opt/pi-agent/`) — that placeholder. Descriptive placeholders ("blank =
+  catch-all…") are never filled.
+- **suppress_ghost**: `backspace` / `delete` set it (ghost text hidden,
+  dropdown closed — so `tab` right after erasing moves on instead of
+  refilling what was erased); `tab` / `shift+tab` leave it; any other key
+  (typing, ←/→, home/end…) clears it and the ghost text comes back.
+- **Select-all on entry**: focusing a field from another one selects its whole
+  value (typing replaces it) and the dropdown stays closed; once the selection
+  is gone (home, ←/→, typing) the dropdown shows the matches automatically.
+  An empty field doesn't open it by itself (`↓` does). Coming back from the
+  field's own dropdown keeps the cursor (no select-all).
+- **Matches = only the options that start with what's typed.** Editing a rule
+  in category `tui_added` lists only categories starting with `tui_added`
+  (this was a bug: it listed `default_ai_services`, … — every category); the
+  value itself isn't listed, so an exact name with no longer match shows no
+  list.
+- Dropdowns: `space` or `tab` picks (closes, cursor at the end); `esc` closes
+  only the list. A Select (Type, Harness): `space` or `↓` opens,
+  `space`/`tab` pick; ←/→ do nothing.
+- **`enter` only ever confirms the form**, and **never while a combo box's
+  list is open** — the norm for every combo box in every popup (folder,
+  Harness, Type, Category, …), whatever row it's on. With a list open, enter
+  does nothing: no pick, no submit (the user may think it picks the option
+  and submit by mistake). A hint directly **above** the field (the list
+  covers the space below) says (yellow `note` box) `tab/space: select • esc:
+  close list`; it goes on the next key or focus change. Close the list (esc)
+  or pick (space / tab), then enter submits. (`Popup.BLOCK_ENTER_IN_LIST`;
+  the field's own key handler leaves enter / esc alone so the list state
+  is intact when the popup checks it.)
 - The keybar isn't touched while a popup is open (focus returns to the same
   widget on close, and that restore fires no new focus event).
 
@@ -474,13 +568,14 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
 │ enter:create  space:toggle/select                                         │
 ╰───────────────────────────────────────────────────────────────────────────╯
 ```
-- Folder placeholder is the home dir (`/home/user`); `tab` in the empty box
-  fills it in; otherwise `tab` accepts the inline completion.
+- The folder box is an AssistInput (two-step tab, section 8c). Placeholder =
+  the home dir (`/home/user`): `tab` in the empty box fills `/home/user/`;
+  then the ghost text is the common prefix of the matching folders, which
+  `tab` accepts; with nothing to accept `tab` moves on to Harness.
 - Matching sub-folders appear in a dropdown under the box: `↓` enters it,
   `space` or `tab` picks one (fills the path, closes the list, cursor back in
   the box at the end — the user keeps typing and the list reopens for the new
   text).
-  `↑` on the first item returns to the box; `esc` closes only the list.
 - No hint text; checkbox labels carry no description.
 - Create registers the sandbox and refreshes the list with the cursor on the
   new row; **nothing is copied** (`space` on it copies the start command).
@@ -503,9 +598,9 @@ updated; the new settings apply the next time the sandbox starts.
   script saves its exit report to `project_mounts/<id>/<harness>/.persist_report.tsv`
   (`name\ttype\tfiles\tkb`, type = dir | file | relinked).
 - `a` adds the selected suggestion to the project file; `c` creates an entry
-  (store name → container path auto-filled under /opt/pi-agent, folder
-  checkbox); `d` removes a project entry (confirm; the saved data stays on
-  disk). `d` on a harness default shows a banner pointing at that file.
+  (store name → container path auto-filled under /opt/pi-agent — `tab` in an
+  empty path fills `/opt/pi-agent/` — folder checkbox); `d` removes a project entry (confirm; the saved data stays on
+  disk). `d` on a harness default shows a message pointing at that file.
 - Every change is validated with the start script's own `read_persist`
   (forbidden names like settings.json/npm, already-mounted entries, conflicts
   between the two files) before writing, and applies at the next start.
@@ -526,7 +621,15 @@ Long refs wrap; continuation lines continue the `│` guides.
   (the id starts with `--`, so it must use the `=` form or argparse reads it
   as an option — this was the "project image build error").
 - The build log popup shows failures (exit code + last output line) in the
-  error panel; its action panel (`esc:cancel build`) clears when the build ends.
+  error panel. Its action panel at the bottom: `esc:cancel build` while it
+  runs, `space/enter/esc:close` once it's done.
+- **The egress gateway image builds here too** (`b` / `r` on
+  `localhost/egress-gateway:latest` runs `image_build/egress/build.sh`), **after
+  a confirm** ("Build the egress gateway image? A running gateway keeps the
+  old image until it restarts") — every sandbox's traffic goes through it. It
+  wasn't allowed before only because it isn't built by
+  `build_sandbox_image.py`. A running gateway keeps the old image until it
+  restarts (the log says so: `g`, then `r`).
 - Builds of images with child images confirm first, listing the children.
 - `a` rebuilds the selected image **and every image built on it**
   (sandbox-base → harness images → their project images), in dependency
@@ -535,7 +638,15 @@ Long refs wrap; continuation lines continue the `│` guides.
 ## 9. Focus after actions
 
 **Every TUI edit action returns focus to the previously-focused element** (the
-table), not the tab bar. This applies to add/edit/delete in both rules tables,
+table), not the tab bar.
+
+**After a delete the cursor stays at the same position** — the row that
+moved up into the deleted row's place — or on the last row if that position
+no longer exists; never back at the top. Every table and tree: sandbox list,
+both rules tables (per-project keeps the *position*, not the deleted row's
+bound id, which a reload may give to another bound), Persist (by position,
+not by name — the deleted name can come back as a "not kept" row
+elsewhere), Build & Images (after prune / rebuild). This applies to add/edit/delete in both rules tables,
 sandbox stop/remove, and build actions.
 
 In Textual this required: the form modal calls `self.dismiss()` (not
@@ -547,7 +658,8 @@ In Textual this required: the form modal calls `self.dismiss()` (not
 
 ## 10. Gateway status indicator
 
-- Top bar shows `gateway: running` / `stopped` / `?`, coloured green/red/grey.
+- Top bar (right, under the ⚙) shows `● gateway: running` / `○ gateway: stopped` /
+  `? gateway: ?`, coloured running / stopped / muted (§13b).
 - Painted **once on launch** (sync first paint).
 - Updated live from podman events (section 11), after the gateway popup's
   actions, and on `r`. **No periodic poll.**
@@ -650,10 +762,11 @@ scroll natively and would be the right choice.
 | `tui/widgets/keybar.py` | Two-segment bottom hint bar |
 | `tui/widgets/navigable_table.py` | `NavigableDataTable` — arrow focus hand-off at table edges, scroll keep / centre |
 | `tui/widgets/form.py` | Shared popup layout: `row()`, `FieldError`, `ErrorPanel` (build log only), `ActionPanel`, `PlainCheckbox`, `SpaceSelect`, `IPv4Field` |
-| `tui/screens/rule_file_error.py` | Sticky banner + `x:delete that line` for a rules file the gateway can't load |
+| `tui/screens/rule_file_error.py` | Sticky message + `x:delete that line` for a rules file the gateway can't load |
 | `tui/controllers/persist.py`, `tui/screens/persist.py` | Persist sub-tab: kept entries, last-run suggestions, add/create/delete |
-| `tui/widgets/popup.py` | `Popup` base: priority esc, enter = submit, ↑/↓ row navigation |
-| `tui/widgets/banner.py` | `InlineBanner` — persistent "can't do that here" line with a next-step key |
+| `tui/widgets/popup.py` | `Popup` base: priority esc, enter = submit, tab / shift+tab between fields, anchored errors |
+| `tui/widgets/assist_input.py` | `AssistInput` + `AssistDropdown` — ghost text, two-step tab, suppress_ghost, auto dropdown |
+| `tui/widgets/banner.py` | `InlineBanner` — the message line above the keybar (errors / warnings, next-step keys) |
 | `tui/screens/rule_form.py` | Create/edit rule form (both rules tables) |
 | `tui/screens/main_layout.py` | `SandboxList` (icon/NAME/HARNESS, wrapped) + `RightPane` (sub-tab bar with LEFT-exit) |
 | `tui/screens/overlays.py` | `SearchOverlay` / `HelpOverlay` / `GatewayPopup` popups |
@@ -662,11 +775,11 @@ scroll natively and would be the right choice.
 | `tui/screens/build_images.py` | Build images table |
 | `tui/screens/mounts.py` | Mounts table |
 | `tui/sorting.py` | Reusable multi-column `SortEngine` (not yet wired to DataTable) |
-| `tui/textutil.py` | `wrap_lines`/`wrap_cell`/`fit_columns` |
+| `tui/textutil.py` | `wrap_lines`/`wrap_cell`/`wrap_ports`/`fit_columns` |
 
 ---
 
-## 13b. Colours (explored — proposal, not implemented)
+## 13b. Colours — option 2 implemented (Okabe–Ito dark / light themes)
 
 Goal: readable on dark *and* light terminals, and for colour-blind users.
 
@@ -675,34 +788,83 @@ Facts that shape it:
   `rgb:RRRR/GGGG/BBBB`); most modern ones (Windows Terminal, iTerm2, kitty,
   WezTerm, GNOME/VTE, xterm) answer, some (older conhost, some tmux setups)
   don't — need a timeout + fallback (`COLORFGBG` env, else assume dark).
-- Textual renders truecolor from its theme; it can also be told to use the
-  terminal's 16 ANSI colours (`ansi_color`), which follow the user's terminal
-  theme — automatically right for light/dark, but the hues are whatever the
-  theme says (red and green may be close).
-- ~8% of men have red-green colour deficiency (deutan/protan); our current
-  meanings lean on red/green (stopped/running, error/ok) and gold/grey.
+- ~8% of men have red-green colour deficiency (deutan/protan); the old
+  meanings leaned on red/green (stopped/running, error/ok) and gold/grey.
 
-Options:
+Options explored:
 1. **Follow the terminal (ANSI 16).** Zero config, always matches the
    background. Weak control over contrast and colour-blind safety.
-2. **Two built-in themes (dark/light), picked by OSC 11**, using the
+2. **Two built-in themes (dark/light), picked by OSC 11**, on the
    **Okabe–Ito** palette (designed for colour-blind readers): blue `#0072B2`,
    vermillion `#D55E00`, bluish-green `#009E73`, orange `#E69F00`, sky
-   `#56B4E9`, reddish-purple `#CC79A7`, yellow `#F0E442`. Each role gets the
-   variant that meets WCAG contrast ≥ 4.5:1 on that background.
-3. **Derived:** read the background, then compute each role's colour in
-   OKLCH by fixed hue with lightness solved for ≥ 4.5:1 contrast against the
-   actual background. Works on any custom background; more code to get right.
+   `#56B4E9`, reddish-purple `#CC79A7`, yellow `#F0E442`; each role gets the
+   variant that meets WCAG ≥ 4.5:1 on that background. **← implemented.**
+3. **Derived:** compute each role in OKLCH from the actual background.
+   Works on any custom background; more code. Not done.
 
-Recommendation: **2, with 3's contrast check as a test** (not runtime): a
-unit test computes contrast of every role colour against both backgrounds.
-Plus, always pair colour with a second cue — already true for status (▶/■/◐
-icons), rule source (the SOURCE column), errors (red label + boxed text).
-Roles to map: running / stopped / creating, baseline / project, domain / ip /
-keyword, error, warning banner, expanded-bound backgrounds, cursor. Status
-would become running = bluish-green + ▶, stopped = vermillion + ■ (distinct
-for deutan/protan by lightness, not just hue). A `t` key (or setting) to
-override the detected theme.
+### Implementation (`tui/theme.py`)
+- **Every colour is a role** — `theme.c("running")` — never a literal in a
+  screen. Both palettes define every role (a test checks).
+- **Which theme:** a saved setting (§ Settings below) → `$AGENT_SANDBOX_THEME`
+  = dark | light → OSC 11 (asked once in `__main__`, before Textual takes the
+  terminal; 0.15 s timeout) → `$COLORFGBG` → dark. Registered as Textual
+  themes `sandbox-dark` / `sandbox-light` (so `$primary`, `$error`, … in CSS
+  follow too).
+- **Contrast is a test, not a runtime calculation** (`tests/unit_theme.py`):
+  every text role ≥ 4.5:1 on its theme's background and surface; action bars
+  key > text > separator with the separator ≥ 1.8:1; text on expanded-bound
+  rows ≥ 3:1.
+
+| Role | Dark (`#121212` bg) | Light (`#fafafa` bg) |
+|---|---|---|
+| text (normal) | `#d0d0d0` | `#444444` |
+| muted | `#8f8f8f` | `#6b6b6b` |
+| **key** (action bars, bold) | `#f0e442` yellow | `#00335c` deep blue |
+| **sep** (the `•`) | `#5c5c5c` | `#a8a8a8` |
+| running / success | `#2fb88f` bluish-green | `#00704f` |
+| stopped / error | `#f07b3f` vermillion | `#b34700` |
+| creating / warning / project | `#e69f00` orange | `#8a5a00` |
+| baseline | `#a8a8a8` | `#5c5c5c` |
+| domain / ip / @keyword | `#56b4e9` / `#cc79a7` / `#f0e442` | `#005a8c` / `#9c3f78` / `#7a5c00` |
+| expanded bound bg (parent / member) | `#4b3f8f` / `#262044` | `#d9d2f5` / `#efebfb` |
+| primary (borders, cursor) | `#0072b2` | `#0072b2` |
+
+Colour is always paired with a second cue: status icons (●/○/◐), the SOURCE
+column, red row label + boxed error text, the `error`/`note` box titles.
+
+### Action bars (every bar: keybar lines 1 + 2, popup panels, message-line
+keys, notes, help)
+```
+c: create • e: edit • d: delete • space: start/stop
+```
+- **Key names bold, in the `key` colour** — the highest contrast.
+- **A space after the colon** (`c: create`), the action text in normal
+  `text` contrast.
+- The **`•`** between entries in `sep` — close to the background but still
+  visible.
+- Contrast order, highest → lowest: key, action text, `•` (tested).
+- One formatter: `widgets/form.actions_markup(pairs)`; the keybar converts its
+  `c:create  e:edit` strings (`keybar.bar`).
+
+### Status: ● / ○
+- Sandbox list: **`●` green** text = running, **`○` red** text = stopped,
+  `◐` orange = creating, `·` = status not loaded yet.
+- Gateway (top right, and its popup): `● gateway: running` (green),
+  `○ gateway: stopped` (red), `? gateway: ?` (muted).
+
+### Settings (`S` anywhere, or the ⚙ button)
+```
+ Agent Sandbox                                             [  ⚙  ]   <- click target
+ Sandboxes  Network Rules (Global)  Build & Images     ● gateway: running
+```
+- The ⚙ sits top right **above the gateway status**, drawn as a wider
+  (8-col: even, so a ⚙ that terminals draw 2 cells wide is centred) button so it's easy to click; `S` (shift+s) opens it from
+  anywhere (global keybar: `S: settings`).
+- The popup uses the create-form layout: `Theme  [ dark ]  light` — a
+  two-value toggle, `space` flips, `enter: save`, `esc` cancels.
+- Saved to `~/.config/agent-sandbox/settings.json` and applied at once
+  (Textual theme + every table / bar repainted); a saved theme wins over
+  the detected one. Tests use a temp settings file.
 
 ## 14. Pitfalls log (framework-specific, for the Ratatui port)
 

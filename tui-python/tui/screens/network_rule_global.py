@@ -6,14 +6,15 @@ After create/edit the saved rule is selected and centred in the view.
 """
 from __future__ import annotations
 
+from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import DataTable
 
+from .. import theme
 from ..controllers import allowlist as al
 from ..sorting import SortEngine, apply_header_labels
-from ..textutil import fit_columns, wrap_cell
-from ..widgets.banner import InlineBanner
+from ..textutil import fit_columns, wrap_cell, wrap_ports
 from ..widgets.filter_bar import FilterBar
 from ..widgets.navigable_table import NavigableDataTable
 from .rule_form import RuleForm, split_raw
@@ -36,8 +37,9 @@ class GlobalRulesScreen(Vertical):
         ("FILE", "dynamic", 20, 1),
     ]
     # Domains and IPs share one table; colour tells them apart.
-    _KIND_COLOR = {"domain": "cyan", "ip": "medium_purple1"}
-    _PLACEHOLDER_COLOR = "orange1"  # @keywords (e.g. @wsl-host) aren't real IPs
+    # Colour roles (tui/theme.py); @keywords (e.g. @wsl-host) aren't real IPs.
+    _KIND_COLOR = {"domain": "domain", "ip": "ip"}
+    _PLACEHOLDER_COLOR = "keyword"
 
     def __init__(self) -> None:
         super().__init__()
@@ -51,7 +53,6 @@ class GlobalRulesScreen(Vertical):
         })
 
     def compose(self) -> ComposeResult:
-        yield InlineBanner(id="gr-banner")
         yield FilterBar(noun="rules", id="gr-filter")
         table = NavigableDataTable(id="gr-table", cursor_type="row")
         table.add_column("ENTRY", width=28, key="ENTRY")
@@ -83,8 +84,8 @@ class GlobalRulesScreen(Vertical):
 
     def _row_color(self, r) -> str:
         if r.host.startswith("@"):
-            return self._PLACEHOLDER_COLOR
-        return self._KIND_COLOR.get(r.kind, "white")
+            return theme.c(self._PLACEHOLDER_COLOR)
+        return theme.c(self._KIND_COLOR.get(r.kind, "text"))
 
     def refresh_table(self, select: al.Rule | None = None, center: bool = False) -> None:
         """Rebuild rows, keeping the cursor + viewport (or selecting `select`,
@@ -103,16 +104,18 @@ class GlobalRulesScreen(Vertical):
         self.query_one("#gr-filter", FilterBar).show(self._needle, len(rules), total)
         # Domains first, then IPs; within each, every sort column by priority.
         self._rules = sorted(rules, key=lambda r: (r.kind != "domain",) + self._sort.key(r))
-        ew, fw = self._col_width("ENTRY"), self._col_width("FILE")
+        ew, pw, fw = self._col_width("ENTRY"), self._col_width("PORTS"), self._col_width("FILE")
         heights = []
         for r in self._rules:
             c = self._row_color(r)
+            # Every user-entered column wraps (nothing is cut off).
             entry = wrap_cell(r.host, ew)
+            ports = wrap_ports(r.ports or "-", pw)
             file_cell = wrap_cell(al.file_for(r), fw)
-            h = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
+            h = max(x.count("\n") + 1 for x in (entry, ports, file_cell))
             heights.append(h)
-            entry_m = "\n".join(f"[{c}]{ln}[/{c}]" for ln in entry.split("\n"))
-            table.add_row(entry_m, f"[{c}]{r.ports or '-'}[/{c}]", file_cell, height=h)
+            paint = lambda t: "\n".join(f"[{c}]{escape(ln)}[/{c}]" for ln in t.split("\n"))
+            table.add_row(paint(entry), paint(ports), escape(file_cell), height=h)
         if not self._rules:
             return
         want = select or cur_rule
@@ -136,7 +139,7 @@ class GlobalRulesScreen(Vertical):
             report(self.app, fe, "#gr-banner", self._after_fix)
             return []
         b = getattr(self.app, "_active_banner", None)
-        if b is not None and b.sticky and b.id == "gr-banner":
+        if b is not None and b.sticky and b.tag == "#gr-banner":
             b.hide()
         return rules
 

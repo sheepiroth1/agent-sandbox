@@ -87,19 +87,46 @@ async def run(t: Checker) -> None:
 
         # ---- delete (confirm) ----
         gs.focus_rule("ip", "192.168.1.1/1:443", "tui_added"); await pilot.pause(0.3)
+        at = g.cursor_row
         await pilot.press("d"); await pilot.pause(0.4)
         await pilot.press("y"); await pilot.pause(0.5)
         t.check("delete after confirm removes the line",
                 "192.168.1.1" not in (g_dir / "allowed_ips.d/tui_added.conf").read_text())
+        t.check("after delete the cursor stays at the same position (not the top)",
+                g.cursor_row == min(at, g.row_count - 1) and at > 0, (at, g.cursor_row))
+        # Deleting the LAST row: the cursor moves to the new last row.
+        al.add_baseline("tui_added", "ip", "255.255.255.254:443")
+        gs.refresh_table(); await pilot.pause(0.3)
+        g.focus(); g.move_cursor(row=g.row_count - 1); await pilot.pause(0.2)
+        last = gs._rules[g.cursor_row]
+        await pilot.press("d"); await pilot.pause(0.4)
+        await pilot.press("y"); await pilot.pause(0.5)
+        t.check("deleting the last row: cursor on the new last row",
+                g.cursor_row == g.row_count - 1 and all(r.raw != last.raw for r in gs._rules),
+                (last.raw, g.cursor_row, g.row_count))
+
+        # ---- per-project: delete keeps the position too ----
+        tb = await focus_rules(app, pilot)
+        for host in ("pos-a.example.com", "pos-b.example.com", "pos-c.example.com"):
+            al.add_project(tb._project_id, "domain", f"{host}:443")
+        tb.refresh_rules_hard(); await pilot.pause(0.4)
+        mid = next(i for i, d in enumerate(tb._row_map) if d.rule.host == "pos-b.example.com")
+        tb.move_cursor(row=mid); await pilot.pause(0.1)
+        await pilot.press("d"); await pilot.pause(0.4)
+        await pilot.press("y"); await pilot.pause(0.5)
+        t.check("per-project delete: cursor stays at the same position",
+                tb.cursor_row == mid and all(d.rule.host != "pos-b.example.com" for d in tb._row_map),
+                (mid, tb.cursor_row))
+        g = await focus_table(app, pilot, "tab-global", "#gr-table")
 
         # ---- a file broken by hand: banner + x deletes the line, no crash ----
         bad = g_dir / "allowed_domains.d/tui_added.conf"
         bad.write_text(bad.read_text() + "192.168.1.1/1:443\n")
         gs.refresh_table(); await pilot.pause(0.4)
-        banner = app.query_one("#gr-banner")
+        banner = app.query_one("#msg-bar")
         t.check("broken file -> sticky red banner naming file:line, no crash",
                 banner.active and banner.has_class("-error") and "tui_added.conf:" in str(banner.render())
-                and "x:delete that line" in str(banner.render()), str(banner.render()))
+                and "x: delete that line" in str(banner.render()), str(banner.render()))
         g.focus(); await pilot.press("down"); await pilot.pause(0.2)
         t.check("...it stays when the cursor moves", banner.active)
         await pilot.press("x"); await pilot.pause(0.4)
@@ -115,9 +142,9 @@ async def run(t: Checker) -> None:
         bad.write_text(bad.read_text() + "192.168.1.1/1:443\n")
         tb = await focus_rules(app, pilot)
         tb.refresh_rules(); await pilot.pause(0.4)
-        rb = app.query_one("#rules-banner")
+        rb = app.query_one("#msg-bar")
         t.check("per-project view: same banner, empty table, no crash",
-                rb.active and "x:delete that line" in str(rb.render()) and not tb._bounds)
+                rb.active and "x: delete that line" in str(rb.render()) and not tb._bounds)
         await pilot.press("x"); await pilot.pause(0.4)
         await pilot.press("y"); await pilot.pause(0.6)
         t.check("...x + y fixes it and the rules come back", not rb.active and tb._bounds and _loadable(al))
@@ -166,7 +193,7 @@ async def run(t: Checker) -> None:
         f.query_one("#pf-folder").value = False
         await pilot.press("enter"); await pilot.pause(0.4)
         fe = f.query_one("FieldError")
-        t.check("forbidden entry refused by the start script's own rules (under the field)",
+        t.check("forbidden entry refused by the start script's own rules (above the field)",
                 fe.display and "not allowed" in str(fe.render()) and app.screen is f, str(fe.render()))
         f.query_one("#pf-name").value = "my-cache"; await pilot.pause(0.1)
         t.check("container path follows the name", f.query_one("#pf-path").value == "/opt/pi-agent/my-cache")
@@ -177,7 +204,7 @@ async def run(t: Checker) -> None:
         h = next(i for i, e in enumerate(pt._entries) if e.source == "harness")
         pt.focus(); pt.move_cursor(row=h); await pilot.pause(0.1)
         await pilot.press("d"); await pilot.pause(0.3)
-        pb = app.query_one("#persist-banner")
+        pb = app.query_one("#msg-bar")
         t.check("d on a harness default: banner pointing at the harness file, nothing changed",
                 pb.active and "persist.conf" in str(pb.render()) and not is_modal(app))
         await pilot.press("escape"); await pilot.pause(0.2)
@@ -187,3 +214,5 @@ async def run(t: Checker) -> None:
         await pilot.press("y"); await pilot.pause(0.4)
         t.check("d + y removes a project entry", "my-cache" not in conf.read_text()
                 and "ext-state" in conf.read_text())
+        t.check("persist delete: cursor at the same position (or the last row)",
+                pt.cursor_row == min(j, len(pt._entries) - 1), (j, pt.cursor_row, len(pt._entries)))

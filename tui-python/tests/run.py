@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 import harness  # noqa: E402
 
 SUITES = ["test_navigation", "test_sandboxes", "test_rules", "test_global_build", "test_rule_files",
+          "test_inputs", "test_settings",
           "test_podman_integration"]
 
 

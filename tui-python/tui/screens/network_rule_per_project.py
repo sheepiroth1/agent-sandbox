@@ -16,9 +16,10 @@ from dataclasses import dataclass
 from rich.style import Style
 from textual.widgets import DataTable
 
+from .. import theme
 from ..controllers import allowlist as al
 from ..sorting import SortEngine, apply_header_labels
-from ..textutil import wrap_cell, wrap_lines
+from ..textutil import wrap_cell, wrap_lines, wrap_ports
 from ..widgets.navigable_table import NavigableDataTable
 from .rule_form import RuleForm, split_raw
 
@@ -27,9 +28,7 @@ COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
 
 # Source = text colour (always). Expanded bound = row background (only then);
 # indigo, not blue, so it's never mistaken for the (blue) cursor row.
-_SOURCE_COLOR = {"baseline": "grey66", "project": "gold1"}
-_PARENT_BG = Style(bgcolor="#4b3f8f")
-_CHILD_BG = Style(bgcolor="#262044")
+_SOURCE_COLOR = {"baseline": "baseline", "project": "project"}   # roles (tui/theme.py)
 
 
 def _rule_key(r: al.Rule) -> tuple[str, str, str]:
@@ -134,7 +133,7 @@ class NetworkRules(NavigableDataTable):
             report(self.app, fe, "#rules-banner", self.refresh_rules_hard)
             return
         b = getattr(self.app, "_active_banner", None)
-        if b is not None and b.sticky and b.id == "rules-banner":
+        if b is not None and b.sticky and b.tag == "#rules-banner":
             b.hide()   # fixed
 
     def refresh_rules_hard(self) -> None:
@@ -296,14 +295,15 @@ class NetworkRules(NavigableDataTable):
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
                  all_rules: list[al.Rule], highlight: str = "", group: str = "") -> None:
-        c = _SOURCE_COLOR.get(r.source, "")
+        c = theme.c(_SOURCE_COLOR[r.source]) if r.source in _SOURCE_COLOR else ""
         if group == "parent":
             c = f"bold {c}"
         paint = (lambda t: f"[{c}]{t}[/]") if c else (lambda t: t)
         entry = _wrap_host(r.host, self._col_width("ENTRY"), highlight=highlight)
         file_cell = wrap_cell(al.file_for(r), self._col_width("FILE"))
-        height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
-        self.add_row(paint(arrow), paint(r.source), paint(entry), paint(r.ports or "-"),
+        ports = wrap_ports(r.ports or "-", self._col_width("PORTS"))
+        height = max(x.count("\n") + 1 for x in (entry, ports, file_cell))
+        self.add_row(paint(arrow), paint(r.source), paint(entry), paint(ports),
                      paint(file_cell), height=height)
         self._row_heights.append(height)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow, group=group))
@@ -408,9 +408,9 @@ class NetworkRules(NavigableDataTable):
         if rm and 0 <= row_index < len(rm):
             g = rm[row_index].group
             if g == "parent":
-                return style + _PARENT_BG
+                return style + Style(bgcolor=theme.c("bound_parent_bg"))
             if g == "child":
-                return style + _CHILD_BG
+                return style + Style(bgcolor=theme.c("bound_child_bg"))
         return style
 
     # ---- sorting ----
@@ -511,7 +511,8 @@ class NetworkRules(NavigableDataTable):
                 self.app.show_banner(str(e), error=True, target="#rules-banner", owner=self)
                 return
             self._load()
-            self._render(keep_index=idx)
+            # Position only: the deleted row's bound id may now name another bound.
+            self._render(keep=(), keep_index=idx)
             self.app.notify("rule deleted")
 
         self.app.push_screen(ConfirmScreen("delete rule", [r.raw], on_confirm=do,

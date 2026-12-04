@@ -9,32 +9,54 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static
 
+from .. import theme
 from ..widgets.form import ActionPanel, row
 from ..widgets.popup import Popup
 
 
 _HELP = """[b]Sandboxes[/b]
-  c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh
+  c:create • e:edit • d:delete • space:start/stop • s:shell • i:info • r:refresh
 
 [b]Network Rules (per sandbox)[/b]
-  c:create  e:edit  d:delete  space:expand  A:expand all  s:sort
+  c:create • e:edit • d:delete • space:expand • A:expand all • s:sort
 
 [b]Network Rules (Global)[/b]
-  c:create  e:edit  d:delete  s:sort
+  c:create • e:edit • d:delete • s:sort
 
 [b]Build & Images[/b]
-  b:build  r:rebuild  R:rebuild-all  p:prune  l:log
+  b:build • r:rebuild • a:rebuild+children • R:rebuild-stale • p:prune • l:log
 
 [b]Sorting[/b]
   s: sort popup — every column takes part, in priority order
-     space:asc/desc  shift+↑/↓:priority  r:reset
+     space:asc/desc • shift+↑/↓:priority • r:reset
   click a heading: make it the primary sort (click again: flip)
 
+[b]Gateway (g)[/b]
+  s:start/stop • r:restart • c:clean up crashed
+
 [b]Popups[/b]
-  ↑/↓ move between fields · space toggles / opens a list · enter submits
+  tab/shift+tab: next/previous field (tab accepts ghost text or the list first)
+  ↑/↓ move inside an open list • space toggles / opens a list • enter submits
 
 [b]Everywhere[/b]
-  /:search  g:gateway  ?:help  esc:back  ctrl-c:exit  arrows:navigate"""
+  /:search • g:gateway • S:settings • ?:help • esc:back • ctrl-c:exit • arrows:navigate"""
+
+
+def _help_markup() -> str:
+    """Key lines (`c:create • e:edit`) in the action-bar format; prose lines
+    as written."""
+    import re
+    from ..widgets.form import actions_markup
+    out = []
+    for ln in _HELP.split("\n"):
+        indent = ln[: len(ln) - len(ln.lstrip())]
+        entries = ln.strip().split(" • ")
+        pairs = [re.match(r"^(\S+?):(\S.*)$", e) for e in entries]
+        if ln.strip() and all(pairs):
+            out.append(indent + actions_markup([(m.group(1), m.group(2)) for m in pairs]))
+        else:
+            out.append(ln)
+    return "\n".join(out)
 
 
 class SearchOverlay(Popup):
@@ -70,7 +92,7 @@ class HelpOverlay(Popup):
     def compose(self) -> ComposeResult:
         with Vertical(classes="popup-box") as v:
             v.border_title = "help"
-            yield Static(_HELP)
+            yield Static(_help_markup())
 
     def on_key(self, event) -> None:
         event.stop()
@@ -78,24 +100,27 @@ class HelpOverlay(Popup):
 
 
 class GatewayPopup(Popup):
-    """`g` (anywhere): egress gateway status + actions. Stop / restart / clean
-    ask for confirmation."""
+    """`g` (anywhere): egress gateway status + actions. ``s`` toggles: stop
+    when it's running, start otherwise. Stop / restart / clean ask for
+    confirmation."""
 
     FIELD_NAV = False
-    _KEYS = {"s": "start", "x": "stop", "r": "restart", "c": "clean"}
 
     def __init__(self, status: str, on_action) -> None:
         super().__init__()
         self._status = status
         self._on_action = on_action  # called with "start" | "stop" | "restart" | "clean"
+        toggle = "stop" if status == "running" else "start"
+        self._KEYS = {"s": toggle, "r": "restart", "c": "clean"}
 
     def compose(self) -> ComposeResult:
-        color = "green" if self._status == "running" else ("grey50" if self._status == "?" else "red")
+        color = theme.c("running" if self._status == "running" else
+                        "pending" if self._status == "?" else "stopped")
         with Vertical(classes="popup-box") as v:
             v.border_title = "egress gateway"
-            yield row("Status", Static(f"[{color}]{self._status}[/{color}]", classes="value"))
-            yield ActionPanel(("s", "start"), ("x", "stop"), ("r", "restart"),
-                              ("c", "clean up crashed"))
+            icon = "●" if self._status == "running" else "?" if self._status == "?" else "○"
+            yield row("Status", Static(f"[{color}]{icon} {self._status}[/]", classes="value"))
+            yield ActionPanel(("s", self._KEYS["s"]), ("r", "restart"), ("c", "clean up crashed"))
 
     def on_key(self, event) -> None:
         action = self._KEYS.get(event.key)

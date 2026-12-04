@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import shlex
 
+from rich.markup import escape
+
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Static, TabbedContent, TabPane, DataTable, Input
 
@@ -19,7 +21,15 @@ from .screens.network_rule_global import GlobalRulesScreen
 from .screens.network_rule_per_project import NetworkRules
 from .screens.overlays import GatewayPopup, HelpOverlay, SearchOverlay
 from .screens.sandbox_info import SandboxInfoScreen
+from .widgets.banner import InlineBanner
 from .widgets.keybar import KeyBar
+
+
+class SettingsButton(Static):
+    """The ⚙ in the top-right corner: click (or S anywhere) opens settings."""
+
+    def on_click(self) -> None:
+        self.app.action_settings()
 
 
 class AgentSandboxApp(App):
@@ -27,18 +37,29 @@ class AgentSandboxApp(App):
 
     CSS = """
     Screen { layout: vertical; }
-    #topbar { height: 1; }
+    /* Top bar: title left; top right the ⚙ settings button (a wide click
+       target) with the gateway status under it. */
+    #topbar { height: 2; }
     #topbar #title { width: 1fr; }
-    #topbar #gw { width: auto; color: $success; }
+    #topbar #top-right { width: auto; height: 2; }
+    #topbar #btn-row { width: 100%; height: 1; align-horizontal: right; }
+    #topbar #settings-btn {
+        width: 8; height: 1; content-align: center middle;   /* even: a 2-cell-wide ⚙ sits dead centre */
+        background: $panel; color: $text; text-style: bold;
+    }
+    #topbar #settings-btn:hover { background: $primary; color: $text; }
+    #topbar #gw { width: auto; height: 1; color: $success; }
     #topbar #gw.stopped { color: $error; }
-    #topbar #gw.unknown { color: grey; }
+    #topbar #gw.unknown { color: $text-muted; }
     #top-tabs { height: 1fr; }
     /* Data tables fill their panel and scroll internally (height: auto would
        grow to all rows and clip the bottom with no scroll). */
     #rules-table, #mounts-table, #persist-table, #gr-table, #bi-table { height: 1fr; }
-    KeyBar { dock: bottom; height: 2; }
-    /* Notifications: lower-centre, just above the 2-line keybar, so they're
-       easy to see (Textual's default is bottom-right). */
+    /* Bottom: the message line (errors / warnings, hidden when empty) above
+       the 2-line keybar. */
+    #bottom { dock: bottom; height: auto; }
+    #bottom KeyBar { dock: none; height: 2; }
+    /* Toasts (confirmations only): lower-centre, above the bottom area. */
     ToastRack { align: center bottom; margin-bottom: 3; }
     ToastHolder { align-horizontal: center; }
     """
@@ -50,6 +71,7 @@ class AgentSandboxApp(App):
     BINDINGS = [
         ("?", "help", "help"),
         ("g", "gateway", "gateway"),
+        ("S", "settings", "settings"),
         ("escape", "back", "back"),
         ("ctrl+c", "quit", "quit"),
     ]
@@ -58,7 +80,10 @@ class AgentSandboxApp(App):
     def compose(self) -> ComposeResult:
         with Horizontal(id="topbar"):
             yield Static("[b]Agent Sandbox[/b]", id="title")
-            yield Static("gateway: …", id="gw")
+            with Vertical(id="top-right"):
+                with Horizontal(id="btn-row"):
+                    yield SettingsButton("⚙", id="settings-btn")
+                yield Static("gateway: …", id="gw")
         with TabbedContent(id="top-tabs"):
             with TabPane("Sandboxes", id="tab-sandboxes"):
                 yield MainLayout()
@@ -66,9 +91,16 @@ class AgentSandboxApp(App):
                 yield GlobalRulesScreen()
             with TabPane("Build & Images", id="tab-build"):
                 yield BuildImagesScreen()
-        yield KeyBar()
+        with Vertical(id="bottom"):
+            yield InlineBanner(id="msg-bar")
+            yield KeyBar()
 
     def on_mount(self) -> None:
+        # Okabe–Ito dark / light theme (tui/theme.py; picked in __main__).
+        from . import theme
+        for th in theme.textual_themes():
+            self.register_theme(th)
+        self.theme = f"sandbox-{theme.MODE}"
         # Default focus on the sandbox table so action keys work.
         self._focus_table()
         self.call_after_refresh(self._install_top_tabs_no_wrap)
@@ -119,38 +151,67 @@ class AgentSandboxApp(App):
 
     def show_banner(self, message: str, actions=(), error: bool = False,
                     target: str | None = None, owner=None, sticky: bool = False) -> None:
-        """Persistent inline banner above the table the user is in (instead of
-        a toast) — for disallowed actions (with a key that takes them to the
-        right place) and for failed operations. `target` picks the banner
-        explicitly (e.g. "#rules-banner"), `owner` the table it is about.
-        `sticky`: a standing problem (a broken rules file) — it stays when the
-        cursor moves or focus leaves; only esc, its action or a fix removes it."""
-        banner_id = target or {"tab-global": "#gr-banner", "tab-build": "#bi-banner"}.get(
-            self.query_one("#top-tabs", TabbedContent).active, "#sb-banner")
-        if target is None:
-            try:
-                rp = self.query_one(MainLayout).query_one(RightPane)
-                if banner_id == "#sb-banner" and self._focused_within(rp):
-                    banner_id = {"tab-rules": "#rules-banner",
-                                 "tab-persist": "#persist-banner"}.get(rp.active, banner_id)
-            except Exception:
-                pass
+        """Error (red) / warning (yellow) on the message line above the keybar
+        (widgets/banner.py) — for failed operations and for disallowed actions
+        (with a key that takes them to the right place). `owner`: the table
+        it's about (default: the focused table); `target` tags what it's about
+        (e.g. "#rules-banner" for a broken rules file). `sticky`: a standing
+        problem — it stays when the cursor moves or focus leaves; only esc,
+        its action or a fix removes it."""
         try:
-            b = self.query_one(banner_id)
+            b = self.query_one("#msg-bar", InlineBanner)
         except Exception:
-            self.notify(message, severity="error" if error else "warning")
+            super().notify(message, severity="error" if error else "warning")
             return
+        if owner is None and target in ("#rules-banner", "#gr-banner"):
+            try:
+                owner = (self.query_one(NetworkRules) if target == "#rules-banner"
+                         else self.query_one("#gr-table"))
+            except Exception:
+                owner = None
         if owner is None:
             owner = self.focused if isinstance(self.focused, DataTable) else None
-        if self._active_banner is not None and self._active_banner is not b:
-            self._active_banner.hide()
         b.show(message, actions, owner=owner, error=error)
         b.sticky = sticky
+        b.tag = target
         b._row = owner.cursor_row if owner is not None and not sticky else None
+        self._sync_banner()
+
+    def notify(self, message, *, title="", severity="information", timeout=None, markup=True):
+        """Toasts only for confirmations; errors / warnings go to the message
+        line (they stay until the user moves on)."""
+        if severity in ("error", "warning"):
+            self.show_banner(message if markup else escape(str(message)), error=severity == "error")
+            return
+        kw = {} if timeout is None else {"timeout": timeout}
+        super().notify(message, title=title, severity=severity, markup=markup, **kw)
+
+    @staticmethod
+    def _shown(w) -> bool:
+        node = w
+        while node is not None:
+            if not node.display:
+                return False
+            node = node.parent
+        return True
+
+    def _sync_banner(self) -> None:
+        """A message about a table that isn't on screen (another tab) is
+        dropped — or, if sticky, hidden until the table is back."""
+        b = self._active_banner
+        if b is None:
+            return
+        if b.owner is None or self._shown(b.owner):
+            b.remove_class("-away")
+        elif b.sticky:
+            b.add_class("-away")
+        else:
+            b.hide()
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         # Top tab or right-pane sub-tab changed → refresh the contextual keybar.
         self.call_after_refresh(self._update_keybar_for_focus)
+        self.call_after_refresh(self._sync_banner)
         # Entering the Sandboxes tab reloads container status (no poll).
         if event.tabbed_content.id == "top-tabs" and \
                 getattr(event.pane, "id", None) == "tab-sandboxes":
@@ -665,16 +726,21 @@ class AgentSandboxApp(App):
         except Exception:
             return None
 
+    _gw_status = "?"
+
     def _apply_gateway(self, status: str | None) -> None:
+        """Top-right status: `● gateway: running` (green) / `○ gateway:
+        stopped` (red) — the same ●/○ as the sandbox list."""
         try:
             gw = self.query_one("#gw", Static)
         except Exception:
             return
+        self._gw_status = status or "?"
         if status is None:
-            gw.update("gateway: ?")
+            gw.update("? gateway: ?")
             gw.add_class("unknown")
             return
-        gw.update(f"gateway: {status}")
+        gw.update(f"{'●' if status == 'running' else '○'} gateway: {status}")
         gw.remove_class("unknown")
         if status == "running":
             gw.remove_class("stopped")
@@ -696,10 +762,41 @@ class AgentSandboxApp(App):
         if isinstance(self.screen, ModalScreen):
             return
         from .controllers import admin as adm
-        status = str(self.query_one("#gw", Static).render()).removeprefix("gateway: ")
+        status = self._gw_status
         cmds = {"start": adm.gateway_start, "stop": adm.gateway_stop,
                 "restart": adm.gateway_restart, "clean": adm.gc_sandboxes}
         self.push_screen(GatewayPopup(status, lambda a: self._admin(cmds[a]())))
+
+    def action_settings(self) -> None:
+        """`S` (anywhere) or the ⚙ button: the settings popup."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        from .screens.settings import SettingsPopup
+        self.push_screen(SettingsPopup())
+
+    def apply_theme(self, mode: str) -> None:
+        """Switch dark / light now: Textual theme + every place that paints
+        role colours itself (tables, bars)."""
+        from . import theme
+        theme.set_mode(mode)
+        self.theme = f"sandbox-{theme.MODE}"
+        try:
+            ml = self.query_one(MainLayout)
+            sl = ml.sandbox_list
+            sl.render_rows(getattr(sl, "_all_rows", []))
+            self.query_one(NetworkRules).refresh_rules()
+        except Exception:
+            pass
+        for fn in (lambda: self.query_one(GlobalRulesScreen).refresh_table(),
+                   lambda: self.query_one(BuildImagesScreen)._render_rows(),
+                   lambda: self.query_one("#persist-table").refresh_entries(),
+                   lambda: self.query_one(KeyBar).repaint()):
+            try:
+                fn()
+            except Exception:
+                pass
+        self._apply_gateway(None if self._gw_status == "?" else self._gw_status)
+        self._update_keybar_for_focus()
 
     def action_image_prune(self) -> None:
         from .controllers import admin as adm

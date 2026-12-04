@@ -8,6 +8,7 @@ from .. import paths, podman, reuse
 
 REPO_ROOT = reuse.REPO_ROOT
 BUILD_SCRIPT = REPO_ROOT / "image_build" / "build_sandbox_image.py"
+GATEWAY_BUILD_SCRIPT = REPO_ROOT / "image_build" / "egress" / "build.sh"
 
 SANDBOX_BASE = "localhost/sandbox-base:latest"
 GATEWAY = "localhost/egress-gateway:latest"
@@ -161,7 +162,9 @@ def build_argv(image_ref: str, rebuild: bool) -> list[str] | None:
     if image_ref == SANDBOX_BASE:
         argv.append("--sandbox-base")
     elif image_ref == GATEWAY:
-        return None  # gateway built via egress/build.sh, not build_sandbox_image.py
+        # Its own script (no rebuild flag: podman's layer cache keeps the
+        # unchanged steps). A running gateway uses the new image after a restart.
+        return ["bash", str(GATEWAY_BUILD_SCRIPT)]
     else:
         hlist = list_harnesses()
         for h in hlist:

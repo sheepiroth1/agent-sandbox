@@ -8,8 +8,8 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import DataTable, RichLog, Static
 
+from .. import theme
 from ..controllers import images as imgc
-from ..widgets.banner import InlineBanner
 from ..widgets.filter_bar import FilterBar
 from ..widgets.form import ActionPanel, ErrorPanel
 from ..widgets.navigable_table import NavigableDataTable
@@ -19,7 +19,9 @@ from ..widgets.popup import Popup
 class BuildLogScreen(Popup):
     """Streams one or more builds in sequence (one job per argv; "rebuild all
     stale" = many). A failed job is reported in the error panel (exit code +
-    the last output line). esc cancels the running build (and skips the rest)."""
+    the last output line). Action panel: ``esc:cancel build`` while running,
+    ``space/enter/esc:close`` once done. ``done_hint``: shown after success
+    (e.g. restart the gateway to use its new image)."""
 
     FIELD_NAV = False  # ↑/↓ scroll the log
     DEFAULT_CSS = """
@@ -28,8 +30,9 @@ class BuildLogScreen(Popup):
     BuildLogScreen #bl-status { height: auto; margin-top: 1; }
     """
 
-    def __init__(self, jobs: list[list[str]], title: str = "build") -> None:
+    def __init__(self, jobs: list[list[str]], title: str = "build", done_hint: str = "") -> None:
         super().__init__()
+        self._done_hint = done_hint
         self._jobs = jobs
         self._title = title
         self._proc: asyncio.subprocess.Process | None = None
@@ -100,12 +103,24 @@ class BuildLogScreen(Popup):
             self._status(f"finished with {len(failures)} failure(s)")
             self.query_one(ErrorPanel).show("\n".join(failures))
         else:
-            self._status(f"[green]done — {total} build(s) succeeded[/green]")
-        self.query_one("#bl-actions", ActionPanel).set_pairs()
+            self._status(f"[{theme.c('success')}]done — {total} build(s) succeeded[/]"
+                         + (f"\n{self._done_hint}" if self._done_hint else ""))
+        self.query_one("#bl-actions", ActionPanel).set_pairs(("space/enter/esc", "close"))
         try:
             self.app.query_one(BuildImagesScreen).refresh_table()
         except Exception:
             pass
+
+    def submit(self) -> None:
+        if self._done:           # enter: close once finished
+            self.dismiss()
+
+    def on_key(self, event) -> None:
+        if event.key == "space" and self._done:
+            event.stop()
+            self.dismiss()
+            return
+        super().on_key(event)
 
     def on_escape(self) -> None:
         # Running: cancel the build (and skip the remaining jobs). Done: close.
@@ -199,7 +214,6 @@ class BuildImagesScreen(Vertical):
         table.add_column("SIZE", width=10, key="SIZE")
         table.add_column("BUILT", width=14, key="BUILT")
         table.add_column("SECTION", width=10, key="SECTION")
-        yield InlineBanner(id="bi-banner")
         yield FilterBar(noun="images", id="bi-filter")
         yield table
 
@@ -282,13 +296,14 @@ class BuildImagesScreen(Vertical):
             name = "\n".join((pre if i == 0 else cont) + ln for i, ln in enumerate(lines))
             name = escape(name)
             state = (
-                "[green]current[/green]" if r.state == "current"
-                else "[red]stale[/red]" if r.state == "stale"
-                else "[red]missing[/red]"
+                f"[{theme.c('success')}]current[/]" if r.state == "current"
+                else f"[{theme.c('error')}]stale[/]" if r.state == "stale"
+                else f"[{theme.c('error')}]missing[/]"
             )
             table.add_row(name, state, r.size, r.built, r.section, height=len(lines))
-        if cur is not None and 0 <= cur < table.row_count:
-            table.move_cursor(row=cur)
+        if cur is not None and table.row_count:
+            # Same position after a prune / rebuild, or the last row.
+            table.move_cursor(row=min(cur, table.row_count - 1))
 
     def _selected(self) -> imgc.ImageRow | None:
         table = self.query_one("#bi-table", DataTable)
@@ -302,25 +317,38 @@ class BuildImagesScreen(Vertical):
         argv = imgc.build_argv(ref, rebuild)
         if argv is None:
             self.app.show_banner(
-                f"{escape(ref)} isn't built from here"
-                + (" — the egress gateway is built by egress/build.sh." if ref == imgc.GATEWAY
-                   else " — no project folder under image_build/project_layer produces it."))
+                f"{escape(ref)} isn't built from here — no project folder under "
+                f"{imgc.REPO_ROOT / 'image_build' / 'project_layer'} produces it.")
             return
-        self.app.push_screen(BuildLogScreen([argv], title=f"{'rebuild' if rebuild else 'build'} — {ref}"))
+        hint = ("A running gateway keeps the old image until it restarts: g, then r."
+                if ref == imgc.GATEWAY else "")
+        self.app.push_screen(BuildLogScreen([argv], title=f"{'rebuild' if rebuild else 'build'} — {ref}",
+                                            done_hint=hint))
 
     def action_build(self) -> None:
         row = self._selected()
         if not row:
             self.app.show_banner("No image selected.")
             return
-        self._with_cascade(row.name, rebuild=False)
+        self._confirm_gateway(row.name, lambda: self._with_cascade(row.name, rebuild=False))
 
     def action_rebuild(self) -> None:
         row = self._selected()
         if not row:
             self.app.show_banner("No image selected.")
             return
-        self._with_cascade(row.name, rebuild=True)
+        self._confirm_gateway(row.name, lambda: self._with_cascade(row.name, rebuild=True))
+
+    def _confirm_gateway(self, ref: str, go) -> None:
+        """The egress gateway image: confirm first (every sandbox's traffic
+        goes through it); other images go straight on."""
+        if ref != imgc.GATEWAY:
+            go()
+            return
+        self.app.push_screen(ConfirmScreen(
+            "build egress gateway", [], go,
+            header="Build the egress gateway image? A running gateway keeps the old "
+                   "image until it restarts (g, then r).", footer=""))
 
     def _with_cascade(self, ref: str, rebuild: bool) -> None:
         # The affected-children lookup queries podman — do it off the UI loop.
