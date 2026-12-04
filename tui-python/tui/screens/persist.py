@@ -19,14 +19,16 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Checkbox, Input
 
-from .. import state
+from .. import theme
+from .. import paths, state
 from ..controllers import persist as pc
+from ..widgets.assist_input import AssistInput
 from ..widgets.form import ActionPanel, PlainCheckbox, row
 from ..widgets.navigable_table import NavigableDataTable
 from ..widgets.popup import Popup
 
-_STATE = {"harness": ("kept", "green"), "project": ("kept", "green"),
-          "suggested": ("not kept", "yellow")}
+_STATE = {"harness": ("kept", "success"), "project": ("kept", "success"),
+          "suggested": ("not kept", "warning")}   # (label, colour role)
 _FROM = {"harness": "harness", "project": "project", "suggested": "last run"}
 
 
@@ -43,10 +45,12 @@ class PersistForm(Popup):
             v.border_title = "create persist entry"
             yield row("Store name", Input(id="pf-name", compact=True, classes="field",
                                           placeholder="e.g. my-cache"))
-            yield row("Container path", Input(id="pf-path", compact=True, classes="field",
-                                              placeholder=f"{reuse.CONTAINER_AGENT_DIR}/my-cache"))
+            # The placeholder is a real value: tab in the empty field fills it.
+            base = f"{reuse.CONTAINER_AGENT_DIR}/"
+            yield row("Container path", AssistInput(id="pf-path", compact=True, classes="field",
+                                                    placeholder=base, fill=base))
             yield row("Folder", PlainCheckbox("", True, id="pf-folder"))
-            yield ActionPanel(("enter", "create"), ("space", "toggle"))
+            yield ActionPanel(("enter", "create"), ("space", "toggle"), nav=True)
 
     def on_mount(self) -> None:
         self.query_one("#pf-name").focus()
@@ -125,7 +129,9 @@ class PersistTable(NavigableDataTable):
         self._profile_id = profile_id
         self.refresh_entries()
 
-    def refresh_entries(self, select: str | None = None) -> None:
+    def refresh_entries(self, select: str | None = None, by_position: bool = False) -> None:
+        """Reload. Cursor: on `select`, else on the same entry, or with
+        `by_position` (after a delete) at the same position / the last row."""
         from ..textutil import wrap_cell
         prof = self._profile()
         cur = self.cursor_row
@@ -138,13 +144,14 @@ class PersistTable(NavigableDataTable):
             return
         cw = lambda k: (self.columns[k].width or 20)
         for e in self._entries:
-            label, color = _STATE[e.source]
+            label, role = _STATE[e.source]
+            color = theme.c(role)
             s = "/" if e.folder else ""
             cells = [wrap_cell(e.name + s, cw("NAME")), wrap_cell(e.path + s, cw("CONTAINER PATH")),
                      _FROM[e.source], wrap_cell(e.note, cw("NOTE"))]
             h = max(c.count("\n") + 1 for c in cells)
             self.add_row(f"[{color}]{label}[/{color}]", *[escape(c) for c in cells], height=h)
-        want = select or prev
+        want = None if by_position else (select or prev)
         idx = next((i for i, e in enumerate(self._entries) if e.name == want), None)
         if idx is None and cur is not None:
             idx = min(cur, len(self._entries) - 1)
@@ -158,8 +165,10 @@ class PersistTable(NavigableDataTable):
     def _refocus(self, _=None) -> None:
         self.app.call_after_refresh(self.focus)
 
-    def _saved(self, name: str, what: str) -> None:
-        self.refresh_entries(select=name)
+    def _saved(self, name: str | None, what: str) -> None:
+        """Reload; select `name` (added) or, with None (deleted), keep the
+        cursor's position (the last row if that position is gone)."""
+        self.refresh_entries(select=name, by_position=name is None)
         self.app.notify(f"{what} — applies at the sandbox's next start")
 
     def action_add_suggestion(self) -> None:
@@ -193,7 +202,7 @@ class PersistTable(NavigableDataTable):
         if prof is None or e is None:
             return
         if e.source == "harness":
-            self.app.show_banner(f"Harness defaults are set in [b]{escape(str(pc.harness_conf(prof.harness)))}[/b].",
+            self.app.show_banner(f"Harness defaults are set in [b]{escape(paths.shown(pc.harness_conf(prof.harness)))}[/b].",
                                  owner=self)
             return
         if e.source != "project":
@@ -206,7 +215,7 @@ class PersistTable(NavigableDataTable):
             except ValueError as err:
                 self.app.show_banner(escape(str(err)), error=True, owner=self)
                 return
-            self._saved(e.name, f"{e.name} won't be kept (its saved data stays on disk)")
+            self._saved(None, f"{e.name} won't be kept (its saved data stays on disk)")
 
         self.app.push_screen(ConfirmScreen("delete persist entry", [e.line], on_confirm=do,
                                            header="Stop keeping this entry? The saved data stays in "

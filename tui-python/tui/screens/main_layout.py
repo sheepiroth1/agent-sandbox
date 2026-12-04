@@ -13,9 +13,9 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import DataTable, TabbedContent, TabPane
 
+from .. import theme
 from ..controllers import sandbox as sbc
 from ..widgets.navigable_table import NavigableDataTable
-from ..widgets.banner import InlineBanner
 from ..widgets.filter_bar import FilterBar
 from .mounts import MountsTable
 from .network_log import NetworkLog
@@ -26,17 +26,18 @@ from .persist import PersistTable
 # stop square = stopped, half circle = creating); the colour reinforces it.
 _STATUS_ICON = {
     sbc.PENDING: "·",
-    sbc.RUNNING: "▶",
+    sbc.RUNNING: "●",     # green text
     sbc.CREATING: "◐",
-    sbc.STOPPED: "■",
-    sbc.NONE: "■",
+    sbc.STOPPED: "○",     # red text
+    sbc.NONE: "○",
 }
+# Status -> colour role (tui/theme.py).
 _STATUS_COLOR = {
-    sbc.PENDING: "grey50",
-    sbc.RUNNING: "green",
-    sbc.CREATING: "yellow",
-    sbc.STOPPED: "red",
-    sbc.NONE: "red",
+    sbc.PENDING: "pending",
+    sbc.RUNNING: "running",
+    sbc.CREATING: "creating",
+    sbc.STOPPED: "stopped",
+    sbc.NONE: "stopped",
 }
 
 _ICON_W = 1
@@ -56,7 +57,7 @@ def _wrap_lines(text: str, width: int) -> list[str]:
 
 
 def _color(text: str, status: str) -> str:
-    c = _STATUS_COLOR.get(status, "red")
+    c = theme.c(_STATUS_COLOR.get(status, "stopped"))
     return "\n".join(f"[{c}]{ln}[/{c}]" for ln in text.split("\n"))
 
 
@@ -98,7 +99,6 @@ class SandboxList(VerticalScroll):
         table.add_column(" ", width=_ICON_W, key="icon")
         table.add_column("NAME", width=_PROJECT_MIN, key="project")
         table.add_column("HARNESS", width=_HARNESS_MIN, key="harness")
-        yield InlineBanner(id="sb-banner")
         yield FilterBar(noun="sandboxes", id="sb-filter")
         yield table
 
@@ -162,15 +162,17 @@ class SandboxList(VerticalScroll):
         for r in self._rows:
             proj = _wrap_lines(r.profile.project_name, project_w)
             harn = _wrap_lines(r.profile.harness, harness_w)
-            c = _STATUS_COLOR.get(r.status, "red")
-            icon = f"[{c}]{_STATUS_ICON.get(r.status, '■')}[/{c}]"
+            c = theme.c(_STATUS_COLOR.get(r.status, "stopped"))
+            icon = f"[{c}]{_STATUS_ICON.get(r.status, '○')}[/{c}]"
             table.add_row(icon,
                           _color("\n".join(proj), r.status),
                           _color("\n".join(harn), r.status),
                           height=max(len(proj), len(harn), 1))
         target = next((i for i, r in enumerate(self._rows) if r.profile.id == want), None)
-        if target is None and keep_cursor and cur is not None and 0 <= cur < len(self._rows):
-            target = cur
+        if target is None and keep_cursor and cur is not None:
+            # The selected sandbox is gone (deleted): same position, or the
+            # last row if that position no longer exists — never the top.
+            target = min(cur, len(self._rows) - 1)
         if target is not None:
             try:
                 table.move_cursor(row=target)
@@ -245,14 +247,12 @@ class MainLayout(Horizontal):
             with TabPane("Network Log", id="tab-netlog"):
                 yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
-                yield InlineBanner(id="rules-banner")
                 yield FilterBar(noun="rules", id="rules-filter")
                 yield NetworkRules()
             with TabPane("Mounts", id="tab-mounts"):
                 yield FilterBar(noun="mounts", id="mounts-filter")
                 yield MountsTable()
             with TabPane("Persist", id="tab-persist"):
-                yield InlineBanner(id="persist-banner")
                 yield PersistTable()
 
     @property

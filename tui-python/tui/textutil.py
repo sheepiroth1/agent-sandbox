@@ -54,3 +54,25 @@ def fit_columns(table, container_width: int, specs) -> None:
                 col.width = w
         except Exception:
             pass
+
+
+def wrap_ports(text: str, width: int) -> str:
+    """Wrap a port spec (``80,443,8000-8100``) to ``width``, breaking after
+    commas so a port or range is never split (unless it alone is too wide)."""
+    if not text or len(text) <= width:
+        return text or ""
+    parts = text.split(",")
+    lines: list[str] = []
+    cur = ""
+    for i, p in enumerate(parts):
+        piece = p + ("," if i < len(parts) - 1 else "")
+        if cur and len(cur) + len(piece) > width:
+            lines.append(cur)
+            cur = ""
+        cur += piece
+    if cur:
+        lines.append(cur)
+    out: list[str] = []
+    for ln in lines:
+        out.extend(wrap_lines(ln, width) if len(ln) > width else [ln])
+    return "\n".join(out)

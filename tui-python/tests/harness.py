@@ -141,6 +141,10 @@ def isolate_rules():
     pm.mkdir()
     _rules["project_mounts"] = pm
     paths.project_mounts_dir = lambda: pm
+    # TUI settings (theme): a temp file, never ~/.config/agent-sandbox/.
+    from tui import settings
+    settings.FILE = tmp.parent / "settings.json"
+    _rules["settings"] = settings.FILE
     return tmp
 
 

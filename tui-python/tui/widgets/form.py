@@ -4,16 +4,17 @@ Layout (all popups):
 
     ╭ title ──────────────────────────────────────────╮
     │ Label            field                          │   .row  (fixed label column)
-    │ Label            field                          │
-    │                  ╭──────────────────────────╮   │   FieldError: under the bad
-    │ Label            │ not a directory: /x      │   │   field, ON TOP of the rows
-    │                  ╰──────────────────────────╯   │   below — nothing moves
+    │                  ╭ error ───────────────────╮   │   FieldError: directly ABOVE
+    │ Label            │ not a directory: /x      │   │   the bad field, ON TOP of
+    │                  ╰──────────────────────────╯   │   the rows above — nothing
+    │ Label            [/x                      ]     │   moves
     │ enter:create  space:toggle                      │   ActionPanel (same style as
     ╰─────────────────────────────────────────────────╯    the main keybar)
 
-Interaction (all popups, see widgets/popup.py): ↑/↓ move between rows, space
-toggles a checkbox / opens a dropdown and selects in it, enter submits, esc
-closes (an open dropdown first).
+Interaction (all popups, see widgets/popup.py): tab / shift+tab move between
+fields (tab accepts ghost text or an open dropdown first), ↑/↓ only move
+inside an open dropdown, space toggles a checkbox / opens a dropdown and
+selects in it, enter submits, esc closes (an open dropdown first).
 """
 from __future__ import annotations
 
@@ -23,12 +24,18 @@ from rich.markup import escape
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.widgets import Checkbox, Input, Label, Select, Static
+from textual._widget_navigation import find_next_enabled_no_wrap
 from textual.widgets._select import SelectOverlay
 
+from .assist_input import AssistInput
+
 LABEL_W = 26
+# Between the entries of every action bar (keybar, popup action panels,
+# message-line actions, help): `c:create • e:edit • d:delete`.
+ACTION_SEP = " • "
 
 FORM_CSS = f"""
 .popup-box {{
@@ -43,7 +50,21 @@ FORM_CSS = f"""
 .popup-box Input.field {{ background: $boost; }}
 .popup-box Input.field:focus {{ background: $panel; }}
 .popup-box .value {{ width: 1fr; }}
+.popup-box .assist-box {{ width: 1fr; height: auto; margin-bottom: 1; }}
+.popup-box .assist-box > .row {{ margin-bottom: 0; }}
+.popup-box .assist-box > AssistDropdown {{ margin-left: {LABEL_W}; }}
 """
+
+
+def actions_markup(pairs) -> str:
+    """THE action-bar format (keybar, popup panels, message-line keys, notes,
+    help): ``c: create • e: edit``. Contrast, highest first: key names (bold,
+    the theme's `key` colour) > action text (normal) > the `•` (`sep`, close
+    to the background but visible)."""
+    from .. import theme
+    key, sep = theme.c("key"), theme.c("sep")
+    return f"[{sep}]{ACTION_SEP}[/]".join(
+        f"[bold {key}]{escape(str(k))}[/]: {escape(str(v))}" for k, v in pairs)
 
 
 def row(label: str, *fields, id: str | None = None) -> Horizontal:
@@ -51,30 +72,108 @@ def row(label: str, *fields, id: str | None = None) -> Horizontal:
     return Horizontal(Label(label, classes="label"), *fields, classes="row", id=id)
 
 
-class FieldError(Static):
-    """Form error anchored directly under the field that's wrong, drawn on top
-    of the rows below (absolute + overlay), so nothing in the form moves when
-    it appears or goes. One per popup (Popup mounts it); use
-    ``Popup.show_error(msg, field)``. Plain text, no ✗/✓ glyphs.
+def assist_row(label: str, inp, id: str | None = None) -> Vertical:
+    """Row for an AssistInput with a dropdown: the row + its dropdown (an
+    overlay under the field, so the form doesn't move when it opens)."""
+    parts = [row(label, inp)]
+    if getattr(inp, "dropdown", None) is not None:
+        parts.append(inp.dropdown)
+    return Vertical(*parts, classes="assist-box", id=id)
 
+
+PORTS_RESTRICT = r"[0-9,\- ]*"
+
+
+def check_domain(value: str) -> str | None:
+    """TUI-side check of a domain entry, in plain English (the gateway's own
+    check runs after it, but its messages are technical, e.g. "Invalid
+    internationalized domain"). None if it looks valid."""
+    v = value.strip().lower().rstrip(".")
+    if not v:
+        return "enter a domain, e.g. example.com or *.example.com"
+    if v == "*":
+        return "* on its own would allow every site — write e.g. *.example.com"
+    if "://" in v or "/" in v:
+        return "enter only the domain, without http:// or a path — e.g. example.com"
+    if ":" in v:
+        return "put the port in Ports, not after the domain"
+    if " " in v:
+        return "a domain can't contain spaces"
+    wildcard = v.startswith("*.")
+    host = v[2:] if wildcard else v
+    if "*" in host:
+        return "* is only allowed at the start, like *.example.com"
+    for c in host:
+        if not (c.isalnum() or c in ".-" or ord(c) > 127):
+            shown = "_ (underscore)" if c == "_" else c
+            return (f"a domain can't contain {shown} — use letters, digits, dots and "
+                    f"hyphens only, e.g. {host.replace(c, '-')}")
+    if not host or ".." in host or host.startswith("."):
+        return "a domain can't start with a dot or have two dots in a row"
+    for part in host.split("."):
+        if part.startswith("-") or part.endswith("-"):
+            return f"a part of a domain can't start or end with a hyphen: {part}"
+        if len(part) > 63:
+            return "each part between the dots can be at most 63 characters"
+    if len(host) > 253:
+        return "this domain is too long (at most 253 characters)"
+    return None
+
+
+def check_ports(spec: str) -> str | None:
+    """TUI-side check of a port spec (``443``, ``80,443``, ``8000-8100``):
+    an error message in plain words, or None if valid."""
+    spec = spec.strip()
+    if not spec:
+        return "enter the ports, e.g. 443 — a rule without ports allows nothing"
+    for part in spec.split(","):
+        p = part.strip()
+        if not p:
+            return "empty port between commas — e.g. 80,443"
+        lo, dash, hi = p.partition("-")
+        lo, hi = lo.strip(), hi.strip()
+        if not lo.isdigit() or (dash and not hi.isdigit()):
+            return f"not a port or range: {p!r} — use numbers, e.g. 443 or 8000-8100"
+        a, b = int(lo), int(hi) if dash else int(lo)
+        if not 1 <= a <= 65535 or not 1 <= b <= 65535:
+            return f"port out of range (1-65535): {p}"
+        if a > b:
+            return f"range goes backwards: {p} — write it low-high"
+    return None
+
+
+class FieldError(Static):
+    """The box for every message about a field — errors and hints share one
+    standard (``Popup.show_field_message``): directly ABOVE the field, left
+    edge on the field's, as wide as the field, drawn over what's there
+    (overlay), so nothing in the form moves. Errors: red, title ``error``;
+    hints: yellow, title ``note``. Plain text, no ✗/✓ glyphs. One per popup.
+
+                                  ╭ error ───────────────────────╮
+        Type                      │ not a valid IPv4 address     │  <- over the
+                                  ╰──────────────────────────────╯     row above
         Entry                     [192.168.1.999         ]
-                                  ╭──────────────────────────────╮
-                                  │ not a valid IPv4 address      │  <- over the
-                                  ╰──────────────────────────────╯     next rows
     """
 
     DEFAULT_CSS = """
     FieldError {
-        overlay: screen; display: none;
-        width: auto; min-width: 24; max-width: 72; height: auto;
-        border: round $error; background: $surface; color: $error; padding: 0 1;
+        overlay: screen; position: absolute; display: none;
+        width: 40; height: auto;
+        border: round $error; border-title-color: $error; border-title-align: left;
+        background: $surface; color: $error; padding: 0 1;
     }
+    FieldError.-note { border: round $warning; border-title-color: $warning; color: $text; }
     FieldError.-active { display: block; }
     """
 
-    def show(self, msg: str, x: int, y: int, width: int) -> None:
-        self.update(escape(msg))
-        self.styles.min_width = max(24, width)
+    def show(self, msg: str, x: int, y: int, width: int, kind: str = "error",
+             markup: bool = False) -> None:
+        """`kind`: "error" (red) or "note" (yellow). As wide as the field
+        (at least 24), text wraps. `markup`: msg is markup (e.g. key hints)."""
+        self.update(msg if markup else escape(msg))
+        self.border_title = kind
+        self.set_class(kind == "note", "-note")
+        self.styles.width = max(24, width)
         self.styles.offset = (x, y)
         self.add_class("-active")
 
@@ -108,43 +207,73 @@ class ErrorPanel(Static):
 
 class ActionPanel(Static):
     """The popup's keys, in the same `key:label  key:label` style as the main
-    keybar. Only popup-specific keys — not esc, ↑/↓ or tab (well known)."""
+    keybar. Not esc (well known). ``nav=True`` (forms with several fields)
+    appends ``tab:next  shift+tab:prev``."""
 
     DEFAULT_CSS = "ActionPanel { height: auto; margin-top: 1; }"
+    NAV = (("tab", "next"), ("shift+tab", "prev"))
 
-    def __init__(self, *pairs: tuple[str, str], **kw) -> None:
-        super().__init__(self.fmt(pairs), **kw)
+    def __init__(self, *pairs: tuple[str, str], nav: bool = False, **kw) -> None:
+        super().__init__(self.fmt(pairs + (self.NAV if nav else ())), **kw)
 
     @staticmethod
     def fmt(pairs) -> str:
-        return "  ".join(f"{k}:{v}" for k, v in pairs)
+        return actions_markup(pairs)
 
     def set_pairs(self, *pairs: tuple[str, str]) -> None:
         self.update(self.fmt(pairs))
 
 
 class PlainCheckbox(Checkbox):
-    """Checkbox drawn as ``[x]`` / ``[ ]``; space toggles (enter = submit)."""
+    """Checkbox drawn as ``[x]`` / ``[ ]``; space toggles (enter = submit).
+
+    The focus highlight sits ON the ``[ ]`` itself. (Textual highlights the
+    label on focus; ours is empty but padded, so the highlight showed as a
+    blank block to the right of the box.) No label is drawn."""
 
     inherit_bindings = False
     BINDINGS = [Binding("space", "toggle_button", "toggle", show=False)]
     DEFAULT_CSS = """
-    PlainCheckbox { border: none; padding: 0; height: 1; background: transparent; width: 1fr; }
-    PlainCheckbox:focus { border: none; background: $boost; }
+    PlainCheckbox { border: none; padding: 0; height: 1; background: transparent; width: auto; }
+    PlainCheckbox:focus { border: none; background: transparent; background-tint: transparent 0%; }
+    PlainCheckbox > .toggle--button { background: transparent; color: $text; }
+    PlainCheckbox.-on > .toggle--button { background: transparent; color: $text; }
+    PlainCheckbox:focus > .toggle--button {
+        background: $block-cursor-background; color: $block-cursor-foreground; text-style: bold;
+    }
     """
 
     @property
     def _button(self) -> Content:
-        return Content("[x]" if self.value else "[ ]")
+        return Content.styled("[x]" if self.value else "[ ]", self.get_visual_style("toggle--button"))
+
+    def render(self) -> Content:
+        return self._button
+
+    def get_content_width(self, container, viewport) -> int:
+        return 3
 
 
 class SpaceSelect(Select):
-    """Dropdown driven by space: space opens it; inside, ↑/↓ move and space
-    (or enter) selects + closes; esc closes. ↑/↓ while closed move between
-    form rows (handled by the popup), enter submits the form. No ←/→."""
+    """Dropdown: space or ↓ opens it; inside, ↑/↓ move and space or tab
+    selects + closes; esc closes. enter submits the form (the list closes
+    unchanged). No ←/→."""
 
     inherit_bindings = False
     BINDINGS = [Binding("space", "show_overlay", "open", show=False)]
+
+    def on_mount(self) -> None:
+        # The open list stops at its ends (Textual's wraps around).
+        ov = self.query_one(SelectOverlay)
+
+        def step(direction):
+            def go():
+                nxt = find_next_enabled_no_wrap(ov.options, ov.highlighted, direction)
+                if nxt is not None:
+                    ov.highlighted = nxt
+            return go
+        ov.action_cursor_down = step(1)
+        ov.action_cursor_up = step(-1)
 
     def __init__(self, options, **kw) -> None:
         kw.setdefault("allow_blank", False)
@@ -153,7 +282,17 @@ class SpaceSelect(Select):
         super().__init__(options, **kw)
 
     async def _on_key(self, event: events.Key) -> None:
-        if self.expanded and event.key == "space":
+        # Open list: space or tab picks the highlighted option (tab accepts
+        # first, like every dropdown); shift+tab just moves on.
+        if not self.expanded and event.key in ("up", "down"):
+            # Closed: ↓ shows the list (like every combo box), ↑ does
+            # nothing; neither moves between fields — tab does.
+            event.stop()
+            event.prevent_default()
+            if event.key == "down":
+                self.action_show_overlay()
+            return
+        if self.expanded and event.key in ("space", "tab"):
             event.stop()
             event.prevent_default()
             self.query_one(SelectOverlay).action_select()
@@ -161,9 +300,11 @@ class SpaceSelect(Select):
         await super()._on_key(event)
 
 
-class _IPPartInput(Input):
+class _IPPartInput(AssistInput):
     """Address / prefix box of IPv4Field. Handles '/' and backspace-at-empty
-    itself (`restrict` would otherwise swallow '/' before the field sees it)."""
+    itself (`restrict` would otherwise swallow '/' before the field sees it).
+    The prefix's placeholder ``32`` is a real value: tab in the empty prefix
+    fills it."""
 
     async def _on_key(self, event: events.Key) -> None:
         field = self.parent
@@ -200,7 +341,7 @@ class IPv4Field(Horizontal):
         yield _IPPartInput(addr, placeholder="192.168.1.1", restrict=r"[0-9.]*", max_length=15,
                            compact=True, id="ip-addr")
         yield Static("/", classes="slash")
-        yield _IPPartInput(prefix, placeholder="32", restrict=r"\d{0,2}", max_length=2,
+        yield _IPPartInput(prefix, placeholder="32", fill="32", restrict=r"\d{0,2}", max_length=2,
                            compact=True, id="ip-prefix")
 
     @staticmethod

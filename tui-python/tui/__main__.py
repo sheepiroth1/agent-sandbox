@@ -17,7 +17,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Import lazily so --help is fast and import errors are surfaced cleanly.
     from .app import AgentSandboxApp
-    from . import state
+    from . import state, theme
+
+    # Before Textual owns the terminal: ask it for its background (OSC 11).
+    from . import settings
+    theme.set_mode(settings.load().get("theme") or theme.detect())
 
     app = AgentSandboxApp()
     app.run()

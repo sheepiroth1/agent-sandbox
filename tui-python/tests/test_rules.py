@@ -35,7 +35,8 @@ async def run(t: Checker) -> None:
         f = _rules["rules_dir"] / "project_rules" / prof.id / "allowed_domains.conf"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text((f.read_text() if f.exists() else "") + "tui-seed.example.com:443\n")
-    from tui.screens.network_rule_per_project import _CHILD_BG, _PARENT_BG, _SOURCE_COLOR, _rule_key
+    from tui.screens.network_rule_per_project import _SOURCE_COLOR, _rule_key
+    from tui import theme
     from tui.screens.rule_form import RuleForm
     from tui.screens.sort_popup import SortScreen
     from tui.widgets.form import FieldError, IPv4Field
@@ -66,7 +67,8 @@ async def run(t: Checker) -> None:
         members = [i for i, d in enumerate(tb._row_map) if d.bound_idx == cur.bound_idx]
         bgs = [tb._get_row_style(i, base).bgcolor for i in members]
         t.check("expanded: parent bg strong, members bg subtle",
-                bgs[0] == _PARENT_BG.bgcolor and all(b == _CHILD_BG.bgcolor for b in bgs[1:]))
+                bgs[0] == Style(bgcolor=theme.c("bound_parent_bg")).bgcolor
+                and all(b == Style(bgcolor=theme.c("bound_child_bg")).bgcolor for b in bgs[1:]))
         t.check("expanded rows keep their source colour", _SOURCE_COLOR[tb._row_map[members[1]].rule.source]
                 in str(tb.get_row_at(members[1])[1]))
         hl = tb._bounds[cur.bound_idx].superset.host.removeprefix("*.")
@@ -121,7 +123,7 @@ async def run(t: Checker) -> None:
         # ---- A: expand/collapse all in place; label follows the state ----
         tb._expanded.clear(); tb._render(); await pilot.pause(0.3)
         tb.focus(); await pilot.pause(0.1)
-        t.check("keybar says A:expand all while collapsed", "A:expand all" in keybar(app), keybar(app))
+        t.check("keybar says A:expand all while collapsed", "A: expand all" in keybar(app), keybar(app))
         # a row with collapsed multi-bounds above it, scrolled to mid-view
         below = [i for i in range(len(tb._row_map))
                  if sum(1 for j in range(i) if tb._bounds[tb._row_map[j].bound_idx].is_multi) >= 3]
@@ -136,7 +138,7 @@ async def run(t: Checker) -> None:
                 tb._row_map[r1].rule is sel_rule or tb._row_map[r1].rule.raw == sel_rule.raw
                 and off1 == off0, (off0, off1, r0, r1))
         t.check("...and the selected row stays on screen at that spot", off1 == off0, (off0, off1))
-        t.check("keybar now says A:collapse all", "A:collapse all" in keybar(app), keybar(app))
+        t.check("keybar now says A:collapse all", "A: collapse all" in keybar(app), keybar(app))
         # leave + come back (other sandbox, then back): state kept
         pid = tb._project_id
         others = [r.profile.id for r in app.query_one("MainLayout").sandbox_list._rows
@@ -148,7 +150,7 @@ async def run(t: Checker) -> None:
             t.check("expanded state kept after switching sandboxes and back",
                     multi_ids and multi_ids <= tb._expanded)
         await pilot.press("A"); await pilot.pause(0.5)
-        t.check("A again collapses all (label back)", not tb._expanded and "A:expand all" in keybar(app))
+        t.check("A again collapses all (label back)", not tb._expanded and "A: expand all" in keybar(app))
 
         # ---- sort popup: no "off", space flips, shift+↑/↓ = priority ----
         tb.focus(); await pilot.pause(0.1)
@@ -158,7 +160,7 @@ async def run(t: Checker) -> None:
         pop = app.screen
         t.check("s opens the sort popup", isinstance(pop, SortScreen))
         acts = str(pop.query_one("ActionPanel").render())
-        t.check("sort actions: no ↑/↓select, no esc", acts == "space:asc/desc  shift+↑/↓:priority  r:reset", acts)
+        t.check("sort actions: no ↑/↓select, no esc", acts == "space: asc/desc • shift+↑/↓: priority • r: reset", acts)
         await pilot.press("down", "down"); await pilot.pause(0.1)      # PORTS
         await pilot.press("space"); await pilot.pause(0.2)
         t.check("space flips PORTS to desc; selection stays on PORTS",
@@ -202,29 +204,29 @@ async def run(t: Checker) -> None:
             form.query_one(".popup-box").border_title))
         t.check("no overlap line any more", not form.query("#rf-overlap"))
         acts = str(form.query_one("ActionPanel").render())
-        t.check("form actions in keybar style", acts == "enter:create  space:select type", acts)
+        t.check("form actions in keybar style", acts == "enter: create • space: select type • tab: next • shift+tab: prev", acts)
         await pilot.press(*"example.com"); await pilot.pause(0.3)
         t.check("typing a domain works (was a crash)", form.query_one("#rf-domain").value == "example.com")
         fe = form.query_one(FieldError)
         rows0 = [r.region for r in form.query(".row")]
         await pilot.press("enter"); await pilot.pause(0.4)
         ports = form.query_one("#rf-ports")
-        t.check("no ports -> error under Ports (a rule without ports allows nothing)",
+        t.check("no ports -> error above Ports (a rule without ports allows nothing)",
                 fe.display and "allows nothing" in str(fe.render()) and app.focused is ports
-                and fe.region.y == ports.region.y + 1 and fe.region.x == ports.region.x,
+                and fe.region.y + fe.region.height == ports.region.y and fe.region.x == ports.region.x,
                 (str(fe.render()), fe.region, ports.region))
         t.check("...the form didn't move", [r.region for r in form.query(".row")] == rows0)
         form.query_one("#rf-domain").value = ""; await pilot.pause(0.1)
         await pilot.press("enter"); await pilot.pause(0.4)
         dom = form.query_one("#rf-domain")
-        t.check("empty entry -> error under Entry (no glyphs), focus there, form stays open",
+        t.check("empty entry -> error above Entry (no glyphs), focus there, form stays open",
                 fe.display and "enter a domain" in str(fe.render()) and "✗" not in str(fe.render())
                 and app.focused is dom and app.screen is form, str(fe.render()))
         await pilot.press("x"); await pilot.pause(0.2)
         t.check("typing clears the error", not fe.display)
         dom.value = ""
         # type dropdown -> ip; address + prefix boxes
-        await pilot.press("up"); await pilot.pause(0.1)
+        await pilot.press("shift+tab"); await pilot.pause(0.1)
         await pilot.press("space"); await pilot.pause(0.3)
         await pilot.press("down", "space"); await pilot.pause(0.3)
         t.check("space-select type = ip", str(form.query_one("#rf-kind").value) == "ip")
@@ -232,7 +234,7 @@ async def run(t: Checker) -> None:
         t.check("ip: address box + prefix box with a faded 32",
                 ipf.display and not form.query_one("#rf-domain").display
                 and form.query_one("#ip-prefix").placeholder == "32")
-        await pilot.press("down"); await pilot.pause(0.2)
+        await pilot.press("tab"); await pilot.pause(0.2)
         for k in ["1", "0", "full_stop", "0", "full_stop", "0", "full_stop", "7", "slash", "2", "4"]:
             await pilot.press(k); await pilot.pause(0.02)
         await pilot.pause(0.2)
@@ -242,14 +244,24 @@ async def run(t: Checker) -> None:
         ports.value = "443"
         form.query_one("#ip-addr").value = "10.0.0.999"; await pilot.pause(0.1)
         await pilot.press("enter"); await pilot.pause(0.4)
-        t.check("bad address -> error under the address", fe.display and "not a valid IPv4" in str(fe.render())
-                and fe.region.y == ipf.region.y + 1, (fe.region, ipf.region))
+        t.check("bad address -> error above the address", fe.display and "not a valid IPv4" in str(fe.render())
+                and fe.region.y + fe.region.height == ipf.region.y and fe.region.x == ipf.region.x,
+                (fe.region, ipf.region))
         form.query_one("#ip-addr").value = "10.0.0.7"; await pilot.pause(0.1)
-        # enter with the type list open: never picks, it submits
-        form.query_one("#rf-kind").focus(); await pilot.press("space"); await pilot.pause(0.3)
+        # enter with the type list open: does nothing (no pick, no submit) + hint
+        kind = form.query_one("#rf-kind")
+        kind.focus(); await pilot.press("space"); await pilot.pause(0.3)
         await pilot.press("up"); await pilot.pause(0.1)
+        n = len(calls)
         await pilot.press("enter"); await pilot.pause(0.5)
-        t.check("enter with the type list open: type unchanged (ip), saved (stubbed), form closed",
+        t.check("enter with the type list open: nothing (list stays, not saved), hint shown",
+                kind.expanded and str(kind.value) == "ip" and is_modal(app) and len(calls) == n
+                and fe.display and "tab/space: select • esc: close list" in str(fe.render()), (calls[n:], str(fe.render())))
+        await pilot.press("escape"); await pilot.pause(0.3)
+        t.check("next key removes the hint; esc closes only the list",
+                not fe.display and not kind.expanded and is_modal(app))
+        await pilot.press("enter"); await pilot.pause(0.5)
+        t.check("enter with the list closed saves (stubbed), form closed",
                 ("add_project", tb._project_id, "ip", "10.0.0.7:443") in calls and not is_modal(app),
                 calls[-2:])
         t.check("focus back on the rules table", app.focused is tb)

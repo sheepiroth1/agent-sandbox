@@ -1,7 +1,10 @@
 """Mounts right-tab widget."""
 from __future__ import annotations
 
+from rich.markup import escape
 from textual.widgets import DataTable
+
+from ..textutil import wrap_cell
 
 from ..controllers import mounts as mc
 from .. import state
@@ -73,12 +76,16 @@ class MountsTable(NavigableDataTable):
         if prof is None:
             return
         mounts = mc.mounts_for(prof)
+        cw = lambda k: (self.columns[k].width or 20)
         for m in mounts:
-            row = (m.container, m.host, m.mode, m.type, "*" if m.persist else "")
             if self._needle and self._needle not in m.container.lower() \
                     and self._needle not in m.host.lower():
                 continue
-            self.add_row(*row)
+            # Paths come from the user's folders / persist entries: wrap them.
+            cont = wrap_cell(m.container, cw("CONTAINER PATH"))
+            host = wrap_cell(m.host, cw("HOST SOURCE"))
+            self.add_row(escape(cont), escape(host), m.mode, m.type, "*" if m.persist else "",
+                         height=max(cont.count("\n"), host.count("\n")) + 1)
         try:
             self.app.query_one("#mounts-filter").show(self._needle, self.row_count, len(mounts))
         except Exception:

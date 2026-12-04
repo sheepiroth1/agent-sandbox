@@ -5,13 +5,14 @@
     │ Entry                     example.com or *.example.com   │   domain
     │                           [10.0.0.1             ] / [32] │   ip (32 = faded hint)
     │ Ports                     443 · 80,443 · 8000-8100       │   required
-    │ Category                  (baseline only)                │
+    │ Category                  (baseline only; ghost text +   │
+    │                            dropdown of existing ones)    │
     │                                                          │
-    │ enter:create  space:select type                          │
+    │ enter:create  space:select type  tab:next  shift+tab:prev│
     ╰──────────────────────────────────────────────────────────╯
 
-Errors appear in a red box directly under the field that's wrong, on top of
-the rows below (Popup.show_error) — the form never shifts. Ports are
+Errors appear in a red box directly above the field that's wrong, on top of
+the row above (Popup.show_error) — the form never shifts. Ports are
 required: the gateway ignores a rule without ports ("allows nothing").
 
 Type ``ip`` = an address box + a prefix box. An existing ip rule those can't
@@ -26,7 +27,9 @@ from textual.suggester import SuggestFromList
 from textual.widgets import Input, Select
 
 from ..controllers import allowlist as al
-from ..widgets.form import ActionPanel, IPv4Field, SpaceSelect, row
+from ..widgets.assist_input import AssistInput, prefix_candidates
+from ..widgets.form import (PORTS_RESTRICT, ActionPanel, IPv4Field, SpaceSelect, assist_row,
+                            check_domain, check_ports, row)
 from ..widgets.popup import Popup
 
 KINDS = [("domain", "domain"), ("ip", "ip")]
@@ -70,14 +73,20 @@ class RuleForm(Popup):
                             placeholder="IP, CIDR or @keyword", compact=True, classes="field"),
                       id="rf-entry-row")
             yield row("Ports", Input(self._ports, id="rf-ports", compact=True, classes="field",
+                                     restrict=PORTS_RESTRICT,
                                      placeholder="443 · 80,443 · 8000-8100"))
             if self._category is not None:
                 names = sorted({c.name for k in ("domain", "ip")
                                 for c in al.baseline_category_files(k) if c.name})
-                yield row("Category", Input(self._category, id="rf-category", compact=True,
-                                            classes="field", suggester=SuggestFromList(names),
-                                            placeholder="blank = catch-all; a new name creates one"))
-            yield ActionPanel(("enter", "save" if self._editing else "create"), ("space", "select type"))
+                # Ghost text + dropdown of the existing categories (like the
+                # project folder in create sandbox).
+                yield assist_row("Category", AssistInput(
+                    self._category, id="rf-category", compact=True, classes="field",
+                    suggester=SuggestFromList(names, case_sensitive=False),
+                    candidates=prefix_candidates(lambda: names),
+                    placeholder="blank = catch-all; a new name creates one"))
+            yield ActionPanel(("enter", "save" if self._editing else "create"), ("space", "select type"),
+                              nav=True)
 
     def on_mount(self) -> None:
         self._show_entry(self._kind)
@@ -129,7 +138,14 @@ class RuleForm(Popup):
             entry = w.value.strip()
             if not entry:
                 raise self._Bad("enter a domain, e.g. example.com or *.example.com", w)
-            self._check(w, al.normalize_domain, entry)
+            err = check_domain(entry)
+            if err:
+                raise self._Bad(err, w)
+            try:
+                al.normalize_domain(entry)
+            except ValueError:
+                # Passed the plain-English check but not the gateway's.
+                raise self._Bad(f"not a valid domain name: {entry}", w) from None
         elif self._ip_plain:
             w = self.query_one("#rf-ip-plain", Input)
             entry = w.value.strip()
@@ -141,9 +157,9 @@ class RuleForm(Popup):
             if err:
                 raise self._Bad(err, w)
             entry = w.value
-        if not ports:
-            raise self._Bad("enter the ports, e.g. 443 — a rule without ports allows nothing",
-                            ports_in)
+        err = check_ports(ports)
+        if err:
+            raise self._Bad(err, ports_in)
         self._check(ports_in, al.parse_port_spec, ports)
         full = f"{entry}:{ports}"
         if kind == "ip":

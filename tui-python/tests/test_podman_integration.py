@@ -133,14 +133,14 @@ async def run(t: Checker) -> None:
         t.check("container start -> status reload pushed (no polling)", refreshes and refreshes[0] - t_start < 1.5,
                 [round(x - t_start, 2) for x in refreshes])
         if idx is not None:
-            t.check("...the sandbox row turns running (▶)", "▶" in str(sb.get_row_at(idx)[0]),
+            t.check("...the sandbox row turns running (●)", "●" in str(sb.get_row_at(idx)[0]),
                     str(sb.get_row_at(idx)[0]))
         n = len(refreshes)
         _pod("rm", "-f", name)
         await pilot.pause(1.2)
         t.check("container removed -> another reload", len(refreshes) > n)
         if idx is not None:
-            t.check("...the row is back to not running (■)", "■" in str(sb.get_row_at(idx)[0]),
+            t.check("...the row is back to not running (○)", "○" in str(sb.get_row_at(idx)[0]),
                     str(sb.get_row_at(idx)[0]))
         t.check("a burst of events -> few reloads (debounced)", len(refreshes) <= 4, len(refreshes))
     podman.shutdown()

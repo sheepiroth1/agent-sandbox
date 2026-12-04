@@ -4,14 +4,19 @@
   before it opened. It's a *priority* binding, so the key is consumed here —
   otherwise the same keypress also reaches the App's `esc:back` (which moves
   focus to the tab bar). An open dropdown / suggestion list closes first.
-- `↑`/`↓` move between form rows (`.row`), even when nothing is focused yet;
-  widgets that use the arrows themselves (open lists, logs) keep them.
+- `tab` / `shift+tab` move between fields. In a field with ghost text or an
+  open dropdown, tab first accepts it (widgets/assist_input.py); shift+tab
+  always moves back. `↑`/`↓` only move inside an open dropdown or a list —
+  never between fields.
 - `enter` only ever confirms: it calls :meth:`submit` (forms override it).
-  Inside an open dropdown it does NOT pick the highlighted option — the list
-  closes unchanged and the form submits. Picking is space (and tab in the
-  folder list).
-- Errors: :meth:`show_error` puts a red box directly under the bad field, on
-  top of the rows below, and marks that row's label red — nothing moves.
+  While a combo box's list is open it does nothing at all — no pick, no
+  submit — and a hint over the field says ``tab/space: select • esc: close
+  list`` (gone on the next key). Picking is space or tab.
+- Field messages (:meth:`show_field_message`) — one standard for errors and
+  hints: a bordered box directly ABOVE the field, left-aligned with it and
+  as wide as it, drawn over what's there; nothing moves. :meth:`show_error`
+  = red ``error`` box + the row's label red; the open-list hint = yellow
+  ``note`` box, gone on the next key.
 
 Content goes in a non-focusable container with class ``popup-box`` (see
 ``widgets/form.py``) so tab cycles only through the fields.
@@ -30,8 +35,7 @@ class Popup(ModalScreen):
     DEFAULT_CSS = "Popup { align: center middle; }\n" + FORM_CSS
     BINDINGS = [Binding("escape", "close_popup", "close", show=False, priority=True)]
 
-    # ↑/↓ = row navigation. Popups whose content uses ↑/↓ (lists, logs) set
-    # FIELD_NAV = False.
+    # Popups without form fields (lists, logs, confirm) set FIELD_NAV = False.
     FIELD_NAV = True
 
     def on_mount(self) -> None:
@@ -73,16 +77,32 @@ class Popup(ModalScreen):
             focus_first = getattr(anchor, "focus_first", None)
             (focus_first or anchor.focus)()
 
+        self.show_field_message(anchor, msg, "error")
+
+    def show_field_message(self, anchor, msg: str, kind: str = "error", markup: bool = False) -> None:
+        """THE standard for every message about a field (errors and hints):
+        a bordered box directly ABOVE the field, its left edge on the
+        field's, as wide as the field (text wraps), drawn over whatever is
+        there (it's gone on the next edit / key). Errors red (title
+        ``error``), notes yellow (``note``). Above, not below: below is
+        where a combo box's list opens."""
         fe = self.query_one(FieldError)
 
         def place():
-            # As an overlay it takes no space: its natural spot is the box's
-            # content bottom-left (after the last row). Shift it from there
-            # to directly under the field.
+            # The box is `position: absolute` inside the popup box: its offset
+            # is from the box's content origin, so the spot is exact (no flow
+            # position to guess). Height from the text (wrapped at the inner
+            # width + the border), so it sits right on the first frame.
+            import textwrap
             reg = anchor.region
-            box = fe.parent.content_region if fe.parent is not self else self.region
-            nat_x, nat_y = box.x, box.y + box.height
-            fe.show(msg, reg.x - nat_x, reg.y + reg.height - nat_y, reg.width)
+            origin = fe.parent.content_region if fe.parent is not self else self.region
+            width = max(24, reg.width)
+            plain = msg
+            if markup:
+                from textual.content import Content
+                plain = Content.from_markup(msg).plain
+            height = len(textwrap.wrap(plain, width - 4) or [""]) + 2
+            fe.show(msg, reg.x - origin.x, reg.y - height - origin.y, width, kind, markup=markup)
         self.call_after_refresh(place)
 
     def clear_error(self) -> None:
@@ -95,6 +115,9 @@ class Popup(ModalScreen):
             pass
 
     def on_descendant_focus(self, event) -> None:
+        if self._list_hint:               # focus moved (e.g. ↓ into the list)
+            self._list_hint = False
+            self.clear_error()
         # The box belongs to its field: moving to another row hides it (it
         # would cover that row); the row's label stays red until it's fixed.
         if self._err_field is not None and self._field_of(self.focused) is not self._err_field:
@@ -124,10 +147,42 @@ class Popup(ModalScreen):
         """enter — forms override."""
 
     # ---- keys ----
+    # The norm for every combo box: enter does nothing while its dropdown /
+    # selection list is open (the user may think enter picks the option and
+    # submit by mistake); a hint over the field says how to pick, and goes on
+    # the next key or focus change.
+    BLOCK_ENTER_IN_LIST = True
+
+    def _open_list(self, f):
+        """The field whose list is open (focus in the list or in its field)."""
+        if isinstance(f, SelectOverlay):
+            return f.parent
+        if getattr(f, "is_open", False):            # AssistDropdown
+            return getattr(f, "owner", f)
+        dd = getattr(f, "dropdown", None)            # AssistInput
+        if dd is not None and dd.is_open:
+            return f
+        return None
+
+    _list_hint = False
+
     def on_key(self, event) -> None:
         f = self.focused
+        if self._list_hint:               # the "a list is open" hint: gone on the next key
+            self._list_hint = False
+            self.clear_error()
         if event.key == "enter" and type(self).submit is not Popup.submit:
             event.stop(); event.prevent_default()
+            field = self._open_list(f) if self.BLOCK_ENTER_IN_LIST else None
+            if field is not None:
+                anchor = self._field_of(field)
+                self._list_hint = True
+
+                from .form import actions_markup
+                self.show_field_message(
+                    anchor, actions_markup([("tab/space", "select"), ("esc", "close list")]),
+                    "note", markup=True)
+                return
             if isinstance(f, SelectOverlay):
                 select = f.parent
                 f.action_dismiss()       # close, keep the current value
@@ -139,14 +194,11 @@ class Popup(ModalScreen):
                     close()
             self.submit()
             return
-        if not self.FIELD_NAV or event.key not in ("up", "down"):
-            return
-        if f is not None and not isinstance(f, (Input, Checkbox, Select)):
-            return  # e.g. an open list handles its own arrows
-        if isinstance(f, SelectOverlay):
-            return
-        event.stop()
-        self.move_row(-1 if event.key == "up" else 1)
+        # ↑/↓ never move between fields (tab / shift+tab do): they only move
+        # inside an open dropdown or a list.
+        if self.FIELD_NAV and f is None and event.key in ("tab", "down"):
+            event.stop()
+            self.move_row(0)
 
     @staticmethod
     def _shown(w, row) -> bool:

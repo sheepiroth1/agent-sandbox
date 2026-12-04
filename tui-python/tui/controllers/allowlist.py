@@ -210,11 +210,9 @@ class FileError:
 
     @property
     def short(self) -> str:
-        try:
-            rel = self.path.relative_to(paths.network_rules_dir())
-        except ValueError:
-            rel = self.path
-        return f"{rel}:{self.line}"
+        """``~/agent-sandbox/network_rules/...conf:<line>`` — copy-pasteable
+        from any working directory."""
+        return f"{paths.shown(self.path)}:{self.line}"
 
 
 def _kind_of(path: Path) -> str:
@@ -271,7 +269,7 @@ def _text(lines: list[str]) -> str:
 def _with_line(path: Path, line: str) -> str:
     lines = _read(path)
     if any(l.strip() == line.strip() for l in lines):
-        raise ValueError(f"{line} is already in {path.name}")
+        raise ValueError(f"{line} is already in {paths.shown(path)}")
     return _text(lines + [line])
 
 
@@ -282,7 +280,7 @@ def _without_line(path: Path, line: str) -> str:
 def _replaced(path: Path, old: str, new: str) -> str:
     lines = _read(path)
     if not any(l.strip() == old.strip() for l in lines):
-        raise ValueError(f"{old} is no longer in {path.name} (reload)")
+        raise ValueError(f"{old} is no longer in {paths.shown(path)} (reload)")
     return _text([new if l.strip() == old.strip() else l for l in lines])
 
 
@@ -310,7 +308,7 @@ def remove_line_at(path: Path, line: int, expected: str) -> None:
     """Delete line `line` (1-based) of `path` if it still reads `expected`."""
     lines = _read(path)
     if not (0 < line <= len(lines)) or lines[line - 1].strip() != expected.strip():
-        raise ValueError(f"{path.name}:{line} changed on disk — reload")
+        raise ValueError(f"{paths.shown(path)}:{line} changed on disk — reload")
     del lines[line - 1]
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tui-tmp")

@@ -45,3 +45,12 @@ def gateway_dir() -> Path:
 
 def image_build_dir() -> Path:
     return Path(env()["IMAGE_BUILD_DIR"])
+
+
+def shown(p) -> str:
+    """A path as messages show it: absolute, with the home folder as ``~``,
+    so it can be copy-pasted and used from any working directory
+    (``~/agent-sandbox/network_rules/...``, never ``network_rules/...``)."""
+    s = str(Path(p).expanduser().absolute())
+    home = str(Path.home())
+    return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s

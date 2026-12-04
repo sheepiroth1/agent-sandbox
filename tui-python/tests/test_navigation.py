@@ -18,30 +18,30 @@ async def run(t: Checker) -> None:
         # ---- keybar per focus ----
         app._focus_table(); await pilot.pause(0.2)
         t.check("keybar: sandbox list", keybar(app) ==
-                "c:create  e:edit  d:delete  space:start/stop  s:shell  i:info  r:refresh", keybar(app))
+                "c: create • e: edit • d: delete • space: start/stop • s: shell • i: info • r: refresh", keybar(app))
         common = str(app.query_one("#kb-common", Static).render())
-        t.check("keybar: global commands on line 2", common == "ctrl-c:exit  /:search  g:gateway  esc:back",
+        t.check("keybar: global commands on line 2", common == "ctrl-c: exit • /: search • g: gateway • S: settings • esc: back",
                 common)
         await focus_rules(app, pilot)
         t.check("keybar: rules", keybar(app) ==
-                "c:create  e:edit  d:delete  space:expand  A:expand all  s:sort", keybar(app))
+                "c: create • e: edit • d: delete • space: expand • A: expand all • s: sort", keybar(app))
         app._focus_right_pane(); await pilot.pause(0.2)
         t.check("keybar: right tab bar has no hint", keybar(app) == "", repr(keybar(app)))
         app._focus_top_tabs(); await pilot.pause(0.2)
         t.check("keybar: top tab bar has no hint", keybar(app) == "", repr(keybar(app)))
         await focus_table(app, pilot, "tab-global", "#gr-table")
-        t.check("keybar: global", keybar(app) == "c:create  e:edit  d:delete  s:sort", keybar(app))
+        t.check("keybar: global", keybar(app) == "c: create • e: edit • d: delete • s: sort", keybar(app))
         await focus_table(app, pilot, "tab-build", "#bi-table")
         t.check("keybar: build", keybar(app) ==
-                "b:build  r:rebuild  a:rebuild+children  R:rebuild-stale  p:prune  l:log", keybar(app))
+                "b: build • r: rebuild • a: rebuild+children • R: rebuild-stale • p: prune • l: log", keybar(app))
         await goto_tab(app, pilot, "tab-sandboxes")
         rp.active = "tab-persist"; await pilot.pause(0.3)
         app.query_one("#persist-table").focus(); await pilot.pause(0.2)
-        t.check("keybar: persist", keybar(app) == "a:add suggestion  c:create  d:delete", keybar(app))
+        t.check("keybar: persist", keybar(app) == "a: add suggestion • c: create • d: delete", keybar(app))
         await goto_tab(app, pilot, "tab-sandboxes")
         rp.active = "tab-netlog"; app._focus_right_pane(); await pilot.pause(0.2)
         await pilot.press("left"); await pilot.pause(0.3)
-        t.check("keybar: shown after ← from Network Log", "space:start/stop" in keybar(app), keybar(app))
+        t.check("keybar: shown after ← from Network Log", "space: start/stop" in keybar(app), keybar(app))
         t.check("no panel titles above the tables", not app.query("#gr-title") and not app.query("#bi-title"))
 
         # ---- per-tab key scoping ----
@@ -141,16 +141,19 @@ async def run(t: Checker) -> None:
                 if c[0] in ("stop", "remove", "admin", "register", "build", "rebuild_all")
                 or c[0].startswith(("add_", "edit_", "delete_"))], calls)
 
-        # ---- forms: ↑/↓ by row (also with nothing focused); tab cycles fields only ----
+        # ---- forms: tab / shift+tab move; ↑/↓ never move between fields ----
         await focus_rules(app, pilot)
         await pilot.press("c"); await pilot.pause(0.3)
         ids = [app.focused.id]
         await pilot.press("down"); await pilot.pause(0.1); ids.append(app.focused.id)
-        await pilot.press("up", "up"); await pilot.pause(0.1); ids.append(app.focused.id)
-        t.check("form: ↓/↑ move between rows", ids == ["rf-domain", "rf-ports", "rf-kind"], ids)
+        await pilot.press("up"); await pilot.pause(0.1); ids.append(app.focused.id)
+        t.check("form: ↑/↓ in a single-line field do nothing", ids == ["rf-domain"] * 3, ids)
+        await pilot.press("tab"); await pilot.pause(0.1); ids = [app.focused.id]
+        await pilot.press("shift+tab", "shift+tab"); await pilot.pause(0.1); ids.append(app.focused.id)
+        t.check("form: tab next, shift+tab previous", ids == ["rf-ports", "rf-kind"], ids)
         app.screen.set_focus(None); await pilot.pause(0.1)
-        await pilot.press("down"); await pilot.pause(0.2)
-        t.check("form: ↓ with nothing focused focuses the first field", getattr(app.focused, "id", None) == "rf-kind",
+        await pilot.press("tab"); await pilot.pause(0.2)
+        t.check("form: tab with nothing focused focuses the first field", getattr(app.focused, "id", None) == "rf-kind",
                 name_of(app.focused))
         seen = []
         for _ in range(4):
@@ -158,30 +161,40 @@ async def run(t: Checker) -> None:
         t.check("form: tab cycles only through the fields (wraps to the first)",
                 seen[-1] == seen[0] and None not in seen, seen)
         await pilot.press("escape"); await pilot.pause(0.3)
-        t.check("keybar intact after closing a popup", keybar(app).startswith("c:create  e:edit"), keybar(app))
+        t.check("keybar intact after closing a popup", keybar(app).startswith("c: create • e: edit"), keybar(app))
 
         # ---- gateway popup actions (incl. the crashed-sandbox clean-up) ----
         await goto_tab(app, pilot, "tab-sandboxes"); app._focus_table(); await pilot.pause(0.2)
-        await pilot.press("g"); await pilot.pause(0.3)
-        t.check("g opens the gateway popup", type(app.screen).__name__ == "GatewayPopup")
+        from tui.screens.overlays import GatewayPopup
+        gw_static = app.query_one("#gw")
+
+        async def open_gateway(status):
+            # The popup reads the status from the top bar: set it, then press g.
+            app._apply_gateway(status); await pilot.pause(0.1)
+            await pilot.press("g"); await pilot.pause(0.3)
+
+        await open_gateway("running")
+        t.check("g opens the gateway popup", isinstance(app.screen, GatewayPopup))
         acts = str(app.screen.query_one("ActionPanel").render())
-        t.check("gateway actions in the standard style",
-                acts == "s:start  x:stop  r:restart  c:clean up crashed", acts)
+        t.check("running: s toggles to stop (standard style)",
+                acts == "s: stop • r: restart • c: clean up crashed", acts)
         box = app.screen.query_one(".popup-box")
         t.check("gateway popup has the standard width", box.outer_size.width == 80, box.outer_size)
-        await pilot.press("x"); await pilot.pause(0.3)
+        await pilot.press("s"); await pilot.pause(0.3)
         t.check("gateway stop asks for confirmation", type(app.screen).__name__ == "ConfirmScreen")
         await pilot.press("y"); await pilot.pause(0.6)
         t.check("confirmed -> gateway stop runs (stubbed)", ("admin", "gateway stop") in calls, calls[-3:])
         t.check("focus back on the sandbox list", app.focused is sb, name_of(app.focused))
-        await pilot.press("g"); await pilot.pause(0.3)
+        await open_gateway("stopped")
+        acts = str(app.screen.query_one("ActionPanel").render())
+        t.check("stopped: s toggles to start", acts.startswith("s: start • r: restart"), acts)
         await pilot.press("s"); await pilot.pause(0.6)
         t.check("gateway start runs without confirm", ("admin", "gateway start") in calls, calls[-2:])
         await pilot.press("g"); await pilot.pause(0.3)
         await pilot.press("c"); await pilot.pause(0.3)
         t.check("gateway c = clean up crashed sandboxes (confirm)", type(app.screen).__name__ == "ConfirmScreen")
         acts = str(app.screen.query_one("ActionPanel").render())
-        t.check("confirm actions standard", acts == "y:yes  n:no", acts)
+        t.check("confirm actions standard", acts == "y: yes • n: no", acts)
         await pilot.press("y"); await pilot.pause(0.6)
         t.check("confirmed -> gc_instances runs (stubbed)", ("admin", "clean up crashed sandboxes") in calls)
 
@@ -191,9 +204,9 @@ async def run(t: Checker) -> None:
         tb.move_cursor(row=b_row); await pilot.pause(0.1)
         rule = tb._row_map[b_row].rule
         await pilot.press("e"); await pilot.pause(0.3)
-        banner = app.query_one("#rules-banner")
+        banner = app.query_one("#msg-bar")
         t.check("editing a baseline rule shows the inline banner", banner.active
-                and "Network Rules (Global)" in str(banner.render()) and "o:open it there" in str(banner.render()),
+                and "Network Rules (Global)" in str(banner.render()) and "o: open it there" in str(banner.render()),
                 str(banner.render()))
         await pilot.press("escape"); await pilot.pause(0.2)
         t.check("esc dismisses the banner (focus stays)", not banner.active and app.focused is tb)
