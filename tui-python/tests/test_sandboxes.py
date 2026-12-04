@@ -18,7 +18,7 @@ async def run(t: Checker) -> None:
     from tui.app import AgentSandboxApp
     from tui.controllers import sandbox as sbc
     from tui.screens.create_sandbox import CreateSandboxScreen, FolderDropdown
-    from tui.widgets.form import ErrorPanel, PlainCheckbox, SpaceSelect
+    from tui.widgets.form import FieldError, PlainCheckbox, SpaceSelect
 
     app = AgentSandboxApp()
     async with app.run_test(size=(150, 40)) as pilot:
@@ -132,6 +132,13 @@ async def run(t: Checker) -> None:
         await pilot.press(*"tu"); await pilot.pause(0.3)
         t.check("can keep typing after picking (list reopens for the new text)",
                 inp.value.endswith("tui-python/tu") and dd.has_class("-open"), inp.value)
+        inp.value = repo + "/tui-"; await pilot.pause(0.4)
+        await pilot.press("down"); await pilot.pause(0.2)
+        picked = str(dd.get_option_at_index(dd.highlighted).prompt)
+        await pilot.press("tab"); await pilot.pause(0.3)
+        t.check("tab in the dropdown picks like space", inp.value == repo + "/" + picked
+                and not dd.has_class("-open") and app.focused is inp, (picked, inp.value))
+        inp.value = repo + "/tui"; await pilot.pause(0.4)
         await pilot.press("escape"); await pilot.pause(0.2)
         t.check("esc closes only the dropdown", not dd.has_class("-open") and app.screen is scr)
         inp.value = repo; await pilot.pause(0.2)
@@ -157,23 +164,78 @@ async def run(t: Checker) -> None:
         await pilot.press("space"); await pilot.pause(0.1)
         actions = str(scr.query_one("ActionPanel").render())
         t.check("action panel in the keybar style", actions == "enter:create  space:toggle/select", actions)
-        err = scr.query_one(ErrorPanel)
+
+        # errors: anchored under the field, nothing moves
+        rows_before = [(r.region.y, r.region.height) for r in scr.query(".row")]
+        box_before = scr.query_one(".popup-box").region
+        fe = scr.query_one(FieldError)
         inp.value = "/nonexistent-dir-xyz"; await pilot.pause(0.2)
-        inp.focus(); await pilot.press("enter"); await pilot.pause(0.3)
-        t.check("invalid folder: shown in the error panel (no ✗ glyph), form stays open",
-                err.display and "not a directory" in str(err.render()) and "✗" not in str(err.render())
-                and app.screen is scr, str(err.render()))
+        dd.remove_class("-open")
+        inp.focus(); await pilot.press("enter"); await pilot.pause(0.4)
+        t.check("invalid folder: error box under the folder field (no glyph), form stays open",
+                fe.display and "not a directory" in str(fe.render()) and "✗" not in str(fe.render())
+                and app.screen is scr and fe.region.y == inp.region.y + inp.region.height
+                and fe.region.x == inp.region.x, (str(fe.render()), fe.region, inp.region))
+        t.check("...the folder label turns red", inp.parent.has_class("-error"))
+        t.check("...nothing in the form moved", [(r.region.y, r.region.height) for r in scr.query(".row")]
+                == rows_before and scr.query_one(".popup-box").region == box_before)
+        await pilot.press("down"); await pilot.pause(0.2)
+        t.check("moving to another row hides the box (label stays red)",
+                not fe.display and inp.parent.has_class("-error"))
+        inp.focus(); await pilot.pause(0.1)
+        await pilot.press("x"); await pilot.pause(0.2)
+        t.check("editing the field clears the error", not fe.display and not inp.parent.has_class("-error"))
+
+        # enter never picks from an open list: it closes it and submits
+        inp.value = repo + "/tui-"; await pilot.pause(0.4)
+        await pilot.press("down"); await pilot.pause(0.2)
+        n_reg = len([c for c in calls if c[0] == "register"])
+        await pilot.press("enter"); await pilot.pause(0.4)
+        t.check("enter in the folder list: nothing picked, form submits (and errors)",
+                inp.value == repo + "/tui-" and not dd.has_class("-open") and fe.display
+                and len([c for c in calls if c[0] == "register"]) == n_reg, inp.value)
+        sel.focus(); await pilot.pause(0.1)
+        before = sel.value
+        await pilot.press("space"); await pilot.pause(0.3)
+        await pilot.press("down"); await pilot.pause(0.1)
+        inp.value = repo + "/tui-zz"; await pilot.pause(0.2)
+        dd.remove_class("-open")
+        sel.focus() if not isinstance(app.focused, SelectOverlay) else None
+        await pilot.press("enter"); await pilot.pause(0.4)
+        t.check("enter in the harness list: value unchanged, list closed", sel.value == before
+                and not sel.expanded, (before, sel.value))
+
         d = tempfile.mkdtemp(prefix="sbx-ui-test-", dir="/tmp")
         try:
             inp.value = d; await pilot.pause(0.2)
-            t.check("typing clears the error", not err.display)
             dd.remove_class("-open")
+            n_copy = len([c for c in calls if c[0] == "copy"])
             inp.focus(); await pilot.press("enter"); await pilot.pause(0.6)
             reg = [c for c in calls if c[0] == "register"]
             t.check("create: profile registered (stubbed)", reg and reg[-1][1] == d, reg[-1:])
-            cp = [c for c in calls if c[0] == "copy"]
-            t.check("create: start command copied, TUI keeps running",
-                    cp and cp[-1][1].startswith(f"cd {d} && ") and app.is_running and not is_modal(app), cp[-1:])
+            t.check("create: nothing copied to the clipboard",
+                    len([c for c in calls if c[0] == "copy"]) == n_copy and not is_modal(app))
             t.check("create: focus back on the sandbox list", app.focused is sb, name_of(app.focused))
         finally:
             os.rmdir(d)
+
+        # ---- e = edit sandbox settings ----
+        app._focus_table(); await pilot.pause(0.2)
+        row = ml.selected()
+        await pilot.press("e"); await pilot.pause(0.4)
+        scr = app.screen
+        t.check("e opens edit sandbox", isinstance(scr, CreateSandboxScreen) and
+                "edit sandbox" in str(scr.query_one(".popup-box").border_title))
+        t.check("edit: folder shown, not editable", not scr.query("#cs-folder") and
+                row.profile.project_path in str(scr.query(".value").first().render()))
+        eg = scr.query_one("#cs-egress", PlainCheckbox)
+        v6 = scr.query_one("#cs-ipv6", PlainCheckbox)
+        t.check("edit: current settings shown", eg.value == (not row.profile.flags.get("bypass_egress", False))
+                and v6.value == bool(row.profile.flags.get("ipv6", False)))
+        v6.focus(); await pilot.press("space"); await pilot.pause(0.1)
+        want6 = v6.value
+        await pilot.press("enter"); await pilot.pause(0.5)
+        reg = [c for c in calls if c[0] == "register"]
+        t.check("edit: saved (stubbed) with the new flags",
+                reg and reg[-1][1] == row.profile.project_path and reg[-1][3]["ipv6"] == want6
+                and not is_modal(app), reg[-1:])

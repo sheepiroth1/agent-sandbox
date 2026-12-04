@@ -18,7 +18,7 @@ async def run(t: Checker) -> None:
         # ---- keybar per focus ----
         app._focus_table(); await pilot.pause(0.2)
         t.check("keybar: sandbox list", keybar(app) ==
-                "c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh", keybar(app))
+                "c:create  e:edit  d:delete  space:start/stop  s:shell  i:info  r:refresh", keybar(app))
         common = str(app.query_one("#kb-common", Static).render())
         t.check("keybar: global commands on line 2", common == "ctrl-c:exit  /:search  g:gateway  esc:back",
                 common)
@@ -32,8 +32,12 @@ async def run(t: Checker) -> None:
         await focus_table(app, pilot, "tab-global", "#gr-table")
         t.check("keybar: global", keybar(app) == "c:create  e:edit  d:delete  s:sort", keybar(app))
         await focus_table(app, pilot, "tab-build", "#bi-table")
-        t.check("keybar: build", keybar(app) == "b:build  r:rebuild  R:rebuild-all  p:prune  l:log",
-                keybar(app))
+        t.check("keybar: build", keybar(app) ==
+                "b:build  r:rebuild  a:rebuild+children  R:rebuild-stale  p:prune  l:log", keybar(app))
+        await goto_tab(app, pilot, "tab-sandboxes")
+        rp.active = "tab-persist"; await pilot.pause(0.3)
+        app.query_one("#persist-table").focus(); await pilot.pause(0.2)
+        t.check("keybar: persist", keybar(app) == "a:add suggestion  c:create  d:delete", keybar(app))
         await goto_tab(app, pilot, "tab-sandboxes")
         rp.active = "tab-netlog"; app._focus_right_pane(); await pilot.pause(0.2)
         await pilot.press("left"); await pilot.pause(0.3)
@@ -82,10 +86,10 @@ async def run(t: Checker) -> None:
         await pilot.press("right", "right", "right", "right"); await pilot.pause(0.3)
         t.check("tabs: → on last top tab stays", top.active == "tab-build", top.active)
         await goto_tab(app, pilot, "tab-sandboxes")
-        rp.active = "tab-mounts"; app._focus_right_pane(); await pilot.pause(0.2)
+        rp.active = "tab-persist"; app._focus_right_pane(); await pilot.pause(0.2)
         await pilot.press("right", "right"); await pilot.pause(0.2)
-        t.check("tabs: → on last sub-tab stays", rp.active == "tab-mounts", rp.active)
-        await pilot.press("left", "left", "left"); await pilot.pause(0.3)
+        t.check("tabs: → on last sub-tab (Persist) stays", rp.active == "tab-persist", rp.active)
+        await pilot.press("left", "left", "left", "left"); await pilot.pause(0.3)
         t.check("tabs: ← on first sub-tab exits to the sandbox list", app.focused is sb, name_of(app.focused))
 
         # ---- every popup: esc returns to the same widget + tab ----
@@ -121,6 +125,7 @@ async def run(t: Checker) -> None:
             ("search (/)", f_sb, ["slash"], "tab-sandboxes"),
             ("help (?)", f_sb, ["question_mark"], "tab-sandboxes"),
             ("gateway (g) from sandboxes", f_sb, ["g"], "tab-sandboxes"),
+            ("edit sandbox (e)", f_sb, ["e"], "tab-sandboxes"),
             ("rule create (c)", f_rules, ["c"], "tab-sandboxes"),
             ("rule sort (s)", f_rules, ["s"], "tab-sandboxes"),
             ("rule search (/)", f_rules, ["slash"], "tab-sandboxes"),
@@ -159,6 +164,11 @@ async def run(t: Checker) -> None:
         await goto_tab(app, pilot, "tab-sandboxes"); app._focus_table(); await pilot.pause(0.2)
         await pilot.press("g"); await pilot.pause(0.3)
         t.check("g opens the gateway popup", type(app.screen).__name__ == "GatewayPopup")
+        acts = str(app.screen.query_one("ActionPanel").render())
+        t.check("gateway actions in the standard style",
+                acts == "s:start  x:stop  r:restart  c:clean up crashed", acts)
+        box = app.screen.query_one(".popup-box")
+        t.check("gateway popup has the standard width", box.outer_size.width == 80, box.outer_size)
         await pilot.press("x"); await pilot.pause(0.3)
         t.check("gateway stop asks for confirmation", type(app.screen).__name__ == "ConfirmScreen")
         await pilot.press("y"); await pilot.pause(0.6)
@@ -170,8 +180,10 @@ async def run(t: Checker) -> None:
         await pilot.press("g"); await pilot.pause(0.3)
         await pilot.press("c"); await pilot.pause(0.3)
         t.check("gateway c = clean up crashed sandboxes (confirm)", type(app.screen).__name__ == "ConfirmScreen")
+        acts = str(app.screen.query_one("ActionPanel").render())
+        t.check("confirm actions standard", acts == "y:yes  n:no", acts)
         await pilot.press("y"); await pilot.pause(0.6)
-        t.check("confirmed -> gc_instances runs (stubbed)", ("admin", "clean stale agent instances") in calls)
+        t.check("confirmed -> gc_instances runs (stubbed)", ("admin", "clean up crashed sandboxes") in calls)
 
         # ---- inline banner instead of a toast for disallowed actions ----
         tb = await focus_rules(app, pilot)

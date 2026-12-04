@@ -33,6 +33,7 @@ class InlineBanner(Static):
         super().__init__("", **kw)
         self._actions: dict[str, Callable[[], None]] = {}
         self.owner = None  # the widget the banner is about (its table)
+        self.sticky = False
 
     @property
     def active(self) -> bool:
@@ -57,6 +58,7 @@ class InlineBanner(Static):
         self.remove_class("-active")
         self._actions = {}
         self.owner = None
+        self.sticky = False
         try:
             if self.app._active_banner is self:
                 self.app._active_banner = None

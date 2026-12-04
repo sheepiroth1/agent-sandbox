@@ -82,7 +82,6 @@ class GatewayPopup(Popup):
     ask for confirmation."""
 
     FIELD_NAV = False
-    DEFAULT_CSS = "GatewayPopup .popup-box { width: 74; }"
     _KEYS = {"s": "start", "x": "stop", "r": "restart", "c": "clean"}
 
     def __init__(self, status: str, on_action) -> None:
@@ -96,7 +95,7 @@ class GatewayPopup(Popup):
             v.border_title = "egress gateway"
             yield row("Status", Static(f"[{color}]{self._status}[/{color}]", classes="value"))
             yield ActionPanel(("s", "start"), ("x", "stop"), ("r", "restart"),
-                              ("c", "clean up crashed sandboxes"))
+                              ("c", "clean up crashed"))
 
     def on_key(self, event) -> None:
         action = self._KEYS.get(event.key)

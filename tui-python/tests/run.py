@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
 
-SUITES = ["test_navigation", "test_sandboxes", "test_rules", "test_global_build",
+SUITES = ["test_navigation", "test_sandboxes", "test_rules", "test_global_build", "test_rule_files",
           "test_podman_integration"]
 
 

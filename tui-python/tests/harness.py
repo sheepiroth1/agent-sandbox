@@ -96,6 +96,7 @@ def no_side_effects() -> list:
     from tui.screens import create_sandbox as cs
     from tui.screens.build_images import BuildImagesScreen
     calls: list = []
+    isolate_rules()
     _saved.update(stop=sbc.stop, remove=sbc.remove, copy=clipboard.copy_text,
                   run=admin.run, register=cs.state.register,
                   build=BuildImagesScreen._run_build, rebuild_all=BuildImagesScreen._rebuild_all,
@@ -106,7 +107,7 @@ def no_side_effects() -> list:
     admin.run = lambda cmd: (calls.append(("admin", cmd.description)), (True, "ok (stub)"))[1]
     # Never start a real image build or write the user's rule files.
     BuildImagesScreen._run_build = lambda self, ref, rebuild: calls.append(("build", ref, rebuild))
-    BuildImagesScreen._rebuild_all = lambda self, refs: calls.append(("rebuild_all", refs))
+    BuildImagesScreen._rebuild_all = lambda self, refs, **kw: calls.append(("rebuild_all", refs))
     for n in _AL_WRITES:
         setattr(al, n, (lambda name: lambda *a, **k: calls.append((name, *a)))(n))
 
@@ -118,8 +119,36 @@ def no_side_effects() -> list:
     return calls
 
 
+def isolate_rules():
+    """Point the TUI at a temp copy of network_rules/ (every suite), so tests
+    never read or write the user's real rules and don't depend on their state.
+    Category files the TUI created (``tui_*.conf``, e.g. from manual testing)
+    are left out of the copy. Returns the temp network_rules dir."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from tui import paths
+    if "rules_dir" in _rules:
+        return _rules["rules_dir"]
+    real = Path(paths.env()["NETWORK_RULES_DIR"])
+    tmp = Path(tempfile.mkdtemp(prefix="tui-test-rules-")) / "network_rules"
+    shutil.copytree(real, tmp, ignore=shutil.ignore_patterns("tui_*.conf"))
+    _rules.update(rules_dir=tmp, orig=paths.network_rules_dir)
+    paths.network_rules_dir = lambda: tmp
+    # Per-project mounts (persist.conf, .persist_report.tsv): an empty temp
+    # dir, so persist tests never write the user's project_mounts/.
+    pm = tmp.parent / "project_mounts"
+    pm.mkdir()
+    _rules["project_mounts"] = pm
+    paths.project_mounts_dir = lambda: pm
+    return tmp
+
+
+_rules: dict = {}
+
+
 _saved: dict = {}
-_AL_WRITES = ("add_project", "edit_project", "delete_project",
+_AL_WRITES =("add_project", "edit_project", "delete_project",
               "add_baseline", "edit_baseline", "delete_baseline", "create_category")
 
 
