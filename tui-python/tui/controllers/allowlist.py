@@ -17,6 +17,7 @@ view is then refreshed by re-merging.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -189,30 +190,132 @@ def create_category(name: str) -> Path:
 
 
 # ---- write-back (line-oriented, preserves comments) ----
+#
+# Every change is checked with the gateway's own file loaders
+# (merge_allowlist.load_domain_set / load_ip_port_map) on the would-be file
+# content BEFORE anything is written, then written atomically. So the TUI can
+# never save a file the gateway can't load. A file that is already broken
+# (edited by hand) is reported by `load_error()` with its path and line, and
+# `remove_line_at()` deletes that line.
 
-def _append_line(path: Path, line: str) -> None:
+_LOC = re.compile(r"^(?P<path>/[^:]+):(?P<line>\d+): (?P<msg>.*)$", re.S)
+
+
+@dataclass
+class FileError:
+    path: Path
+    line: int
+    message: str
+    text: str            # the offending line as written
+
+    @property
+    def short(self) -> str:
+        try:
+            rel = self.path.relative_to(paths.network_rules_dir())
+        except ValueError:
+            rel = self.path
+        return f"{rel}:{self.line}"
+
+
+def _kind_of(path: Path) -> str:
+    return "domain" if "allowed_domains" in (path.name + path.parent.name) else "ip"
+
+
+def _check_text(path: Path, text: str) -> None:
+    """Raise ValueError('<path>:<line>: <msg>') if the gateway couldn't load
+    `text` as the content of `path`."""
+    import logging
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="tui-rules-") as d:
+        tmp = Path(d) / path.name
+        tmp.write_text(text, encoding="utf-8")
+        logging.disable(logging.WARNING)
+        try:
+            if _kind_of(path) == "domain":
+                reuse.merge_allowlist.load_domain_set(tmp)
+            else:
+                reuse.merge_allowlist.load_ip_port_map(tmp)
+        except ValueError as e:
+            raise ValueError(str(e).replace(str(tmp), str(path))) from None
+        finally:
+            logging.disable(logging.NOTSET)
+
+
+def _write_all(changes: dict[Path, str]) -> None:
+    """Check every new file content first; write only if all are loadable."""
+    for path, text in changes.items():
+        try:
+            _check_text(path, text)
+        except ValueError as e:
+            fe = parse_error(str(e))
+            old = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if fe and fe.text and fe.text in old.splitlines():
+                raise ValueError(f"{fe.short} is already invalid ({fe.message}) — "
+                                 f"fix or delete that line first") from None
+            raise ValueError(fe.message if fe else str(e)) from None
+    for path, text in changes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.tui-tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+
+
+def _read(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+
+def _text(lines: list[str]) -> str:
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _with_line(path: Path, line: str) -> str:
+    lines = _read(path)
+    if any(l.strip() == line.strip() for l in lines):
+        raise ValueError(f"{line} is already in {path.name}")
+    return _text(lines + [line])
+
+
+def _without_line(path: Path, line: str) -> str:
+    return _text([l for l in _read(path) if l.strip() != line.strip()])
+
+
+def _replaced(path: Path, old: str, new: str) -> str:
+    lines = _read(path)
+    if not any(l.strip() == old.strip() for l in lines):
+        raise ValueError(f"{old} is no longer in {path.name} (reload)")
+    return _text([new if l.strip() == old.strip() else l for l in lines])
+
+
+def parse_error(message: str) -> FileError | None:
+    """'<path>:<line>: <msg>' (the gateway loaders' format) -> FileError."""
+    m = _LOC.match(message.strip())
+    if not m:
+        return None
+    path, line = Path(m["path"]), int(m["line"])
+    lines = _read(path)
+    text = lines[line - 1].strip() if 0 < line <= len(lines) else ""
+    return FileError(path=path, line=line, message=m["msg"].strip(), text=text)
+
+
+def load_error(project_id: str = "") -> FileError | None:
+    """The first file the gateway can't load (baseline, + project if given)."""
+    try:
+        _merge_json(project_id)
+    except ValueError as e:
+        return parse_error(str(e)) or FileError(Path("?"), 0, str(e), "")
+    return None
+
+
+def remove_line_at(path: Path, line: int, expected: str) -> None:
+    """Delete line `line` (1-based) of `path` if it still reads `expected`."""
+    lines = _read(path)
+    if not (0 < line <= len(lines)) or lines[line - 1].strip() != expected.strip():
+        raise ValueError(f"{path.name}:{line} changed on disk — reload")
+    del lines[line - 1]
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = path.read_text() if path.is_file() else ""
-    if text and not text.endswith("\n"):
-        text += "\n"
-    text += line + "\n"
-    path.write_text(text)
-
-
-def _remove_line(path: Path, line: str) -> None:
-    if not path.is_file():
-        return
-    lines = path.read_text().splitlines()
-    out = [l for l in lines if l.strip() != line.strip()]
-    path.write_text("\n".join(out) + ("\n" if out else ""))
-
-
-def _replace_line(path: Path, old: str, new: str) -> None:
-    if not path.is_file():
-        return
-    lines = path.read_text().splitlines()
-    out = [new if l.strip() == old.strip() else l for l in lines]
-    path.write_text("\n".join(out) + "\n")
+    tmp = path.with_name(f".{path.name}.tui-tmp")
+    tmp.write_text(_text(lines), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _project_file(project_id: str, kind: str) -> Path:
@@ -220,37 +323,51 @@ def _project_file(project_id: str, kind: str) -> Path:
 
 
 def add_project(project_id: str, kind: str, entry: str) -> None:
-    _append_line(_project_file(project_id, kind), entry)
+    f = _project_file(project_id, kind)
+    _write_all({f: _with_line(f, entry)})
 
 
-def edit_project(project_id: str, kind: str, old: str, new: str) -> None:
-    _replace_line(_project_file(project_id, kind), old, new)
+def edit_project(project_id: str, old_kind: str, old: str, new: str, new_kind: str | None = None) -> None:
+    """Replace `old` with `new`; if the type changed, move it to the other file."""
+    new_kind = new_kind or old_kind
+    src, dst = _project_file(project_id, old_kind), _project_file(project_id, new_kind)
+    if src == dst:
+        _write_all({src: _replaced(src, old, new)})
+    else:
+        _replaced(src, old, old)  # raises if `old` vanished
+        _write_all({src: _without_line(src, old), dst: _with_line(dst, new)})
 
 
 def delete_project(project_id: str, kind: str, entry: str) -> None:
-    _remove_line(_project_file(project_id, kind), entry)
+    f = _project_file(project_id, kind)
+    _write_all({f: _without_line(f, entry)})
 
 
-def add_baseline(category: str, kind: str, entry: str) -> None:
+def _category_file(category: str, kind: str) -> Path:
     cf = next((c for c in baseline_category_files(kind) if c.name == category), None)
     if cf is None:
         raise ValueError(f"unknown category {category!r}")
-    _append_line(cf.path, entry)
+    return cf.path
 
 
-def edit_baseline(kind: str, old: str, new: str, old_category: str, new_category: str) -> None:
-    if old_category == new_category:
-        cf = next((c for c in baseline_category_files(kind) if c.name == old_category), None)
-        if cf:
-            _replace_line(cf.path, old, new)
+def add_baseline(category: str, kind: str, entry: str) -> None:
+    f = _category_file(category, kind)
+    _write_all({f: _with_line(f, entry)})
+
+
+def edit_baseline(kind: str, old: str, new: str, old_category: str, new_category: str,
+                  new_kind: str | None = None) -> None:
+    """Replace `old` with `new`. If the category or the type changed, the rule
+    moves to the right file (an ip rule always lands in allowed_ips*)."""
+    new_kind = new_kind or kind
+    src, dst = _category_file(old_category, kind), _category_file(new_category, new_kind)
+    if src == dst:
+        _write_all({src: _replaced(src, old, new)})
     else:
-        old_cf = next((c for c in baseline_category_files(kind) if c.name == old_category), None)
-        if old_cf:
-            _remove_line(old_cf.path, old)
-        add_baseline(new_category, kind, new)
+        _replaced(src, old, old)
+        _write_all({src: _without_line(src, old), dst: _with_line(dst, new)})
 
 
 def delete_baseline(kind: str, category: str, entry: str) -> None:
-    cf = next((c for c in baseline_category_files(kind) if c.name == category), None)
-    if cf:
-        _remove_line(cf.path, entry)
+    f = _category_file(category, kind)
+    _write_all({f: _without_line(f, entry)})

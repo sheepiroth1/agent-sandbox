@@ -20,6 +20,7 @@ from ..widgets.filter_bar import FilterBar
 from .mounts import MountsTable
 from .network_log import NetworkLog
 from .network_rule_per_project import NetworkRules
+from .persist import PersistTable
 
 # Status icon + row colour. The icon carries the meaning (play = running,
 # stop square = stopped, half circle = creating); the colour reinforces it.
@@ -80,6 +81,7 @@ class SandboxList(VerticalScroll):
     # toggle on space, so the bar never changes with the container status.
     BINDINGS = [
         ("c", "app.new_sandbox", "create"),
+        ("e", "app.edit_sandbox", "edit"),
         ("d", "app.remove", "delete"),
         ("space", "app.toggle_sandbox", "start/stop"),
         ("s", "app.exec_sandbox", "shell"),
@@ -131,6 +133,12 @@ class SandboxList(VerticalScroll):
         columns to the panel so nothing is cut off or scrolls sideways."""
         table = self.query_one("#sandbox-table", DataTable)
         cur = table.cursor_row
+        # Keep the cursor on the same sandbox (by id — a new one may insert
+        # above it), or move it to `select_id` (just created).
+        prev = getattr(self, "_rows", None) or []
+        want = getattr(self, "select_id", None) or (
+            prev[cur].profile.id if cur is not None and 0 <= cur < len(prev) else None)
+        self.select_id = None
         self._all_rows = list(rows)
         needle = getattr(self, "_needle", "")
         self._rows = [r for r in self._all_rows
@@ -160,9 +168,12 @@ class SandboxList(VerticalScroll):
                           _color("\n".join(proj), r.status),
                           _color("\n".join(harn), r.status),
                           height=max(len(proj), len(harn), 1))
-        if keep_cursor and cur is not None and 0 <= cur < len(self._rows):
+        target = next((i for i, r in enumerate(self._rows) if r.profile.id == want), None)
+        if target is None and keep_cursor and cur is not None and 0 <= cur < len(self._rows):
+            target = cur
+        if target is not None:
             try:
-                table.move_cursor(row=cur)
+                table.move_cursor(row=target)
             except Exception:
                 pass
 
@@ -186,7 +197,7 @@ class SandboxList(VerticalScroll):
 
 
 class RightPane(TabbedContent):
-    """Right pane: Network Log / Network Rules / Mounts sub-tabs.
+    """Right pane: Network Log / Network Rules / Mounts / Persist sub-tabs.
 
     The tab bar's LEFT is overridden so that at the leftmost sub-tab (Network
     Log) it exits to the sandbox list instead of switching tabs; elsewhere LEFT
@@ -240,6 +251,9 @@ class MainLayout(Horizontal):
             with TabPane("Mounts", id="tab-mounts"):
                 yield FilterBar(noun="mounts", id="mounts-filter")
                 yield MountsTable()
+            with TabPane("Persist", id="tab-persist"):
+                yield InlineBanner(id="persist-banner")
+                yield PersistTable()
 
     @property
     def sandbox_list(self) -> SandboxList:
@@ -280,5 +294,9 @@ class MainLayout(Horizontal):
             pass
         try:
             self.query_one(MountsTable).set_profile(pid)
+        except Exception:
+            pass
+        try:
+            self.query_one(PersistTable).set_profile(pid)
         except Exception:
             pass

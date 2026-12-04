@@ -103,7 +103,9 @@ class NetworkRules(NavigableDataTable):
         self._project_id = ""
         self._bounds: list[al.Bound] = []
         self._row_map: list[_DisplayRow] = []
-        self._expanded: set[str] = set()
+        # Expanded bounds per project: switching sandboxes (or tabs) and back
+        # keeps what was expanded, including after A (expand all).
+        self._expanded_by_project: dict[str, set[str]] = {}
         # Default priority: ENTRY, SOURCE, PORTS, FILE (all ascending).
         self._sort = SortEngine(extractors={
             "ENTRY": lambda r: r.host.lower(),
@@ -115,6 +117,37 @@ class NetworkRules(NavigableDataTable):
         self._row_heights: list[int] = []
         self._fit_w: int | None = None
         self._needle = ""
+
+    @property
+    def _expanded(self) -> set[str]:
+        return self._expanded_by_project.setdefault(self._project_id, set())
+
+    def _load(self) -> None:
+        """Reload the bounds. A rules file the gateway can't load empties the
+        table and shows a sticky banner with x:delete that line."""
+        try:
+            self._bounds = al.bounds_for(self._project_id)
+        except ValueError as e:
+            self._bounds = []
+            from .rule_file_error import report
+            fe = al.parse_error(str(e)) or al.FileError(al.Path("?"), 0, str(e), "")
+            report(self.app, fe, "#rules-banner", self.refresh_rules_hard)
+            return
+        b = getattr(self.app, "_active_banner", None)
+        if b is not None and b.sticky and b.id == "rules-banner":
+            b.hide()   # fixed
+
+    def refresh_rules_hard(self) -> None:
+        self._rendering = False
+        self.refresh_rules()
+        self.focus()
+
+    def all_hint(self) -> str:
+        """Keybar label for A: what pressing it will do now."""
+        multi = [b.id for b in self._bounds if b.is_multi]
+        if multi and all(i in self._expanded for i in multi):
+            return "A:collapse all"
+        return "A:expand all"
 
     def on_mount(self) -> None:
         # Arrows at an edge hand focus to the right-pane tab bar (UP/LEFT/RIGHT)
@@ -178,7 +211,7 @@ class NetworkRules(NavigableDataTable):
             # Keep the cursor on the same rule (by identity, not index — the
             # reload re-sorts the bounds).
             keep = self._current_key()
-            self._bounds = al.bounds_for(self._project_id)
+            self._load()
             self._render(keep=keep)
         finally:
             self._rendering = False
@@ -187,19 +220,24 @@ class NetworkRules(NavigableDataTable):
         return [r for b in self._bounds for r in b.members]
 
     def _render(self, keep=None, reveal_bound: bool = False, center: bool = False,
-                keep_index: int | None = None) -> None:
+                keep_index: int | None = None, anchor: bool = False) -> None:
         """Rebuild rows, keeping the cursor on ``keep`` = (bound_id, rule_key)
         (defaults to the current row; ``keep_index`` is the fallback row when
         that rule is gone, e.g. after a delete). The viewport stays where it
         was and only moves as needed to show the cursor row — or, with
         ``reveal_bound``, the whole bound (expand); ``center`` centres the
-        cursor row (after create/edit)."""
+        cursor row (after create/edit); ``anchor`` keeps the cursor row at the
+        same place on screen (expand/collapse all — rows above it change)."""
         if keep is None:
             keep = self._current_key()
         if keep_index is None:
             keep_index = self.cursor_row
         keep_bid, keep_rule = keep if keep else (None, None)
         prev_scroll = self.scroll_y
+        screen_off = None
+        if anchor and self._row_heights and self.cursor_row is not None \
+                and self.cursor_row < len(self._row_heights):
+            screen_off = int(sum(self._row_heights[:self.cursor_row]) - prev_scroll)
         self._row_heights = []
         all_rules = self._all_rules()
         # Order units by their superset, using every sort column in priority
@@ -252,7 +290,8 @@ class NetworkRules(NavigableDataTable):
                 bi = self._row_map[target_row].bound_idx
                 while end < len(self._row_map) and self._row_map[end].bound_idx == bi:
                     end += 1
-            self.keep_scroll(prev_scroll, top, offs[end], center=center)
+            self.keep_scroll(prev_scroll, top, offs[end], center=center,
+                             anchor=screen_off if screen_off is not None and screen_off >= 0 else None)
             self.move_cursor(row=target_row, scroll=False)
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
@@ -348,11 +387,19 @@ class NetworkRules(NavigableDataTable):
             return
         if any(i not in self._expanded for i in multi_ids):
             self._expanded.update(multi_ids)
-            self.app.notify(f"expanded {len(multi_ids)} bound(s)")
         else:
             self._expanded.clear()
-            self.app.notify(f"collapsed {len(multi_ids)} bound(s)")
-        self._render()
+        # In place: the selected row stays where it is on screen (bounds above
+        # it grow/shrink). On a member row that collapses, the cursor goes to
+        # its bound's parent row.
+        dr = self._current_row()
+        keep = None
+        if dr is not None:
+            b = self._bounds[dr.bound_idx]
+            keep = (b.id, _rule_key(dr.rule if b.id in self._expanded or not b.is_multi
+                                    else b.superset))
+        self._render(keep=keep, anchor=True)
+        self.app._update_keybar_for_focus()
 
     # ---- expanded-row background ----
     def _get_row_style(self, row_index: int, base_style: Style) -> Style:
@@ -405,7 +452,7 @@ class NetworkRules(NavigableDataTable):
     def focus_rule(self, kind: str, raw: str, center: bool = True) -> None:
         """Reload, then put the cursor on the project rule `raw` (expanding its
         bound if needed) and centre it in the view."""
-        self._bounds = al.bounds_for(self._project_id)
+        self._load()
         for b in self._bounds:
             r = next((m for m in b.members if m.source == "project" and m.kind == kind
                       and m.raw.lower() == raw.lower()), None)
@@ -435,10 +482,11 @@ class NetworkRules(NavigableDataTable):
             self._baseline_redirect(r)
             return
         entry, ports = split_raw(r.raw)
-        old = r.raw
+        old, old_kind = r.raw, r.kind
 
         def on_save(kind, full, _cat):
-            al.edit_project(self._project_id, kind, old, full)
+            # The type may have changed: the rule moves to the other file.
+            al.edit_project(self._project_id, old_kind, old, full, new_kind=kind)
             self.focus_rule(kind, full)
             self.app.notify("rule updated")
 
@@ -454,7 +502,19 @@ class NetworkRules(NavigableDataTable):
             self._baseline_redirect(r)
             return
         idx = self.cursor_row
-        al.delete_project(self._project_id, r.kind, r.raw)
-        self._bounds = al.bounds_for(self._project_id)
-        self._render(keep_index=idx)
-        self.app.notify("rule deleted")
+        from .build_images import ConfirmScreen
+
+        def do():
+            try:
+                al.delete_project(self._project_id, r.kind, r.raw)
+            except ValueError as e:
+                self.app.show_banner(str(e), error=True, target="#rules-banner", owner=self)
+                return
+            self._load()
+            self._render(keep_index=idx)
+            self.app.notify("rule deleted")
+
+        self.app.push_screen(ConfirmScreen("delete rule", [r.raw], on_confirm=do,
+                                           header=f"Delete this rule from {al.file_for(r)}?",
+                                           footer=""),
+                             callback=self._refocus)

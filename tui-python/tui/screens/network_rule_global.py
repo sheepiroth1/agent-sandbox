@@ -95,7 +95,7 @@ class GlobalRulesScreen(Vertical):
         prev_scroll = table.scroll_y
         apply_header_labels(table, self._sort, self._SORT_COLS)
         table.clear()
-        rules = al.load_baseline()
+        rules = self._baseline()
         total = len(rules)
         if self._needle:
             rules = [r for r in rules if self._needle in r.host.lower()
@@ -125,10 +125,29 @@ class GlobalRulesScreen(Vertical):
         table.keep_scroll(prev_scroll, top, top + heights[target], center=center)
         table.move_cursor(row=target, scroll=False)
 
+    def _baseline(self) -> list[al.Rule]:
+        """Baseline rules; a file the gateway can't load -> sticky banner with
+        x:delete that line, and an empty table."""
+        try:
+            rules = al.load_baseline()
+        except ValueError as e:
+            from .rule_file_error import report
+            fe = al.parse_error(str(e)) or al.FileError(al.Path("?"), 0, str(e), "")
+            report(self.app, fe, "#gr-banner", self._after_fix)
+            return []
+        b = getattr(self.app, "_active_banner", None)
+        if b is not None and b.sticky and b.id == "gr-banner":
+            b.hide()
+        return rules
+
+    def _after_fix(self) -> None:
+        self._after_crud()
+        self.table.focus()
+
     def focus_rule(self, kind: str, raw: str, category: str = "") -> None:
         """Select the rule (kind, raw[, category]) and centre it."""
         self._needle = ""  # make sure it's visible
-        match = next((r for r in al.load_baseline() if r.kind == kind and r.raw.lower() == raw.lower()
+        match = next((r for r in self._baseline() if r.kind == kind and r.raw.lower() == raw.lower()
                       and (not category or r.category == category)), None)
         self.refresh_table(select=match, center=True)
         self.table.focus()
@@ -143,7 +162,7 @@ class GlobalRulesScreen(Vertical):
         """Baseline changed: reload this table (selecting + centring the saved
         rule) and the per-project rules view (it merges the baseline in)."""
         if raw is not None:
-            match = next((r for r in al.load_baseline() if r.kind == kind
+            match = next((r for r in self._baseline() if r.kind == kind
                           and r.raw.lower() == raw.lower() and r.category == (cat or r.category)), None)
             self.refresh_table(select=match, center=True)
         else:
@@ -205,7 +224,8 @@ class GlobalRulesScreen(Vertical):
 
         def on_save(kind, full, cat):
             self._ensure_category(kind, cat)
-            al.edit_baseline(r.kind, r.raw, full, r.category, cat)
+            # The type may have changed: an ip rule always lands in allowed_ips*.
+            al.edit_baseline(r.kind, r.raw, full, r.category, cat, new_kind=kind)
             self._after_crud(kind, full, cat)
             self.app.notify("baseline rule updated")
 
@@ -217,7 +237,19 @@ class GlobalRulesScreen(Vertical):
         r = self._selected()
         if r is None:
             return
-        al.delete_baseline(r.kind, r.category, r.raw)
-        self._after_crud()
-        self.app.notify("baseline rule deleted")
-        self._refocus_table()
+        from .build_images import ConfirmScreen
+
+        def do():
+            try:
+                al.delete_baseline(r.kind, r.category, r.raw)
+            except ValueError as e:
+                self.app.show_banner(str(e), error=True, target="#gr-banner", owner=self.table)
+                return
+            self._after_crud()
+            self.app.notify("baseline rule deleted")
+
+        self.app.push_screen(ConfirmScreen("delete baseline rule", [r.raw], on_confirm=do,
+                                           header=f"Delete this rule from {al.file_for(r)}? "
+                                                  f"It applies to every sandbox.",
+                                           footer=""),
+                             callback=self._refocus_table)

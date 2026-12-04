@@ -38,8 +38,13 @@ class NavigableDataTable(DataTable):
     # ---- viewport control ----
     _pending_scroll: tuple[float, int, int, bool] | None = None
 
-    def keep_scroll(self, prev: float, top: int, bottom: int, center: bool = False) -> None:
-        self._pending_scroll = (prev, top, bottom, center)
+    def keep_scroll(self, prev: float, top: int, bottom: int, center: bool = False,
+                    anchor: int | None = None) -> None:
+        """Restore the viewport after a re-render. Default: stay at `prev`,
+        moving just enough to show rows [top, bottom). `center`: centre them.
+        `anchor`: keep row `top` at this many lines below the view top (so the
+        cursor row doesn't move on screen when rows above it grow/shrink)."""
+        self._pending_scroll = (prev, top, bottom, center, anchor)
 
     def _scroll_cursor_into_view(self, animate: bool = False) -> None:
         # Suppressed while a restore is pending (it would scroll to the cursor
@@ -52,11 +57,13 @@ class NavigableDataTable(DataTable):
         super()._update_dimensions(new_rows)
         if self._pending_scroll is None:
             return
-        prev, top, bottom, center = self._pending_scroll
+        prev, top, bottom, center, anchor = self._pending_scroll
         self._pending_scroll = None
         header = self.header_height if self.show_header else 0
         view = max(self.scrollable_content_region.height - header, 1)
-        if center:
+        if anchor is not None:
+            y = top - max(0, min(anchor, view - (bottom - top)))
+        elif center:
             y = top - max(0, (view - (bottom - top)) // 2)
         else:
             y = prev

@@ -177,6 +177,7 @@ class BuildImagesScreen(Vertical):
     BINDINGS = [
         ("b", "build", "build"),
         ("r", "rebuild", "rebuild"),
+        ("a", "rebuild_tree", "rebuild this and all children"),
         ("R", "rebuild_all_stale", "rebuild all stale"),
         ("l", "view_log", "view log"),
         ("p", "app.image_prune", "prune"),
@@ -334,6 +335,26 @@ class BuildImagesScreen(Vertical):
                 self._run_build(ref, rebuild)
         self.app.run_bg(lambda: imgc.cascade_affected(ref), done)
 
+    def action_rebuild_tree(self) -> None:
+        """a: rebuild the selected image, then every image built on it
+        (harness images, then their project images), in dependency order."""
+        row = self._selected()
+        if not row:
+            self.app.show_banner("No image selected.")
+            return
+        ref = row.name
+
+        def done(affected):
+            ordered = [ref] + [r for r in _order_for_queue(affected or []) if r != ref]
+            self.app.push_screen(ConfirmScreen(
+                f"rebuild {ref} and its children",
+                ordered,
+                lambda: self._rebuild_all(ordered, title=f"rebuild tree - {ref}"),
+                header="These images will be rebuilt, in order:",
+                footer="Each builds in sequence; esc cancels the remainder.",
+            ))
+        self.app.run_bg(lambda: imgc.cascade_affected(ref), done)
+
     def action_rebuild_all_stale(self) -> None:
         stale = [r.name for r in getattr(self, "_rows", []) if r.state == "stale"]
         if not stale:
@@ -348,7 +369,7 @@ class BuildImagesScreen(Vertical):
             footer="Each builds in sequence; esc cancels the remainder.",
         ))
 
-    def _rebuild_all(self, refs: list[str]) -> None:
+    def _rebuild_all(self, refs: list[str], title: str = "rebuild all stale") -> None:
         jobs: list[list[str]] = []
         skipped: list[str] = []
         for ref in refs:
@@ -358,11 +379,11 @@ class BuildImagesScreen(Vertical):
             else:
                 jobs.append(argv)
         if not jobs:
-            self.app.show_banner("None of the stale images can be rebuilt from here.")
+            self.app.show_banner("None of these images can be rebuilt from here.")
             return
         if skipped:
             self.app.show_banner(f"Skipped (not built from here): {escape(', '.join(skipped))}")
-        self.app.push_screen(BuildLogScreen(jobs, title="rebuild all stale"))
+        self.app.push_screen(BuildLogScreen(jobs, title=title))
 
     def action_view_log(self) -> None:
         self.app.notify("run a build (b/r/R) to open the log", severity="information")

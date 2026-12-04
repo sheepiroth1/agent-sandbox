@@ -4,15 +4,15 @@
     │ Type                      domain                      ▼  │   space opens the list
     │ Entry                     example.com or *.example.com   │   domain
     │                           [10.0.0.1             ] / [32] │   ip (32 = faded hint)
-    │ Ports                     all ports, or 443 · 80,443 · … │
-    │ File                      (baseline only)                │
-    │                                                          │
-    │ ╭ error ───────────────────────────────────────────────╮ │
-    │ │ invalid domain: …                                    │ │
-    │ ╰──────────────────────────────────────────────────────╯ │
+    │ Ports                     443 · 80,443 · 8000-8100       │   required
+    │ Category                  (baseline only)                │
     │                                                          │
     │ enter:create  space:select type                          │
     ╰──────────────────────────────────────────────────────────╯
+
+Errors appear in a red box directly under the field that's wrong, on top of
+the rows below (Popup.show_error) — the form never shifts. Ports are
+required: the gateway ignores a rule without ports ("allows nothing").
 
 Type ``ip`` = an address box + a prefix box. An existing ip rule those can't
 show (an ``@keyword`` like ``@wsl-host``, IPv6) is edited in one plain text box.
@@ -22,10 +22,11 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
+from textual.suggester import SuggestFromList
 from textual.widgets import Input, Select
 
 from ..controllers import allowlist as al
-from ..widgets.form import ActionPanel, ErrorPanel, IPv4Field, SpaceSelect, row
+from ..widgets.form import ActionPanel, IPv4Field, SpaceSelect, row
 from ..widgets.popup import Popup
 
 KINDS = [("domain", "domain"), ("ip", "ip")]
@@ -69,11 +70,13 @@ class RuleForm(Popup):
                             placeholder="IP, CIDR or @keyword", compact=True, classes="field"),
                       id="rf-entry-row")
             yield row("Ports", Input(self._ports, id="rf-ports", compact=True, classes="field",
-                                     placeholder="all ports, or 443 · 80,443 · 8000-8100"))
+                                     placeholder="443 · 80,443 · 8000-8100"))
             if self._category is not None:
-                yield row("File", Input(self._category, id="rf-category", compact=True, classes="field",
-                                        placeholder="blank = catch-all file; a new name creates one"))
-            yield ErrorPanel(id="rf-error")
+                names = sorted({c.name for k in ("domain", "ip")
+                                for c in al.baseline_category_files(k) if c.name})
+                yield row("Category", Input(self._category, id="rf-category", compact=True,
+                                            classes="field", suggester=SuggestFromList(names),
+                                            placeholder="blank = catch-all; a new name creates one"))
             yield ActionPanel(("enter", "save" if self._editing else "create"), ("space", "select type"))
 
     def on_mount(self) -> None:
@@ -101,47 +104,67 @@ class RuleForm(Popup):
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "rf-kind":
             self._show_entry(str(event.value))
-            self.query_one(ErrorPanel).clear()
-
-    def on_input_changed(self, event: Input.Changed) -> None:
-        self.query_one(ErrorPanel).clear()
+            self.clear_error()
 
     # ---- save ----
+    class _Bad(ValueError):
+        """A validation error and the field it belongs to."""
+        def __init__(self, msg: str, field) -> None:
+            super().__init__(msg)
+            self.field = field
+
+    def _check(self, field, fn, *args):
+        try:
+            return fn(*args)
+        except ValueError as e:
+            raise self._Bad(str(e), field) from None
+
     def _full(self) -> tuple[str, str]:
-        """(kind, 'entry[:ports]'); raises ValueError with a user message."""
+        """(kind, 'entry[:ports]'); raises _Bad(message, field)."""
         kind = self._kind_value()
-        ports = self.query_one("#rf-ports", Input).value.strip()
+        ports_in = self.query_one("#rf-ports", Input)
+        ports = ports_in.value.strip()
         if kind == "domain":
-            entry = self.query_one("#rf-domain", Input).value.strip()
+            w = self.query_one("#rf-domain", Input)
+            entry = w.value.strip()
             if not entry:
-                raise ValueError("enter a domain, e.g. example.com or *.example.com")
-            al.normalize_domain(entry)
+                raise self._Bad("enter a domain, e.g. example.com or *.example.com", w)
+            self._check(w, al.normalize_domain, entry)
         elif self._ip_plain:
-            entry = self.query_one("#rf-ip-plain", Input).value.strip()
+            w = self.query_one("#rf-ip-plain", Input)
+            entry = w.value.strip()
             if not entry:
-                raise ValueError("enter an IP, CIDR or @keyword")
+                raise self._Bad("enter an IP, CIDR or @keyword", w)
         else:
-            ipf = self.query_one(IPv4Field)
-            err = ipf.validate()
+            w = self.query_one(IPv4Field)
+            err = w.validate()
             if err:
-                raise ValueError(err)
-            entry = ipf.value
-        if ports:
-            al.parse_port_spec(ports)
-        full = f"{entry}:{ports}" if ports else entry
+                raise self._Bad(err, w)
+            entry = w.value
+        if not ports:
+            raise self._Bad("enter the ports, e.g. 443 — a rule without ports allows nothing",
+                            ports_in)
+        self._check(ports_in, al.parse_port_spec, ports)
+        full = f"{entry}:{ports}"
         if kind == "ip":
-            al.parse_ip_port_entry(full)
+            self._check(w, al.parse_ip_port_entry, full)
+        self._entry_field = w
         return kind, full
 
     def submit(self) -> None:
-        err = self.query_one(ErrorPanel)
+        self._entry_field = None
         try:
             kind, full = self._full()
-            cat = self.query_one("#rf-category", Input).value.strip() \
-                if self._category is not None else None
+            cat = (self.query_one("#rf-category", Input).value.strip()
+                   if self._category is not None else None)
             if self._on_save is not None:
                 self._on_save(kind, full, cat)
+        except self._Bad as e:
+            self.show_error(str(e), e.field)
+            return
         except ValueError as e:
-            err.show(str(e) or "invalid entry")
+            # From the save itself (e.g. already in the file, or the file it
+            # goes to is invalid): about the entry.
+            self.show_error(str(e) or "invalid entry", self._entry_field)
             return
         self.dismiss()

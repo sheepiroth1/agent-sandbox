@@ -78,7 +78,7 @@ def mounts_for(profile: state.Profile) -> list[Mount]:
     if not profile.flags.get("bypass_egress"):
         gw = paths.gateway_dir()
         out.append(Mount("/etc/wireguard/wg0.conf",
-                         str(gw / "instances" / "<instance>" / "wg0.conf"), "ro", "bind", False))
+                         str(gw / "sandboxes" / "<sandbox-id>" / "wg0.conf"), "ro", "bind", False))
         out.append(Mount("/dev/net/tun", "device", "-", "dev", False))
 
     return out

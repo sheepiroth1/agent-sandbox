@@ -35,14 +35,25 @@ async def run(t: Checker) -> None:
         # create form has a File row; saving (stubbed) closes it
         await pilot.press("c"); await pilot.pause(0.4)
         form = app.screen
-        t.check("global c opens 'create baseline rule' with a File row",
+        labels = [str(lbl.render()) for lbl in form.query(".label")]
+        t.check("global c opens 'create baseline rule' with a Category row",
                 "create baseline rule" in str(form.query_one(".popup-box").border_title)
-                and form.query("#rf-category"))
-        form.query_one("#rf-domain").value = "example.org"; await pilot.pause(0.1)
+                and form.query("#rf-category") and labels[-1] == "Category", labels)
+        form.query_one("#rf-domain").value = "example.org"
+        form.query_one("#rf-ports").value = "443"; await pilot.pause(0.1)
         await pilot.press("enter"); await pilot.pause(0.4)
         t.check("saved via add_baseline (stubbed) + closed",
-                any(c[0] == "add_baseline" and c[3] == "example.org" for c in calls) and not is_modal(app),
+                any(c[0] == "add_baseline" and c[3] == "example.org:443" for c in calls) and not is_modal(app),
                 calls[-2:])
+        # delete asks first
+        g.focus(); await pilot.pause(0.1)
+        n = len(calls)
+        await pilot.press("d"); await pilot.pause(0.4)
+        t.check("global d asks to confirm (it applies to every sandbox)",
+                type(app.screen).__name__ == "ConfirmScreen"
+                and "every sandbox" in str(app.screen.query_one(".c-header").render()))
+        await pilot.press("n"); await pilot.pause(0.3)
+        t.check("n: nothing deleted, focus back", len(calls) == n and app.focused is g)
         # centring a far row
         far = len(gs._rules) - 4
         gs.refresh_table(select=gs._rules[far], center=True); await pilot.pause(0.4)
@@ -93,6 +104,17 @@ async def run(t: Checker) -> None:
             from tui.controllers import images as imgc
             argv = imgc.build_argv("localhost/egress-gateway:latest", True)
             t.check("gateway image has no build command here", argv is None)
+        # a: rebuild this and every child, in order
+        b.move_cursor(row=0); await pilot.pause(0.1)
+        await pilot.press("a"); await pilot.pause(0.6)
+        scr = app.screen
+        lst = str(scr.query_one(".c-list").render()) if type(scr).__name__ == "ConfirmScreen" else ""
+        t.check("a: confirm lists sandbox-base first, then its children",
+                lst.strip().startswith("localhost/sandbox-base:latest") and "localhost/pi:latest" in lst, lst)
+        await pilot.press("y"); await pilot.pause(0.4)
+        rb = [c for c in calls if c[0] == "rebuild_all"]
+        t.check("a: queued rebuild of the tree (stubbed — no real build)",
+                rb and rb[-1][1][0] == "localhost/sandbox-base:latest" and len(rb[-1][1]) > 1, rb[-1:])
         await pilot.press("p"); await pilot.pause(0.3)
         t.check("p asks to confirm prune", type(app.screen).__name__ == "ConfirmScreen")
         await pilot.press("y"); await pilot.pause(0.6)

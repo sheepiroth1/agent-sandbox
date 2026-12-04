@@ -16,6 +16,7 @@ from .screens.create_sandbox import CreateSandboxScreen
 from .screens.main_layout import MainLayout, RightPane
 from .screens.network_log import NetworkLog
 from .screens.network_rule_global import GlobalRulesScreen
+from .screens.network_rule_per_project import NetworkRules
 from .screens.overlays import GatewayPopup, HelpOverlay, SearchOverlay
 from .screens.sandbox_info import SandboxInfoScreen
 from .widgets.keybar import KeyBar
@@ -34,7 +35,7 @@ class AgentSandboxApp(App):
     #top-tabs { height: 1fr; }
     /* Data tables fill their panel and scroll internally (height: auto would
        grow to all rows and clip the bottom with no scroll). */
-    #rules-table, #mounts-table, #gr-table, #bi-table { height: 1fr; }
+    #rules-table, #mounts-table, #persist-table, #gr-table, #bi-table { height: 1fr; }
     KeyBar { dock: bottom; height: 2; }
     /* Notifications: lower-centre, just above the 2-line keybar, so they're
        easy to see (Textual's default is bottom-right). */
@@ -103,7 +104,7 @@ class AgentSandboxApp(App):
         # Leaving the table a banner is about dismisses it.
         b = self._active_banner
         if b is not None and not isinstance(self.screen, ModalScreen) and \
-                b.owner is not None and self.focused is not b.owner:
+                not b.sticky and b.owner is not None and self.focused is not b.owner:
             b.hide()
 
     # The one persistent inline banner currently shown (widgets/banner.py).
@@ -116,28 +117,36 @@ class AgentSandboxApp(App):
                 getattr(b, "_row", None) is not None and event.cursor_row != b._row:
             b.hide()
 
-    def show_banner(self, message: str, actions=(), error: bool = False) -> None:
+    def show_banner(self, message: str, actions=(), error: bool = False,
+                    target: str | None = None, owner=None, sticky: bool = False) -> None:
         """Persistent inline banner above the table the user is in (instead of
         a toast) — for disallowed actions (with a key that takes them to the
-        right place) and for failed operations."""
-        banner_id = {"tab-global": "#gr-banner", "tab-build": "#bi-banner"}.get(
+        right place) and for failed operations. `target` picks the banner
+        explicitly (e.g. "#rules-banner"), `owner` the table it is about.
+        `sticky`: a standing problem (a broken rules file) — it stays when the
+        cursor moves or focus leaves; only esc, its action or a fix removes it."""
+        banner_id = target or {"tab-global": "#gr-banner", "tab-build": "#bi-banner"}.get(
             self.query_one("#top-tabs", TabbedContent).active, "#sb-banner")
-        try:
-            rp = self.query_one(MainLayout).query_one(RightPane)
-            if banner_id == "#sb-banner" and self._focused_within(rp) and rp.active == "tab-rules":
-                banner_id = "#rules-banner"
-        except Exception:
-            pass
+        if target is None:
+            try:
+                rp = self.query_one(MainLayout).query_one(RightPane)
+                if banner_id == "#sb-banner" and self._focused_within(rp):
+                    banner_id = {"tab-rules": "#rules-banner",
+                                 "tab-persist": "#persist-banner"}.get(rp.active, banner_id)
+            except Exception:
+                pass
         try:
             b = self.query_one(banner_id)
         except Exception:
             self.notify(message, severity="error" if error else "warning")
             return
-        owner = self.focused if isinstance(self.focused, DataTable) else None
+        if owner is None:
+            owner = self.focused if isinstance(self.focused, DataTable) else None
         if self._active_banner is not None and self._active_banner is not b:
             self._active_banner.hide()
         b.show(message, actions, owner=owner, error=error)
-        b._row = owner.cursor_row if owner is not None else None
+        b.sticky = sticky
+        b._row = owner.cursor_row if owner is not None and not sticky else None
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         # Top tab or right-pane sub-tab changed → refresh the contextual keybar.
@@ -169,7 +178,7 @@ class AgentSandboxApp(App):
             kb.set_left("")
             return
         if active_top == "tab-build":
-            kb.set_left("b:build  r:rebuild  R:rebuild-all  p:prune  l:log")
+            kb.set_left("b:build  r:rebuild  a:rebuild+children  R:rebuild-stale  p:prune  l:log")
             return
         if active_top == "tab-global":
             kb.set_left("c:create  e:edit  d:delete  s:sort")
@@ -189,13 +198,19 @@ class AgentSandboxApp(App):
         if rp_tabs is not None and self.focused is rp_tabs:
             kb.set_left("")
         elif in_right and right_active == "tab-rules":
-            kb.set_left("c:create  e:edit  d:delete  space:expand  A:expand all  s:sort")
+            try:
+                a = ml.query_one(NetworkRules).all_hint()
+            except Exception:
+                a = "A:expand all"
+            kb.set_left(f"c:create  e:edit  d:delete  space:expand  {a}  s:sort")
+        elif in_right and right_active == "tab-persist":
+            kb.set_left("a:add suggestion  c:create  d:delete")
         elif in_right and right_active == "tab-mounts":
             kb.set_left("/:filter")
         elif in_right:
             kb.set_left("")
         else:
-            kb.set_left("c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh")
+            kb.set_left("c:create  e:edit  d:delete  space:start/stop  s:shell  i:info  r:refresh")
 
     # ---- focus helpers ----
     def action_back(self) -> None:
@@ -325,7 +340,9 @@ class AgentSandboxApp(App):
         if isinstance(self.focused, Input):
             return
         # Action keys offered by the inline banner (e.g. o:open it there).
-        if self._active_banner is not None and self._active_banner.handle_key(event.key):
+        b = self._active_banner
+        if b is not None and (b.owner is None or self.focused is b.owner) and \
+                b.handle_key(event.key):
             event.prevent_default(); event.stop()
             return
         # Compare the character (version-stable vs the "slash" key name).
@@ -525,6 +542,13 @@ class AgentSandboxApp(App):
     def action_new_sandbox(self) -> None:
         self.push_screen(CreateSandboxScreen())
 
+    def action_edit_sandbox(self) -> None:
+        """e: change harness / egress gateway / IPv6 (applies at next start)."""
+        row = self._need_sandbox()
+        if row is None:
+            return
+        self.push_screen(CreateSandboxScreen(row.profile))
+
     def action_remove(self) -> None:
         row = self._need_sandbox()
         if row is None:
@@ -561,6 +585,8 @@ class AgentSandboxApp(App):
             from .screens.network_rule_per_project import NetworkRules
             self.query_one(NetworkRules).refresh_rules()
             self.query_one(MountsTable).refresh_mounts()
+            from .screens.persist import PersistTable
+            self.query_one(PersistTable).refresh_entries()
         except Exception:
             pass
         self.notify("refreshed")
@@ -610,7 +636,14 @@ class AgentSandboxApp(App):
     # Separate worker groups: an exclusive worker cancels every other worker in
     # its group, so status + gateway sharing the default group meant starting
     # one (e.g. `r`) silently cancelled the other.
-    def _refresh_status(self) -> None:
+    def _refresh_status(self, select: str | None = None) -> None:
+        """Reload sandbox status in the background; `select` = a profile id
+        to put the cursor on (e.g. the sandbox just created)."""
+        if select:
+            try:
+                self.query_one(MainLayout).sandbox_list.select_id = select
+            except Exception:
+                pass
         self.run_bg(sbc.list_rows, self._apply_rows, group="status", exclusive=True)
 
     def _apply_rows(self, rows) -> None:
@@ -665,7 +698,7 @@ class AgentSandboxApp(App):
         from .controllers import admin as adm
         status = str(self.query_one("#gw", Static).render()).removeprefix("gateway: ")
         cmds = {"start": adm.gateway_start, "stop": adm.gateway_stop,
-                "restart": adm.gateway_restart, "clean": adm.gc_instances}
+                "restart": adm.gateway_restart, "clean": adm.gc_sandboxes}
         self.push_screen(GatewayPopup(status, lambda a: self._admin(cmds[a]())))
 
     def action_image_prune(self) -> None:

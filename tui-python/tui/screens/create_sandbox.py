@@ -10,22 +10,23 @@
     │ Route via Egress Gateway  [x]                                   │  space toggles
     │ Enable IPv6               [ ]                                   │
     │                                                                 │
-    │ ╭ error ──────────────────────────────────────────────────────╮ │  only when there's one
-    │ │ not a directory: /home/user/nope                            │ │
-    │ ╰─────────────────────────────────────────────────────────────╯ │
-    │                                                                 │
     │ enter:create  space:toggle/select                               │
     ╰─────────────────────────────────────────────────────────────────╯
 
 The folder field starts empty with ``/home/<user>`` as the placeholder; tab on
 the empty field fills it in. Tab also completes the common prefix of the
-matching folders. On create the profile is registered and the start command is
-copied to the clipboard (same as starting an existing sandbox).
+matching folders; in the dropdown, space or tab picks (enter never picks - it
+creates). Errors appear in a red box under the field, over the rows below (the
+form doesn't shift). On create the profile is registered and the list
+refreshes; nothing is copied (space on the new row copies the start command).
+
+Edit mode (``e`` on the sandbox list, ``CreateSandboxScreen(profile)``): the
+folder is fixed; harness, egress gateway and IPv6 can change. The new
+settings apply the next time the sandbox starts.
 """
 from __future__ import annotations
 
 import os
-import shlex
 from pathlib import Path
 
 from rich.markup import escape
@@ -34,13 +35,12 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.suggester import Suggester
-from textual.widgets import Checkbox, Input, OptionList, Select
+from textual.widgets import Checkbox, Input, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
 from .. import paths, reuse, state
 from ..controllers import images as imgc
-from ..controllers import sandbox as sbc
-from ..widgets.form import ActionPanel, ErrorPanel, PlainCheckbox, SpaceSelect, row
+from ..widgets.form import ActionPanel, PlainCheckbox, SpaceSelect, row
 from ..widgets.popup import Popup
 
 _MAX_MATCHES = 8
@@ -84,10 +84,11 @@ class PathSuggester(Suggester):
 
 class FolderDropdown(OptionList):
     """Matching folders under the path input (an overlay, like Select's).
-    ↑ on the first option goes back to the input; space/enter picks."""
+    ↑ on the first option goes back to the input; space or tab picks. enter
+    never picks — it creates (the Popup closes the list and submits)."""
 
-    OWN_ENTER = True  # enter picks an option (doesn't submit the form)
-    BINDINGS = [Binding("space", "select", "pick", show=False)]
+    BINDINGS = [Binding("space", "select", "pick", show=False),
+                Binding("tab", "select", "pick", show=False, priority=True)]
     DEFAULT_CSS = """
     FolderDropdown {
         display: none; overlay: screen; constrain: none inside;
@@ -149,28 +150,42 @@ class CreateSandboxScreen(Popup):
     CreateSandboxScreen #cs-dropdown { margin-left: 26; }
     """
 
-    def __init__(self) -> None:
+    def __init__(self, profile: state.Profile | None = None) -> None:
         super().__init__()
         self._suppress_dropdown = False
+        self._profile = profile          # set = edit an existing sandbox
 
     def compose(self) -> ComposeResult:
         harnesses = imgc.list_harnesses() or ["pi"]
+        prof = self._profile
+        flags = prof.flags if prof else {}
+        harness = harnesses[0]
+        if prof:
+            if prof.harness not in harnesses:
+                harnesses = [prof.harness, *harnesses]
+            harness = prof.harness
         with Vertical(classes="popup-box") as v:
-            v.border_title = "create sandbox"
-            with Vertical(id="cs-folder-box"):
-                yield row("Project folder",
-                          PathInput(placeholder=HOME, id="cs-folder", select_on_focus=False, suggester=PathSuggester(),
-                                    compact=True, classes="field"))
-                yield FolderDropdown(id="cs-dropdown")
-            yield row("Harness", SpaceSelect([(h, h) for h in harnesses], value=harnesses[0],
+            v.border_title = f"edit sandbox {prof.project_name}" if prof else "create sandbox"
+            if prof:
+                yield row("Project folder", Static(escape(prof.project_path), classes="value"))
+            else:
+                with Vertical(id="cs-folder-box"):
+                    yield row("Project folder",
+                              PathInput(placeholder=HOME, id="cs-folder", select_on_focus=False,
+                                        suggester=PathSuggester(), compact=True, classes="field"))
+                    yield FolderDropdown(id="cs-dropdown")
+            yield row("Harness", SpaceSelect([(h, h) for h in harnesses], value=harness,
                                              id="cs-harness", classes="field"))
-            yield row("Route via Egress Gateway", PlainCheckbox("", True, id="cs-egress"))
-            yield row("Enable IPv6", PlainCheckbox("", False, id="cs-ipv6"))
-            yield ErrorPanel(id="cs-error")
-            yield ActionPanel(("enter", "create"), ("space", "toggle/select"))
+            yield row("Route via Egress Gateway",
+                      PlainCheckbox("", not flags.get("bypass_egress", False), id="cs-egress"))
+            yield row("Enable IPv6", PlainCheckbox("", bool(flags.get("ipv6", False)), id="cs-ipv6"))
+            yield ActionPanel(("enter", "save" if prof else "create"), ("space", "toggle/select"))
 
     def on_mount(self) -> None:
-        self.query_one("#cs-folder", Input).focus()
+        if self._profile:
+            self.query_one("#cs-harness").focus()
+        else:
+            self.query_one("#cs-folder", Input).focus()
 
     # ---- folder dropdown ----
     def _dropdown(self) -> FolderDropdown:
@@ -179,7 +194,6 @@ class CreateSandboxScreen(Popup):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "cs-folder":
             return
-        self.query_one(ErrorPanel).clear()
         dd = self._dropdown()
         if self._suppress_dropdown:      # just picked an option: stay closed
             self._suppress_dropdown = False
@@ -209,6 +223,9 @@ class CreateSandboxScreen(Popup):
 
     def on_descendant_blur(self, event) -> None:
         # Close the dropdown once focus leaves both the input and the list.
+        if self._profile:
+            return
+
         def check():
             if self.focused not in (self.query_one("#cs-folder"), self._dropdown()):
                 self._dropdown().remove_class("-open")
@@ -216,26 +233,30 @@ class CreateSandboxScreen(Popup):
 
     # ---- create ----
     def submit(self) -> None:
-        err = self.query_one(ErrorPanel)
-        folder = self.query_one("#cs-folder", Input).value.strip()
         harness = self.query_one("#cs-harness", Select).value
         egress = self.query_one("#cs-egress", Checkbox).value
         ipv6 = self.query_one("#cs-ipv6", Checkbox).value
+        flags = {"ipv6": ipv6, "bypass_egress": not egress}
+        if self._profile:
+            prof = state.register(self._profile.project_path, harness, flags=flags)
+            self.dismiss()
+            self.app.notify(f"saved [b]{escape(prof.project_name)}[/b] - applies at its next start")
+            self.app._refresh_status()
+            return
+        inp = self.query_one("#cs-folder", Input)
+        folder = inp.value.strip()
         if not folder:
-            err.show("choose a project folder")
+            self.show_error("choose a project folder", inp)
             return
         p = Path(folder).expanduser()
         if not p.is_dir():
-            err.show(f"not a directory: {p}")
+            self.show_error(f"not a directory: {p}", inp)
             return
         if reuse.inside_sandbox_dir(p, paths.env()):
-            err.show(f"{p} is inside the sandbox folder (a no-go area) — choose a folder outside it")
+            self.show_error(f"{p} is inside the sandbox folder (a no-go area) - "
+                            f"choose a folder outside it", inp)
             return
-        prof = state.register(str(p), harness, flags={"ipv6": ipv6, "bypass_egress": not egress})
-        cmd = f"cd {shlex.quote(str(prof.project_path))} && " + shlex.join(sbc.start_argv(prof))
+        prof = state.register(str(p), harness, flags=flags)
         self.dismiss()
-        # Same as starting an existing sandbox: copy the start command (the
-        # user pastes it into their own console) and refresh the list.
-        self.app.notify(f"created [b]{escape(prof.project_name)}[/b]")
-        self.app._copy_cmd(cmd)
-        self.app._refresh_status()
+        self.app.notify(f"created [b]{escape(prof.project_name)}[/b] - space starts it")
+        self.app._refresh_status(select=prof.id)

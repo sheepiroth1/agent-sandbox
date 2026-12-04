@@ -59,7 +59,7 @@ def list_rows() -> list[SandboxRow]:
 
 
 def _container_prefix(project_name: str, harness: str) -> str:
-    # agent_sandbox_start.py: container = f"{project_name}-{harness}-{instance}"
+    # agent_sandbox_start.py: container = f"{project_name}-{harness}-{sandbox_id}"
     return f"{project_name}-{harness}-"
 
 

@@ -53,13 +53,14 @@ overlay (section 4).
 ### Contextual hints by location
 | Focus | Left hint |
 |---|---|
-| Sandbox list | `c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh` |
-| Right pane — Network Rules | `c:create  e:edit  d:delete  space:expand  A:expand all  s:sort` |
+| Sandbox list | `c:create  e:edit  d:delete  space:start/stop  s:shell  i:info  r:refresh` |
+| Right pane — Network Rules | `c:create  e:edit  d:delete  space:expand  A:expand all  s:sort` (`A:collapse all` once everything is expanded) |
+| Right pane — Persist | `a:add suggestion  c:create  d:delete` |
 | Right pane — Mounts | `/:filter` |
 | Right pane — Network Log | *(empty — placeholder)* |
 | Top tab bar / right-pane tab bar | *(empty)* |
 | Network Rules (Global) tab | `c:create  e:edit  d:delete  s:sort` |
-| Build & Images tab | `b:build  r:rebuild  R:rebuild-all  p:prune  l:log` |
+| Build & Images tab | `b:build  r:rebuild  a:rebuild+children  R:rebuild-stale  p:prune  l:log` |
 
 The sandbox-list hint is **the same whatever the selected sandbox's status**
 (`space` starts a stopped one, stops a running one), so the bar never jumps.
@@ -135,15 +136,17 @@ shows and the rest is clipped.
   |---|---|
   | `:gateway start/stop/restart` | `g` (anywhere) → gateway popup: status + `s` start · `x` stop · `r` restart (stop/restart confirm) |
   | `:image prune` | `p:prune` on Build & Images (confirm) |
-  | `:gc_instances` | `c` in the gateway popup: "clean up crashed sandboxes" (confirm) |
-- `gc_instances` removes the **gateway's registrations** (WireGuard peer,
-  per-instance rules) of sandboxes whose container no longer exists — e.g.
-  after a crash or `podman rm -f` outside the TUI. It doesn't rebuild or
-  remove anything else. It is **not run automatically**: a sandbox that's
-  starting registers before its container exists, so an automatic sweep could
-  race with a start and cut it off. It's a gateway concern, so it lives in the
-  gateway popup.
+  | `:gc_instances` | `c` in the gateway popup: "clean up crashed" (confirm) — runs `egress/gc_sandboxes.py` |
   | `:build …`, `:status` | dropped — Build & Images covers builds |
+- `gc_sandboxes.py` is gateway bookkeeping for sandboxes that died without
+  their exit cleanup (killed, host crash): for each entry in
+  `egress/gateway/sandboxes/<id>/` whose container is gone it removes the
+  entry from `sandboxes.json` (frees its WireGuard address — the gateway drops
+  the peer), deletes the sandbox's folder, and removes its
+  `sandbox-net-<id>` podman network. It doesn't touch images, containers,
+  profiles or rules. It is **not run automatically**: a sandbox that's
+  starting is registered before its container exists, so an automatic sweep
+  could race with a start and cut it off.
 - No bottom input line.
 
 ---
@@ -201,7 +204,13 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
 
 ### Expand / collapse
 - `space` toggles the bound under the cursor.
-- `A` toggles all multi-bounds (expand all if any collapsed, else collapse all).
+- `A` toggles all multi-bounds (expand all if any collapsed, else collapse all);
+  the keybar shows what it will do (`A:expand all` / `A:collapse all`).
+- **In place:** the selected row keeps its position on screen even though
+  bounds above it grow or shrink (`keep_scroll(anchor=…)`); on a member row
+  that collapses, the cursor goes to its bound's parent row.
+- Expansion is remembered **per project**: switching sandboxes or tabs and
+  coming back shows the same bounds expanded.
 - **Arrows are NOT used for expand/collapse** — they are navigation. (Earlier
   versions used right/left to expand/collapse; this conflicted with navigation.)
 
@@ -244,6 +253,13 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
 - Global table: domains first, then IPs; within each, the multi-column sort.
 - Alternatives considered for keyboard sort: `<`/`>` to cycle the sort column,
   number keys per column. Rejected: neither expresses multi-column priority.
+- **Why no "off" state** (explored): with "off", ties among the active columns
+  keep the loader's order (file order); with every column always active, ties
+  are broken by the next column, so the order is fully determined by what's on
+  screen. The gateway treats rules as a set, so file order carries no meaning
+  — nothing is lost. Cost: a tuple key of ≤4 strings per row, i.e. nothing at
+  a few hundred rules. The real difference is UX: no hidden state and one
+  fewer toggle.
 
 ### Wrapping (no cut-off)
 - ENTRY wraps at dots (cleaner than mid-token hard breaks).
@@ -317,10 +333,7 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
 │ Type                      domain                        ▼ │
 │ Entry                     example.com                     │   type = ip:
 │ Ports                     443, 8000-8100                  │   [192.168.1.1     ] / [32]
-│ File                      ai-providers.conf             ▼ │   (Global only)
-│ ╭ error ────────────────────────────────────────────────╮ │
-│ │ not a valid IPv4 address                              │ │
-│ ╰───────────────────────────────────────────────────────╯ │
+│ Category                  ai-providers                    │   (Global only)
 │                                                           │
 │ enter:create  space:select type                           │
 ╰───────────────────────────────────────────────────────────╯
@@ -331,6 +344,23 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   the bare address. Typing `/` in the address jumps to the prefix; backspace
   in an empty prefix goes back. Non-IPv4 entries (`@wsl-host`) edit as plain
   text.
+- **Ports are required**: the gateway skips a rule without ports ("allows
+  nothing"), so the form says so instead of saving a no-op rule.
+- **Category** (Global only; was "File"): blank = the catch-all file; a new
+  name creates `allowed_domains.d/<name>.conf` + `allowed_ips.d/<name>.conf`;
+  existing names are suggested inline.
+- **Changing the type on edit moves the rule to the other file** (an ip rule
+  always lands in `allowed_ips*`). This was a bug: edit used the old type's
+  file, so an ip line was written into a domains file.
+- **Every write is checked with the gateway's own loaders first**
+  (`merge_allowlist.load_domain_set` / `load_ip_port_map` on the would-be file
+  content), then written atomically. The TUI can't save a file the gateway
+  can't load; duplicates are refused.
+- **Delete asks first** (both tables), showing the rule and its file.
+- **A file broken by hand** (the gateway rejects the whole allowlist): both
+  tables show a sticky red banner `<file>:<line> can't be loaded: <reason>
+  x:delete that line` (confirm shows the line) instead of crashing. It stays
+  when the cursor moves; fixing the file removes it.
 
 ### Column-fill rule (applies to all tables)
 - **Fixed** columns (SOURCE, PORTS, KIND, STATUS, HARNESS, arrow, STATE, SIZE,
@@ -398,15 +428,35 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
   to the tab bar. (An open dropdown closes first.)
 - **One layout for every popup** (`widgets/form.py`): width 80; one row per
   field with a fixed 26-col label column (label highlighted when its row has
-  focus) and a blank line between rows; then an **error panel** (red rounded
-  box titled `error`, plain text, no ✗/✓ glyphs; hidden when empty); a blank
-  line; then the **action panel** in the keybar's style (`enter:create
-  space:select type`) — actions only, no `esc`/`↑↓`/`tab` hints.
+  focus) and a blank line between rows; then the **action panel** in the
+  keybar's style (`enter:create  space:select type`) — actions only, no
+  `esc`/`↑↓`/`tab` hints.
+- **Errors never shift the form.** `Popup.show_error(msg, field)` focuses the
+  bad field, turns its row's label red, and shows a red box (plain text, no
+  ✗/✓) **directly under that field, drawn over the rows below** — an overlay
+  (`overlay: screen`) inside the box, so it takes no layout space; it's shifted
+  from its natural spot (the box's content bottom-left) to the field. The box
+  hides when focus moves to another row (it would cover it) — the label stays
+  red — and everything clears as soon as the field is edited.
+  ```
+  │ Entry                     [bad..domain           ]          │
+  │ Ports                     ╭──────────────────────────────╮  │  <- over Ports
+  │                           │ Invalid domain: bad..domain  │  │
+  │ enter:create  space:se…   ╰──────────────────────────────╯  │
+  ```
+  Alternatives considered: a reserved blank error line (never shifts, but
+  always costs a line and sits far from the field); a second popup under the
+  form (detached from the field). Pitfalls: an `absolute` widget mounted on
+  the *screen* still counts in the screen's `align: center middle`, moving the
+  whole box by a line; and an overlay's region isn't known until after a
+  render, so its offset is computed, not measured.
 - `↑`/`↓` move between rows (skipping hidden fields); with nothing focused,
   `↓`/`↑` focus the first field. `tab` cycles the fields and **wraps** to the
   first.
-- Dropdowns: `space` opens and `space` selects (closes); `enter` never opens
-  them (enter = submit); ←/→ do nothing.
+- Dropdowns: `space` opens and `space` selects (closes); ←/→ do nothing.
+- **`enter` only ever confirms the form.** It never opens a list and never
+  picks from an open one: in an open dropdown, enter closes it *unchanged*
+  and submits. Picking is `space` (and `tab` in the folder list).
 - The keybar isn't touched while a popup is open (focus returns to the same
   widget on close, and that restore fires no new focus event).
 
@@ -420,9 +470,6 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
 │ Harness                   pi                                            ▼ │
 │ Route via Egress Gateway  [x]                                             │
 │ Enable IPv6               [ ]                                             │
-│ ╭ error ──────────────────────────────────────────────────────────────╮   │
-│ │ /nonexistent: not a directory                                       │   │
-│ ╰─────────────────────────────────────────────────────────────────────╯   │
 │                                                                           │
 │ enter:create  space:toggle/select                                         │
 ╰───────────────────────────────────────────────────────────────────────────╯
@@ -430,12 +477,38 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
 - Folder placeholder is the home dir (`/home/user`); `tab` in the empty box
   fills it in; otherwise `tab` accepts the inline completion.
 - Matching sub-folders appear in a dropdown under the box: `↓` enters it,
-  `space` picks one (fills the path, closes the list, cursor back in the box
-  at the end — the user keeps typing and the list reopens for the new text).
+  `space` or `tab` picks one (fills the path, closes the list, cursor back in
+  the box at the end — the user keeps typing and the list reopens for the new
+  text).
   `↑` on the first item returns to the box; `esc` closes only the list.
 - No hint text; checkbox labels carry no description.
-- **Create copies the start command to the clipboard** (same as starting an
-  existing sandbox) and refreshes the list. The TUI does not exit.
+- Create registers the sandbox and refreshes the list with the cursor on the
+  new row; **nothing is copied** (`space` on it copies the start command).
+
+### Edit sandbox (`e` on the sandbox list)
+Same popup in edit mode: the folder is shown (fixed); harness, **Route via
+Egress Gateway** and **Enable IPv6** can change (`enter:save`). The profile is
+updated; the new settings apply the next time the sandbox starts.
+
+### Persist (right-pane sub-tab, after Mounts)
+```
+ STATE     NAME             CONTAINER PATH                  FROM      NOTE
+ kept      pi-web-access/   /opt/pi-agent/pi-web-access/    harness
+ kept      ext-state/       /opt/pi-agent/ext-state/        project
+ not kept  notes.json       /opt/pi-agent/notes.json        last run  file
+```
+- Kept = the merge of `<harness>/persist.conf` (harness default, read-only
+  here) and `project_mounts/<id>/<harness>/persist.conf` (per project).
+- **not kept** = what the last run wrote in /opt/pi-agent and lost — the start
+  script saves its exit report to `project_mounts/<id>/<harness>/.persist_report.tsv`
+  (`name\ttype\tfiles\tkb`, type = dir | file | relinked).
+- `a` adds the selected suggestion to the project file; `c` creates an entry
+  (store name → container path auto-filled under /opt/pi-agent, folder
+  checkbox); `d` removes a project entry (confirm; the saved data stays on
+  disk). `d` on a harness default shows a banner pointing at that file.
+- Every change is validated with the start script's own `read_persist`
+  (forbidden names like settings.json/npm, already-mounted entries, conflicts
+  between the two files) before writing, and applies at the next start.
 
 ## 8d. Build & Images tree
 
@@ -455,6 +528,9 @@ Long refs wrap; continuation lines continue the `│` guides.
 - The build log popup shows failures (exit code + last output line) in the
   error panel; its action panel (`esc:cancel build`) clears when the build ends.
 - Builds of images with child images confirm first, listing the children.
+- `a` rebuilds the selected image **and every image built on it**
+  (sandbox-base → harness images → their project images), in dependency
+  order, after a confirm that lists the queue.
 
 ## 9. Focus after actions
 
@@ -573,7 +649,9 @@ scroll natively and would be the right choice.
 | `tui/app.py` | App shell, bindings, contextual keybar, arrow-nav dispatch, async refresh, sandbox actions, overlay wiring |
 | `tui/widgets/keybar.py` | Two-segment bottom hint bar |
 | `tui/widgets/navigable_table.py` | `NavigableDataTable` — arrow focus hand-off at table edges, scroll keep / centre |
-| `tui/widgets/form.py` | Shared popup layout: `row()`, `ErrorPanel`, `ActionPanel`, `PlainCheckbox`, `SpaceSelect`, `IPv4Field` |
+| `tui/widgets/form.py` | Shared popup layout: `row()`, `FieldError`, `ErrorPanel` (build log only), `ActionPanel`, `PlainCheckbox`, `SpaceSelect`, `IPv4Field` |
+| `tui/screens/rule_file_error.py` | Sticky banner + `x:delete that line` for a rules file the gateway can't load |
+| `tui/controllers/persist.py`, `tui/screens/persist.py` | Persist sub-tab: kept entries, last-run suggestions, add/create/delete |
 | `tui/widgets/popup.py` | `Popup` base: priority esc, enter = submit, ↑/↓ row navigation |
 | `tui/widgets/banner.py` | `InlineBanner` — persistent "can't do that here" line with a next-step key |
 | `tui/screens/rule_form.py` | Create/edit rule form (both rules tables) |
@@ -587,6 +665,44 @@ scroll natively and would be the right choice.
 | `tui/textutil.py` | `wrap_lines`/`wrap_cell`/`fit_columns` |
 
 ---
+
+## 13b. Colours (explored — proposal, not implemented)
+
+Goal: readable on dark *and* light terminals, and for colour-blind users.
+
+Facts that shape it:
+- Terminals report their background via **OSC 11** (`ESC ] 11 ; ? BEL` →
+  `rgb:RRRR/GGGG/BBBB`); most modern ones (Windows Terminal, iTerm2, kitty,
+  WezTerm, GNOME/VTE, xterm) answer, some (older conhost, some tmux setups)
+  don't — need a timeout + fallback (`COLORFGBG` env, else assume dark).
+- Textual renders truecolor from its theme; it can also be told to use the
+  terminal's 16 ANSI colours (`ansi_color`), which follow the user's terminal
+  theme — automatically right for light/dark, but the hues are whatever the
+  theme says (red and green may be close).
+- ~8% of men have red-green colour deficiency (deutan/protan); our current
+  meanings lean on red/green (stopped/running, error/ok) and gold/grey.
+
+Options:
+1. **Follow the terminal (ANSI 16).** Zero config, always matches the
+   background. Weak control over contrast and colour-blind safety.
+2. **Two built-in themes (dark/light), picked by OSC 11**, using the
+   **Okabe–Ito** palette (designed for colour-blind readers): blue `#0072B2`,
+   vermillion `#D55E00`, bluish-green `#009E73`, orange `#E69F00`, sky
+   `#56B4E9`, reddish-purple `#CC79A7`, yellow `#F0E442`. Each role gets the
+   variant that meets WCAG contrast ≥ 4.5:1 on that background.
+3. **Derived:** read the background, then compute each role's colour in
+   OKLCH by fixed hue with lightness solved for ≥ 4.5:1 contrast against the
+   actual background. Works on any custom background; more code to get right.
+
+Recommendation: **2, with 3's contrast check as a test** (not runtime): a
+unit test computes contrast of every role colour against both backgrounds.
+Plus, always pair colour with a second cue — already true for status (▶/■/◐
+icons), rule source (the SOURCE column), errors (red label + boxed text).
+Roles to map: running / stopped / creating, baseline / project, domain / ip /
+keyword, error, warning banner, expanded-bound backgrounds, cursor. Status
+would become running = bluish-green + ▶, stopped = vermillion + ■ (distinct
+for deutan/protan by lightness, not just hue). A `t` key (or setting) to
+override the detected theme.
 
 ## 14. Pitfalls log (framework-specific, for the Ratatui port)
 

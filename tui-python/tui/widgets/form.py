@@ -5,11 +5,9 @@ Layout (all popups):
     ╭ title ──────────────────────────────────────────╮
     │ Label            field                          │   .row  (fixed label column)
     │ Label            field                          │
-    │                                                 │
-    │ ╭ error ──────────────────────────────────────╮ │   ErrorPanel (hidden if none)
-    │ │ not a directory: /x                         │ │
-    │ ╰─────────────────────────────────────────────╯ │
-    │                                                 │
+    │                  ╭──────────────────────────╮   │   FieldError: under the bad
+    │ Label            │ not a directory: /x      │   │   field, ON TOP of the rows
+    │                  ╰──────────────────────────╯   │   below — nothing moves
     │ enter:create  space:toggle                      │   ActionPanel (same style as
     ╰─────────────────────────────────────────────────╯    the main keybar)
 
@@ -40,6 +38,7 @@ FORM_CSS = f"""
 .popup-box .row {{ height: 1; margin-bottom: 1; }}
 .popup-box .label {{ width: {LABEL_W}; color: $text-muted; }}
 .popup-box .row:focus-within > .label {{ color: $accent; text-style: bold; }}
+.popup-box .row.-error > .label {{ color: $error; text-style: bold; }}
 .popup-box .field {{ width: 1fr; }}
 .popup-box Input.field {{ background: $boost; }}
 .popup-box Input.field:focus {{ background: $panel; }}
@@ -50,6 +49,37 @@ FORM_CSS = f"""
 def row(label: str, *fields, id: str | None = None) -> Horizontal:
     """One aligned form row: fixed-width label + field(s)."""
     return Horizontal(Label(label, classes="label"), *fields, classes="row", id=id)
+
+
+class FieldError(Static):
+    """Form error anchored directly under the field that's wrong, drawn on top
+    of the rows below (absolute + overlay), so nothing in the form moves when
+    it appears or goes. One per popup (Popup mounts it); use
+    ``Popup.show_error(msg, field)``. Plain text, no ✗/✓ glyphs.
+
+        Entry                     [192.168.1.999         ]
+                                  ╭──────────────────────────────╮
+                                  │ not a valid IPv4 address      │  <- over the
+                                  ╰──────────────────────────────╯     next rows
+    """
+
+    DEFAULT_CSS = """
+    FieldError {
+        overlay: screen; display: none;
+        width: auto; min-width: 24; max-width: 72; height: auto;
+        border: round $error; background: $surface; color: $error; padding: 0 1;
+    }
+    FieldError.-active { display: block; }
+    """
+
+    def show(self, msg: str, x: int, y: int, width: int) -> None:
+        self.update(escape(msg))
+        self.styles.min_width = max(24, width)
+        self.styles.offset = (x, y)
+        self.add_class("-active")
+
+    def hide(self) -> None:
+        self.remove_class("-active")
 
 
 class ErrorPanel(Static):
