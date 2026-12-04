@@ -967,10 +967,8 @@ def main() -> int:
         except BaseException:
             cleanup_sandbox(env, sandbox_id)
             raise
-        # sandbox_wg_up brings up the tunnel. Images built before it was
-        # renamed have it as agent_wg_up.
-        entrypoint = ("if command -v sandbox_wg_up >/dev/null 2>&1; then sandbox_wg_up; "
-                      "else agent_wg_up; fi || exit $?\n" + entrypoint)
+        # sandbox_wg_up (in the sandbox-base image) brings up the tunnel.
+        entrypoint = "sandbox_wg_up || exit $?\n" + entrypoint
         mode = f"managed (isolated net {net_name}, routed through the egress gateway with network rules)"
         if args.ipv6:
             mode += " [IPv6 enabled]"

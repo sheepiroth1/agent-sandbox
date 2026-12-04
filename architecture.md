@@ -438,7 +438,7 @@ The sandbox container uses `boringtun-cli` (Cloudflare's userspace WireGuard imp
 1. Agent-sandbox-start generates a random sandbox ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the sandbox in `sandboxes.json`. It creates an isolated podman network (`sandbox-net-<sandbox-id>`) and connects the gateway to it if the gateway is running.
 2. Agent-sandbox-start passes `--network sandbox-net-<sandbox-id>:ip=10.90.N.2`, `--device /dev/net/tun`, `--cap-add NET_ADMIN`, `--no-hosts`, and the WireGuard config to the sandbox container. The container is named `<project>-<harness>-<sandbox-id>`.
 3. The container mounts the sandbox's WireGuard config at `/etc/wireguard/wg0.conf`.
-4. The entrypoint (running as root inside the user namespace) runs `sandbox_wg_up` (built into the sandbox-base image; images built before the rename have it as `agent_wg_up`, which the start script falls back to). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
+4. The entrypoint (running as root inside the user namespace) runs `sandbox_wg_up` (built into the sandbox-base image). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
 5. sandbox_wg_up starts `boringtun-cli`, which creates a userspace TUN
    device and establishes the WireGuard tunnel to the gateway at
    10.90.N.254:51820.
