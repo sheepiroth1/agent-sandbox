@@ -88,7 +88,7 @@ rm ~/agent-sandbox/egress/wireguard/keys/gateway.key ~/agent-sandbox/egress/wire
 ~/agent-sandbox/image_build/egress/build.sh
 ```
 
-**WARNING:** A new gateway key breaks the WireGuard connection of sandbox containers that are running. Restart the gateway. Then restart each sandbox so that it gets the new key.
+WARNING: A new gateway key breaks the WireGuard connection of sandbox containers that are running. Restart the gateway. Then restart each sandbox so that it gets the new key.
 
 ## How to start
 
@@ -323,7 +323,7 @@ Use the `--bypass-egress` flag. The sandbox does not use the gateway. It uses pl
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --bypass-egress
 ```
 
-**WARNING:** In this mode, the sandbox can reach the internet, the WSL host (Windows) and your LAN on all ports.
+WARNING: In this mode, the sandbox can reach the internet, the WSL host (Windows) and your LAN on all ports.
 
 The sandbox reaches services on the container host through `host.containers.internal`. Podman writes this name into the sandbox's `/etc/hosts`. The service must listen on all interfaces (`0.0.0.0`). A service that listens only on `127.0.0.1` is not reachable.
 
@@ -424,7 +424,7 @@ network_rules/project_rules/<project-id>/allowed_domains.conf
 network_rules/project_rules/<project-id>/allowed_ips.conf
 ```
 
-The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (see "Start the TUI") and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+The effective policy is the union of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (see "Start the TUI") and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
 
 ### Category files
 
