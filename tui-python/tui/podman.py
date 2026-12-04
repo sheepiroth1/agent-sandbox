@@ -345,6 +345,58 @@ def rm_force(name: str) -> tuple[bool, str]:
     return p.returncode == 0, (p.stderr or p.stdout).strip()
 
 
+# ---- live events (push, not polling) ----
+
+# Container lifecycle actions that can change a sandbox's / the gateway's status.
+_LIFECYCLE = {"create", "init", "start", "restart", "stop", "died", "kill",
+              "pause", "unpause", "remove", "cleanup"}
+
+
+def watch_events(on_event, stop: threading.Event) -> None:
+    """Blocking loop for a daemon thread: stream container events from the
+    API and call ``on_event(name, action)`` for lifecycle events.
+
+    After every (re)connect it calls ``on_event("", "connected")`` so the caller
+    can resync anything missed while disconnected. While no API socket is up
+    it waits and re-checks (which also (re)starts the private service). The
+    open stream also keeps the private service from idling out while the TUI
+    runs. Each event arrives ~0.25 s after the change; idle cost is zero."""
+    flt = urllib.parse.quote(json.dumps({"type": ["container"]}))
+    while not stop.is_set():
+        if not api_available():
+            stop.wait(2.0)
+            continue
+        conn = _UnixHTTPConnection(_state["path"], timeout=None)
+        try:
+            conn.request("GET", f"{_API}/events?stream=true&filters={flt}",
+                         headers={"Host": "d"})
+            r = conn.getresponse()
+            if r.status != 200:
+                stop.wait(2.0)
+                continue
+            on_event("", "connected")
+            while not stop.is_set():
+                line = r.readline()
+                if not line:
+                    break  # service went away (idle exit / restart)
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                action = e.get("Action") or e.get("Status") or ""
+                if action not in _LIFECYCLE:
+                    continue  # e.g. exec / health-check noise
+                name = ((e.get("Actor") or {}).get("Attributes") or {}).get("name", "")
+                on_event(name, action)
+        except (OSError, http.client.HTTPException):
+            _api_failed()
+        finally:
+            conn.close()
+        stop.wait(0.5)
+
+
 # ---- images ----
 
 def _date(created) -> str:

@@ -1,9 +1,7 @@
-"""Modal overlays for search, command, and help.
+"""Popups for search (`/`), help (`?`) and the gateway (`g`).
 
-These replace the old bottom KeyBar + InputLine. ``/``, ``:``, and ``?`` push
-the corresponding overlay; each is a centered bordered ModalScreen styled like
-the existing ConfirmScreen/RuleFormScreen pattern. Escape dismisses without
-action.
+Each is a centered bordered Popup; esc closes it and returns focus to where it
+was. (The old `:` command line was removed — its actions are plain keys now.)
 """
 from __future__ import annotations
 
@@ -14,13 +12,13 @@ from textual.widgets import Input, Static
 
 
 _HELP = """[b]Sandboxes[/b]
-  a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh
+  a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh
 
 [b]Global rules[/b]
   a:add  e:edit  d:delete  s:sort
 
 [b]Build[/b]
-  b:build  r:rebuild  R:rebuild-all  l:log  t:tree/flat
+  b:build  r:rebuild  R:rebuild-all  p:prune  l:log  t:tree/flat
 
 [b]Right-pane rules[/b]
   a:add  e:edit  d:delete  space:expand  A:expand all  s:sort
@@ -30,7 +28,7 @@ _HELP = """[b]Sandboxes[/b]
   click heading: sort by it   shift/ctrl-click: add as next sort column
 
 [b]General[/b]
-  /:search  ::command  ?:help  ctrl-c:exit  tab/shift-tab:focus  arrows:navigate
+  /:search  g:gateway  ?:help  ctrl-c:exit  esc:back  tab/shift-tab:focus  arrows:navigate
 """
 
 
@@ -68,32 +66,30 @@ class SearchOverlay(_Overlay):
                 self._on_submit(val)
 
 
-class CommandOverlay(_Overlay):
-    """Single-input admin command popup (the ``:`` line)."""
+class GatewayPopup(_Overlay):
+    """`g` (anywhere): egress gateway status + start / stop / restart.
 
-    _HINT = ("[dim]build <sandbox-base|harness <H>|project <P>> · "
-             "gateway start|stop|restart · gc_instances · "
-             "image prune · status[/dim]")
+    Stop and restart ask for confirmation (they cut every sandbox's network)."""
 
-    def __init__(self, on_submit=None) -> None:
+    def __init__(self, status: str, on_action) -> None:
         super().__init__()
-        self._on_submit = on_submit
+        self._status = status
+        self._on_action = on_action  # called with "start" | "stop" | "restart"
 
     def compose(self) -> ComposeResult:
+        color = {"running": "green"}.get(self._status, "red" if self._status != "?" else "grey50")
         with VerticalScroll() as v:
-            v.border_title = "command"
-            yield Static(self._HINT)
-            yield Input(id="ov-cmd")
-
-    def on_mount(self) -> None:
-        self.query_one("#ov-cmd", Input).focus()
+            v.border_title = "egress gateway"
+            yield Static(f"status   [{color}]{self._status}[/{color}]")
+            yield Static("")
+            yield Static("[b]s[/b] start    [b]x[/b] stop    [b]r[/b] restart    [b]esc[/b] close")
 
     def on_key(self, event) -> None:
-        if event.key == "enter":
-            val = self.query_one("#ov-cmd", Input).value
+        action = {"s": "start", "x": "stop", "r": "restart"}.get(event.key)
+        if action:
+            event.stop()
             self.dismiss()
-            if self._on_submit is not None:
-                self._on_submit(val)
+            self._on_action(action)
 
 
 class HelpOverlay(_Overlay):

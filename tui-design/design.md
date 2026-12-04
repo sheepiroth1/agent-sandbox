@@ -23,14 +23,14 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 |    photo_merge    pi      |                                             |
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
-| a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh        |  per-tab actions
-| ctrl-c:exit  /:search  ::cmd  esc:back                                 |  global commands
+| a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh |  per-tab actions
+| ctrl-c:exit  /:search  g:gateway  esc:back                             |  global commands
 +------------------------------------------------------------------------+
 ```
 
 The bottom hint bar is **two left-aligned lines**:
 - **Line 1** = the actions of the focused tab/panel (swaps on every focus change).
-- **Line 2** = global commands, always the same: `ctrl-c:exit  /:search  ::cmd  esc:back`.
+- **Line 2** = global commands, always the same: `ctrl-c:exit  /:search  g:gateway  esc:back`.
 
 There is **no always-visible input line**. `/`, `:`, `?` each open a popup
 overlay (section 4).
@@ -44,7 +44,7 @@ overlay (section 4).
 - Line 1: per-tab actions; updated on **every focus change** (in Textual,
   `App.focused` is not reactive, so listen to `DescendantFocus`, not
   `watch_focused`).
-- Line 2: global commands `ctrl-c:exit  /:search  ::cmd  esc:back`.
+- Line 2: global commands `ctrl-c:exit  /:search  g:gateway  esc:back`.
 - **Per-tab keys are bound on that tab's widgets, never on the App**, so a
   tab's actions can't fire from another tab (e.g. `x:stop` on the Global tab).
 - `?:help` is **not** shown in the bar, but `?` still opens the help popup.
@@ -53,7 +53,7 @@ overlay (section 4).
 ### Contextual hints by location
 | Focus | Left hint |
 |---|---|
-| Sandbox list | `a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh` |
+| Sandbox list | `a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh` |
 | Right pane — Network Rules | `a:add  e:edit  d:delete  space:expand  A:expand all  s:sort` |
 | Right pane — Mounts | `/:filter` |
 | Right pane — Network Log | *(empty — placeholder)* |
@@ -107,27 +107,25 @@ shows and the rest is clipped.
 
 ---
 
-## 4. Popups for search, command, help
+## 4. Popups for search, help, gateway
 
 ### Decision
-- `/` → search popup. `:` → command popup. `?` → help popup.
-- Each is a centered, bordered modal with an `Input`. Escape closes; enter
-  submits (search/command). Help closes on any key.
+- `/` → search popup. `?` → help popup. `g` → gateway popup.
+- **No `:` command line** (removed). Its useful actions became plain keys:
+  | Was | Now |
+  |---|---|
+  | `:gateway start/stop/restart` | `g` (anywhere) → gateway popup: status + `s` start · `x` stop · `r` restart (stop/restart confirm) |
+  | `:image prune` | `p:prune` on Build & Images (confirm) |
+  | `:gc_instances` | `c:clean` on the sandbox list (confirm) |
+  | `:build …`, `:status` | dropped — Build & Images covers builds |
 - No bottom input line.
-
-### Step sequence
-1. User presses `/` (or `:` or `?`).
-2. If a modal is already open, or focus is on an `Input`, do nothing.
-3. Otherwise push the overlay.
-4. User types, presses enter (search/command) or any key (help).
-5. Overlay closes; the app handler runs (`_handle_search` / `_run_admin_command`).
 
 ---
 
 ## 5. Sandbox actions: start, exec, remove
 
 ### Decision
-- `enter:start` and `e:exec` **copy a command to the clipboard**. The user
+- `enter:start` and `s:shell` **copy a command to the clipboard**. The user
   pastes it into their own console. The TUI does **not** launch/exec directly
   and does **not** exit.
 - `d:delete` stops the container (if running), `podman rm -f`, unregisters the
@@ -400,8 +398,8 @@ In Textual this required: the form modal calls `self.dismiss()` (not
 
 - Top bar shows `gateway: running` / `stopped` / `?`, coloured green/red/grey.
 - Painted **once on launch** (sync first paint).
-- Refreshed **only after the TUI actions that can change it** (`:gateway
-  start|stop|restart`, the `r` refresh key). **No periodic poll.**
+- Updated live from podman events (section 11), after the gateway popup's
+  actions, and on `r`. **No periodic poll.**
 
 ### Bug encountered
 The original modal-skip guard `self.screen is not self` was always true
@@ -412,10 +410,19 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
 
 ## 11. Responsiveness / auto-refresh
 
-- **No background polling at all** (the 2s container-status poll was removed).
-  Status is loaded on launch, when the Sandboxes tab is re-entered, on `r`, and
-  after stop/remove. Every reload preserves the cursor row and focus.
-- Gateway is **not** periodically polled (section 10).
+- **No polling. Status is pushed by podman events.** A daemon thread holds the
+  libpod event stream (`GET /events?stream=true`, container events) open on the
+  API socket. Each lifecycle event (create/start/stop/died/remove/…) schedules
+  one status reload (~1 ms via the API), **debounced 0.25 s** so a burst
+  (create+init+start) is one reload; gateway events also reload the gateway
+  indicator. This picks up sandboxes the user starts from their own console.
+  - After every (re)connect the app resyncs once (events missed while down).
+  - The stream reconnects if the service goes away; the open stream also keeps
+    the private podman service alive while the TUI runs.
+  - Measured: a container start shows in the list within ~1 s.
+  - CLI-only fallback (no socket): no live push; status reloads on launch,
+    Sandboxes-tab entry, `r`, and after TUI actions.
+- Every reload preserves the cursor row and focus.
 - Every edit action refreshes its own table immediately (rules add/edit/delete,
   sandbox stop/remove, build completion, gateway commands) — so there is no
   stale data.
@@ -462,7 +469,9 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
 
 ### `podman events`
 Rootless `podman events --format json --filter type=container` was tried under
-WSL: returns immediately with no stream, fragile to tail. (Moot now — no poll.)
+WSL: returns immediately with no stream. The **API** event stream on the
+podman service socket works (verified: all lifecycle events arrive ~0.25 s
+after the change) — that's what the TUI uses.
 
 ---
 
@@ -529,7 +538,21 @@ scroll natively and would be the right choice.
 
 ---
 
-## 15. Still needs live manual testing
+## 15. Tests
+
+`tui-python/tests/` — dependency-free headless suites (Textual Pilot):
+```
+.venv/bin/python tests/run.py              # UI suites (navigation, sandboxes, rules, global/build)
+.venv/bin/python tests/run.py --podman     # + podman integration (throwaway alpine containers)
+.venv/bin/python tests/run.py rules        # only suites matching a word
+```
+- UI suites never change real state: stop/remove/clipboard/admin scripts and
+  profile registration are stubbed at the lowest level, so the real popups,
+  confirms and flows still run.
+- The podman suite checks api == cli results, the private-service lifecycle,
+  stop/rm, and that a container start/remove updates the list via events.
+
+## 16. Still needs live manual testing
 - Clipboard paste of start/exec in a real WSL terminal.
 - The live feel of arrow navigation at every edge.
 - Real container-status auto-refresh preserving the cursor row and not stealing

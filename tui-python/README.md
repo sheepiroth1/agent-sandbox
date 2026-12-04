@@ -32,7 +32,15 @@ tui-python/.venv/bin/agent-sandbox
 - **Sandboxes tab**: left = sandbox list (status icon, project, harness);
   right = sub-tabs Network Log / Network Rules / Mounts, scoped to the
   selected sandbox.
-- **Bottom line**: `/` search (filters the in-focus frame) · `:` admin command.
+- **Bottom bar**: the focused tab's actions, then `/` search (filters the
+  in-focus table) · `g` gateway · `esc` back · `ctrl-c` exit.
+
+## Tests
+
+```sh
+tui-python/.venv/bin/python tui-python/tests/run.py           # headless UI suites
+tui-python/.venv/bin/python tui-python/tests/run.py --podman  # + podman integration
+```
 
 See `tui-design/*.md` for the full design and `tui-design/implementation_plan.md`
 for the milestone plan.

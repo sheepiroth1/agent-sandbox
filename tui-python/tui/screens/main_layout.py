@@ -80,8 +80,9 @@ class SandboxList(VerticalScroll):
         ("a", "app.new_sandbox", "add"),     # CRUD keys are the same in
         ("d", "app.remove", "delete"),       # every tab: a add, e edit, d delete
         ("x", "app.stop", "stop"),
-        ("e", "app.exec_sandbox", "exec"),
+        ("s", "app.exec_sandbox", "shell"),
         ("i", "app.info", "info"),
+        ("c", "app.gc_instances", "clean"),
     ]
 
     def compose(self) -> ComposeResult:

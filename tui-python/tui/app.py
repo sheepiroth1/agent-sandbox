@@ -16,7 +16,7 @@ from .screens.create_sandbox import CreateSandboxScreen
 from .screens.main_layout import MainLayout, RightPane
 from .screens.network_log import NetworkLog
 from .screens.network_rule_global import GlobalRulesScreen
-from .screens.overlays import SearchOverlay, CommandOverlay, HelpOverlay
+from .screens.overlays import GatewayPopup, HelpOverlay, SearchOverlay
 from .screens.sandbox_info import SandboxInfoScreen
 from .widgets.keybar import KeyBar
 
@@ -48,6 +48,7 @@ class AgentSandboxApp(App):
     # never fire from another tab.
     BINDINGS = [
         ("?", "help", "help"),
+        ("g", "gateway", "gateway"),
         ("escape", "back", "back"),
         ("ctrl+c", "quit", "quit"),
     ]
@@ -70,14 +71,16 @@ class AgentSandboxApp(App):
         # Default focus on the sandbox table so action keys work.
         self._focus_table()
         self.call_after_refresh(self._install_top_tabs_no_wrap)
-        # No background polling. Container status + gateway are loaded on
-        # launch and refreshed after the TUI actions that change them, when the
-        # Sandboxes tab is re-entered, and on `r`.
+        # No polling. Status + gateway load on launch; afterwards podman's
+        # event stream pushes changes (incl. sandboxes started from the user's
+        # own console). Also refreshed after TUI actions, on Sandboxes-tab
+        # entry and on `r` (the fallback when only the CLI is available).
         # Both load in background threads: the first frame paints immediately
         # from the profile cache (status "·" until the query returns).
         # Start (or find) the podman API socket in the background; until it
         # answers, podman calls use the CLI. See tui/podman.py.
         self.run_bg(podman.warm_up, group="podman")
+        self._start_event_watch()
         self._refresh_gateway_async()
         self._refresh_status()
         self._update_keybar_for_focus()
@@ -128,7 +131,7 @@ class AgentSandboxApp(App):
             kb.set_left("")
             return
         if active_top == "tab-build":
-            kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log  t:tree/flat")
+            kb.set_left("b:build  r:rebuild  R:rebuild-all  p:prune  l:log  t:tree/flat")
             return
         if active_top == "tab-global":
             kb.set_left("a:add  e:edit  d:delete  s:sort")
@@ -154,7 +157,7 @@ class AgentSandboxApp(App):
         elif in_right:
             kb.set_left("")
         else:
-            kb.set_left("a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh")
+            kb.set_left("a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh")
 
     # ---- focus helpers ----
     def action_back(self) -> None:
@@ -271,16 +274,15 @@ class AgentSandboxApp(App):
             # Sub-tab has no table (e.g. Network Log placeholder) — nothing to enter.
             pass
 
-    # ---- global key handling: / : and top-tabs down ----
+    # ---- global key handling: / and top-tabs down ----
     def on_key(self, event) -> None:
         # Modal screens handle their own keys.
         if isinstance(self.screen, ModalScreen):
             return
-        # Don't intercept / or : while typing in an Input (form/overlay).
+        # Don't intercept / while typing in an Input (form/overlay).
         if isinstance(self.focused, Input):
             return
-        # Textual key names are "slash"/"colon"; compare the character for
-        # clarity and version-stability.
+        # Compare the character (version-stable vs the "slash" key name).
         ch = event.character
         if ch == "/":
             event.prevent_default(); event.stop()
@@ -291,10 +293,6 @@ class AgentSandboxApp(App):
             except Exception:
                 self._search_in_right = False
             self.push_screen(SearchOverlay(on_submit=self._handle_search))
-            return
-        if ch == ":":
-            event.prevent_default(); event.stop()
-            self.push_screen(CommandOverlay(on_submit=self._run_admin_command))
             return
         # From the top tab bar, `down` focuses the active tab's content. Only
         # when the tab bar itself is focused — NOT when focus is anywhere inside
@@ -508,6 +506,44 @@ class AgentSandboxApp(App):
     def action_help(self) -> None:
         self.push_screen(HelpOverlay())
 
+    # ---- live status: podman events push updates (no polling) ----
+    _event_timer = None
+    _gw_dirty = False
+
+    def _start_event_watch(self) -> None:
+        import threading
+        self._events_stop = threading.Event()
+        threading.Thread(target=podman.watch_events,
+                         args=(self._on_podman_event_thread, self._events_stop),
+                         name="podman-events", daemon=True).start()
+
+    def _on_podman_event_thread(self, name: str, action: str) -> None:
+        try:
+            self.call_from_thread(self._on_podman_event, name, action)
+        except Exception:
+            pass  # app shutting down
+
+    def _on_podman_event(self, name: str, action: str) -> None:
+        """Coalesce bursts (create/init/start arrive together) into one reload
+        ~0.25 s after the last event."""
+        if not name or name == "egress-gateway":
+            self._gw_dirty = True
+        if self._event_timer is not None:
+            self._event_timer.stop()
+        self._event_timer = self.set_timer(0.25, self._flush_podman_events)
+
+    def _flush_podman_events(self) -> None:
+        self._event_timer = None
+        self._refresh_status()
+        if self._gw_dirty:
+            self._gw_dirty = False
+            self._refresh_gateway_async()
+
+    def on_unmount(self) -> None:
+        stop = getattr(self, "_events_stop", None)
+        if stop is not None:
+            stop.set()
+
     # ---- async status / gateway refresh ----
     # Separate worker groups: an exclusive worker cancels every other worker in
     # its group, so status + gateway sharing the default group meant starting
@@ -550,33 +586,48 @@ class AgentSandboxApp(App):
         else:
             gw.add_class("stopped")
 
-    # ---- admin (M8) ----
-    def _run_admin_command(self, line: str) -> None:
+    # ---- maintenance actions (were the `:` command line) ----
+    def action_gateway(self) -> None:
+        """`g`: gateway popup (start / stop / restart)."""
+        if isinstance(self.screen, ModalScreen):
+            return
         from .controllers import admin as adm
-        from .screens.build_images import BuildLogScreen, ConfirmScreen
-        cmd = adm.parse(line)
-        if cmd is None:
-            self.notify(f"unknown command: {line!r}", severity="warning")
-            return
-        if cmd.stream:
-            self.app.push_screen(BuildLogScreen(cmd.argv))
-            return
+        status = str(self.query_one("#gw", Static).render()).removeprefix("gateway: ")
+        cmds = {"start": adm.gateway_start, "stop": adm.gateway_stop,
+                "restart": adm.gateway_restart}
+        self.push_screen(GatewayPopup(status, lambda a: self._admin(cmds[a]())))
+
+    def action_gc_instances(self) -> None:
+        from .controllers import admin as adm
+        self._admin(adm.gc_instances())
+
+    def action_image_prune(self) -> None:
+        from .controllers import admin as adm
+        self._admin(adm.image_prune(), after=self._refresh_build)
+
+    def _refresh_build(self) -> None:
+        try:
+            self.query_one(BuildImagesScreen).refresh_table()
+        except Exception:
+            pass
+
+    def _admin(self, cmd, after=None) -> None:
+        """Run a maintenance command in the background (confirm first if it's
+        disruptive), then refresh what it may have changed."""
+        def run():
+            def done(res):
+                ok, out = res
+                self.notify(out[:200] or ("done" if ok else "failed"),
+                            severity="information" if ok else "error")
+                self._refresh_gateway_async()
+                self._refresh_status()
+                if after:
+                    after()
+            self.run_bg(lambda: adm_run(cmd), done, start_msg=f"running {cmd.description}…")
+
+        from .controllers.admin import run as adm_run
         if cmd.confirm:
-            self.app.push_screen(ConfirmScreen(
-                cmd.description, [],
-                lambda: self._exec_admin(cmd),
-            ))
-            return
-        self._exec_admin(cmd)
-
-    def _exec_admin(self, cmd) -> None:
-        from .controllers import admin as adm
-
-        def done(res):
-            ok, out = res
-            self.notify(out[:200] or ("done" if ok else "failed"),
-                        severity="information" if ok else "error")
-            self._refresh_gateway_async()
-            self._refresh_status()
-
-        self.run_bg(lambda: adm.run(cmd), done, start_msg=f"running {cmd.description}…")
+            from .screens.build_images import ConfirmScreen
+            self.push_screen(ConfirmScreen(f"{cmd.description}?", [], run, header="", footer=""))
+        else:
+            run()
