@@ -34,33 +34,33 @@ c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 
 (tmp / "base").mkdir()
-(tmp / "proj/agent1").mkdir(parents=True)
+(tmp / "proj/sandbox1").mkdir(parents=True)
 (tmp / "rt/rules").mkdir(parents=True)
 (tmp / "base/allowed_domains.conf").write_text("github.com:443\n*.npmjs.org:443\nnoport.nrt.test\n")
 (tmp / "base/allowed_ips.conf").write_text("@wsl-host:8080\n192.0.2.7\n[2001:db8::7]\n")
-(tmp / "proj/agent1/allowed_domains.conf").write_text(
+(tmp / "proj/sandbox1/allowed_domains.conf").write_text(
     "single.nrt.test:9443\nrange.nrt.test:9450-9452\nmulti.nrt.test:9460,9462\n"
     "*.wild.nrt.test:9470\ngithub.com:8443\n*.noport-wild.nrt.test\n")
-(tmp / "proj/agent1/allowed_ips.conf").write_text("198.51.100.1:22\n198.51.100.1\n")
+(tmp / "proj/sandbox1/allowed_ips.conf").write_text("198.51.100.1:22\n198.51.100.1\n")
 # Category files: *.conf is loaded; anything else (.conf.off, .txt, hidden) is ignored.
 for kind in ("domains", "ips"):
     (tmp / f"base/allowed_{kind}.d").mkdir()
-    (tmp / f"proj/agent1/allowed_{kind}.d").mkdir()
+    (tmp / f"proj/sandbox1/allowed_{kind}.d").mkdir()
 (tmp / "base/allowed_domains.d/cat-on.conf").write_text("cat-on.nrt.test:443\ngithub.com:8080\n")
 (tmp / "base/allowed_domains.d/cat-off.conf.off").write_text("cat-off.nrt.test:443\n")
 (tmp / "base/allowed_domains.d/cat-txt.txt").write_text("cat-txt.nrt.test:443\n")
 # The old main file name (.txt) is no longer read.
 (tmp / "base/allowed_domains.txt").write_text("legacy-txt.nrt.test:443\n")
 (tmp / "base/allowed_domains.d/.cat-hidden.conf").write_text("cat-hidden.nrt.test:443\n")
-(tmp / "proj/agent1/allowed_domains.d/proj-cat.conf").write_text("*.proj-cat.nrt.test:9443\n")
+(tmp / "proj/sandbox1/allowed_domains.d/proj-cat.conf").write_text("*.proj-cat.nrt.test:9443\n")
 (tmp / "base/allowed_ips.d/cat-ip.conf").write_text("203.0.113.5:53\n@wsl-host:8081\n")
 (tmp / "base/allowed_ips.d/cat-ip-off.conf.off").write_text("203.0.113.6:53\n")
-(tmp / "proj/agent1/allowed_ips.d/proj-ip.conf").write_text("198.51.100.1:2222\n")
+(tmp / "proj/sandbox1/allowed_ips.d/proj-ip.conf").write_text("198.51.100.1:2222\n")
 
-agents = [{"id": "agent1", "project": "agent1", "wg_address": "10.100.0.9", "wg_public_key": "x", "wg6_address": None}]
-policies = c.compile_policies(agents)
-c.sl.write_rule_set(agents, policies, tmp / "rt" / "rules")
-rules = json.loads((tmp / "rt/rules/agent-allow.json").read_text())["rules"]
+sandboxes = [{"id": "sandbox1", "project": "sandbox1", "wg_address": "10.100.0.9", "wg_public_key": "x", "wg6_address": None}]
+policies = c.compile_policies(sandboxes)
+c.sl.write_rule_set(sandboxes, policies, tmp / "rt" / "rules")
+rules = json.loads((tmp / "rt/rules/sandbox-allow.json").read_text())["rules"]
 for r in rules:
     print(json.dumps(r))
 
@@ -113,6 +113,6 @@ for name, got, want in checks:
     status = "PASS" if got == want else "FAIL"
     ok &= got == want
     print(f"{status}  {name:<52} got={got} expected={want}")
-print("merged domains:\n" + (tmp / "merged/agent1/allowed_domains.conf").read_text())
-print("merged IPs:\n" + (tmp / "merged/agent1/allowed_ips.conf").read_text())
+print("merged domains:\n" + (tmp / "merged/sandbox1/allowed_domains.conf").read_text())
+print("merged IPs:\n" + (tmp / "merged/sandbox1/allowed_ips.conf").read_text())
 sys.exit(0 if ok else 1)

@@ -2,7 +2,7 @@
 
 This stack runs AI agents (Pi) in sandboxed containers. An egress gateway controls all network traffic.
 
-By default, the agent container has no internet access. The egress gateway must run to give the agent filtered network connectivity. You set the rules with allowlist files.
+By default, the sandbox container has no internet access. The egress gateway must run to give the sandbox filtered network connectivity. You set the rules with allowlist files.
 
 ## Prerequisites
 
@@ -13,7 +13,7 @@ You must install these on the host:
 
 The containers include all other dependencies. No other software is necessary on the host.
 
-Both the agent and the gateway run rootless under the same user. No sudo is required at any step.
+Both the sandboxes and the gateway run rootless under the same user. No sudo is required at any step.
 
 ## Build
 
@@ -21,7 +21,7 @@ Both the agent and the gateway run rootless under the same user. No sudo is requ
 |---|---|
 | `image_build/boringtun_cli/build.sh` | `image_build/packages/boringtun-cli` |
 | `image_build/egress/build.sh` | the gateway image and its WireGuard key |
-| `image_build/build_sandbox_image.py` | the agent images: `sandbox-base`, a harness, a project |
+| `image_build/build_sandbox_image.py` | the sandbox images: `sandbox-base`, a harness, a project |
 
 `build_sandbox_image.py` options (`--help` lists the choices, taken from the folders in `image_build/harness_layer/` and `image_build/project_layer/`):
 
@@ -38,7 +38,7 @@ For a first setup, follow the steps below in order.
 
 ### Step 1: Build boringtun
 
-boringtun is a userspace WireGuard client. Both the agent and gateway containers use it to create a network tunnel.
+boringtun is a userspace WireGuard client. Both the sandbox and gateway containers use it to create a network tunnel.
 
 ```bash
 ~/agent-sandbox/image_build/boringtun_cli/build.sh
@@ -46,13 +46,13 @@ boringtun is a userspace WireGuard client. Both the agent and gateway containers
 
 This command compiles boringtun from source. It puts the binary at `image_build/packages/boringtun-cli`.
 
-### Step 2: Build the agent images
+### Step 2: Build the sandbox images
 
-The agent images are built in layers:
+The sandbox images are built in layers:
 
 | Image | Folder | Contents |
 |---|---|---|
-| `localhost/sandbox-base` | `image_build/sandbox_base/` | Debian slim and the network tools (boringtun, WireGuard tools, `agent_wg_up`). Shared by every harness. |
+| `localhost/sandbox-base` | `image_build/sandbox_base/` | Debian slim and the network tools (boringtun, WireGuard tools, `sandbox_wg_up`). Shared by every harness. |
 | `localhost/<harness>` | `image_build/harness_layer/<harness>/` | One per harness, `FROM localhost/sandbox-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
 | `localhost/<harness>/<project>-<3 hex>` | `image_build/project_layer/<project-id>/` | Optional, per project. Built with `build_sandbox_image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
 
@@ -87,11 +87,11 @@ rm ~/agent-sandbox/egress/wireguard/keys/gateway.key ~/agent-sandbox/egress/wire
 ~/agent-sandbox/image_build/egress/build.sh
 ```
 
-**WARNING:** A new gateway key breaks the WireGuard connection of agent containers that are running. Restart the gateway. Then restart each agent so that it gets the new key.
+**WARNING:** A new gateway key breaks the WireGuard connection of sandbox containers that are running. Restart the gateway. Then restart each sandbox so that it gets the new key.
 
 ## How to start
 
-You can start the gateway and the agent in any order. The gateway can run before any agent is registered. Agents connect to it when they start.
+You can start the gateway and the sandbox in any order. The gateway can run before any sandbox is registered. Sandboxes connect to it when they start.
 
 ### Start the gateway
 
@@ -103,9 +103,9 @@ Run the gateway script.
 
 The script reads `paths.env` itself. You do not need to source it first.
 
-The gateway starts and waits for agents to connect.
+The gateway starts and waits for sandboxes to connect.
 
-### Start the agent
+### Start a sandbox
 
 Open another terminal. Go to your project directory. Run the start script.
 
@@ -114,9 +114,9 @@ cd ~/myproject
 ~/agent-sandbox/agent_sandbox_start.py --harness pi
 ```
 
-The script creates an isolated network for this agent, connects the gateway to it, and registers the WireGuard peer. The agent connects to the gateway through the tunnel and gains filtered network access.
+The script creates an isolated network for this sandbox (`sandbox-net-<sandbox-id>`), connects the gateway to it, and registers the WireGuard peer. The sandbox connects to the gateway through the tunnel and gains filtered network access. When the sandbox exits, the script removes its network and registration.
 
-Each agent runs on its own isolated network. The gateway joins all agent networks. Agents cannot reach each other.
+Each sandbox runs on its own isolated network. The gateway joins all sandbox networks. Sandboxes cannot reach each other.
 
 ### How to pass arguments to Pi
 
@@ -127,7 +127,7 @@ Use the `--exec` option. Put the full command in quotes. The command must start 
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --exec "pi -p 'explain this project'"
 ```
 
-`--exec` can also run other commands in the agent container, for example the network tests. The command has the same limits as Pi: the same network rules and the same read-only files. Pi uses the sessions of the project for each command, because the project's sessions are mounted at `/opt/pi-agent/sessions`.
+`--exec` can also run other commands in the sandbox container, for example the network tests. The command has the same limits as Pi: the same network rules and the same read-only files. Pi uses the sessions of the project for each command, because the project's sessions are mounted at `/opt/pi-agent/sessions`.
 
 ### Manage sandboxes and allowlists with the TUI
 
@@ -142,7 +142,7 @@ python3 -m venv ~/agent-sandbox/tui-python/.venv
 ~/agent-sandbox/agent-sandbox
 ```
 
-From the TUI you can: list registered sandboxes and start/stop/exec/info on them; create a new sandbox (pick a project folder and harness; the agent-sandbox folder itself is refused); edit the per-project and baseline allowlists (add/edit/remove, with overlap info and collapsable bound groups); view the container's mounts; build/rebuild images; and run admin commands (gateway start/stop, `gc_instances`, image prune). The allowlist views are rendered from `merge_allowlist.py`'s JSON output, so the TUI shows exactly what the gateway will compute.
+From the TUI you can: list registered sandboxes and start/stop/exec/info on them; create a new sandbox (pick a project folder and harness; the agent-sandbox folder itself is refused); edit the per-project and baseline allowlists (add/edit/remove, with overlap info and collapsable bound groups); view the container's mounts; build/rebuild images; and run admin commands (gateway start/stop, `gc_sandboxes`, image prune). The allowlist views are rendered from `merge_allowlist.py`'s JSON output, so the TUI shows exactly what the gateway will compute.
 
 The Network Log tab is a placeholder pending structured per-connection logging in the egress gateway.
 
@@ -172,19 +172,19 @@ The Pi configuration on the host is in `~/agent-sandbox/pi/agent/`. It holds `se
 - `settings.json` (model, theme, thinking levels, ...) is copied into the image when it is built. After you change it, build again (`build_sandbox_image.py --harness pi`, with `--project` for a project image). Only the settings step and the project layer run again. `settings.json` must not have `packages`: the build and the start script stop with an error if it has. The image's `packages` come from the `pi install` lines.
 - The other files are mounted at `/opt/pi-agent/<name>` when the container starts. A change applies to the next container. No build is needed.
 
-An agent container cannot change the extensions or the settings. `settings.json`, `npm/` and `git/` in `/opt/pi-agent` belong to root, and the other files are mounted read-only. Do not use the Pi settings screens for global settings in an agent container. They fail because the global settings are read-only. Project-level settings and `/trust` work there (see below).
+A sandbox container cannot change the extensions or the settings. `settings.json`, `npm/` and `git/` in `/opt/pi-agent` belong to root, and the other files are mounted read-only. Do not use the Pi settings screens for global settings in a sandbox container. They fail because the global settings are read-only. Project-level settings and `/trust` work there (see below).
 
 ### Project-level Pi settings
 
 HOME in the container is your own `$HOME` path (for example `/home/user`), the project is `~/<project folder name>` (the working folder), the global config is `/opt/pi-agent`, and the project config is `~/<project>/.pi`.
 
-Each project has its own Pi config in `project_mounts/<project-id>/pi/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in an agent container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
+Each project has its own Pi config in `project_mounts/<project-id>/pi/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in a sandbox container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
 
 Project trust is also per project: `project_mounts/<project-id>/pi/trust.json`, seen as `/opt/pi-agent/trust.json`. Whether you trust or decline a project in Pi, the answer is kept for every later container of that project, and no other project sees it.
 
 If the project folder has its own `.pi` (for example from running Pi on the host), the container does not see it. The start script prints a NOTE when it hides one.
 
-### What an agent container can write
+### What a sandbox container can write
 
 | Path in the container | Host location | Access |
 |---|---|---|
@@ -199,18 +199,23 @@ If the project folder has its own `.pi` (for example from running Pi on the host
 | `/opt/pi-agent/<entry>` listed in `persist.conf` | link to `/harness-store/<store-name>`, in `project_mounts/<project>/pi` | read-write, kept for this project |
 | rest of `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | none | read-write, lost when the container stops |
 
-The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next agent container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent_sandbox_start.py`.
+The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next sandbox container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent_sandbox_start.py`.
 
 ### How to keep extension state (persist)
 
 What Pi and the extensions write in `/opt/pi-agent` (caches, state) is lost when the container stops. When the container stops, the start script lists what was lost:
 
 ```
-[agent] Not kept (written in /opt/pi-agent):
+[sandbox] Not kept (written in /opt/pi-agent):
           pi-web-access/   (2 files, 14 KB)
           models-store.json
-        To keep them for the next starts of this project, add them to pi/persist.conf.
+        To keep them for the next starts of this project, add them to its persist.conf:
+          ~/agent-sandbox/project_mounts/<project-id>/pi/persist.conf
+        (or to ~/agent-sandbox/pi/persist.conf for every project), or add them in the TUI.
+        This list is saved in ~/agent-sandbox/project_mounts/<project-id>/pi/.persist_report.tsv.
 ```
+
+The same list is saved, machine-readable, in the per-project harness store: `project_mounts/<project-id>/pi/.persist_report.tsv` (`/harness-store/.persist_report.tsv` in the container). It has one line per entry, `<name>\t<type>\t<files>\t<kb>`: `type` is `dir`, `file` or `relinked` (listed in `persist.conf` but replaced by a rename, see below); `files` and `kb` are empty unless `type` is `dir`. The file is written atomically (temp file + rename) as your user, and removed when there is nothing to report. The TUI reads it.
 
 To keep an entry, add a line to `pi/persist.conf` (the harness-level default) or `project_mounts/<project-id>/pi/persist.conf` (per-project override). Each line is `<store-name> <container-path>`; add a `/` to either token for a folder:
 
@@ -267,19 +272,19 @@ Use the `--ipv6` flag. IPv6 traffic goes through the tunnel and the same rules a
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --ipv6
 ```
 
-By default, IPv6 is disabled inside the agent container. The agent cannot use IPv6 to bypass the gateway.
+By default, IPv6 is disabled inside the sandbox container. The agent cannot use IPv6 to bypass the gateway.
 
 ### How to bypass the gateway
 
-Use the `--bypass-egress` flag. The agent does not use the gateway. It uses plain podman networking and connects directly. No allowlist applies.
+Use the `--bypass-egress` flag. The sandbox does not use the gateway. It uses plain podman networking and connects directly. No allowlist applies.
 
 ```bash
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --bypass-egress
 ```
 
-**WARNING:** In this mode, the agent can reach the internet, the WSL host (Windows) and your LAN on all ports.
+**WARNING:** In this mode, the sandbox can reach the internet, the WSL host (Windows) and your LAN on all ports.
 
-The agent reaches services on the container host through `host.containers.internal`. Podman writes this name into the agent's `/etc/hosts`. The service must listen on all interfaces (`0.0.0.0`). A service that listens only on `127.0.0.1` is not reachable.
+The sandbox reaches services on the container host through `host.containers.internal`. Podman writes this name into the sandbox's `/etc/hosts`. The service must listen on all interfaces (`0.0.0.0`). A service that listens only on `127.0.0.1` is not reachable.
 
 The container uses the pasta option `--no-map-gw`. Without this option, the default gateway address of the container also leads to the services of the container host.
 
@@ -287,7 +292,7 @@ The container uses the pasta option `--no-map-gw`. Without this option, the defa
 
 `agent_sandbox_start.py` refuses to start if the current folder is the sandbox folder (`AGENT_SANDBOX_ROOT` in `paths.env`) or any folder inside it. The project folder is mounted read-write in the container. From inside the sandbox folder, that mount can expose the Pi config, `auth.json`, the sessions, `.pi` and HOME folders of every project, and the gateway files.
 
-Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use it, because they start agents from `network_rule_tests/`.
+Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use it, because they start sandboxes from `network_rule_tests/`.
 
 ```bash
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --bypass-sandbox-dir-check
@@ -295,14 +300,14 @@ Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use
 
 ### How to reach the container host and the WSL host
 
-The gateway answers these names for the agent:
+The gateway answers these names for the sandbox:
 
 | Name | Host | Allowlist keyword |
 |---|---|---|
 | `host.docker.internal`, `host.containers.internal` | The container host, where podman runs | `@container-host:<port>` |
 | `<hostname>.local`, for example `openet-pc.local` | The WSL host (Windows) | `@wsl-host:<port>` |
 
-A name does not give access. The agent can connect only to the ports in the IP allowlist. For example, the baseline allowlist contains `@wsl-host:8080`. Pi uses this URL for a local LLM inference engine on port 8080 of the WSL host (Windows):
+A name does not give access. The sandbox can connect only to the ports in the IP allowlist. For example, the baseline allowlist contains `@wsl-host:8080`. Pi uses this URL for a local LLM inference engine on port 8080 of the WSL host (Windows):
 
 ```
 http://openet-pc.local:8080/v1
@@ -312,7 +317,7 @@ To permit a port on the container host, add a line, for example `@container-host
 
 The gateway finds both addresses when it starts. `@container-host` is detected on any host where pasta is present (WSL or plain Linux — it is the box running podman). `@wsl-host` is detected only under WSL (the WSL default gateway); on plain Linux it is unavailable unless set explicitly. In WSL2 NAT mode, the address of the WSL host (Windows) can change after a restart of WSL or Windows. After a restart, stop and start the gateway. To set fixed values, use `WSL_HOST_IP`, `WSL_HOST_NAME` and `CONTAINER_HOST_IP` in `settings.conf`.
 
-The agent container starts without a podman-written `/etc/hosts` file (`--no-hosts`). The gateway is the only source of names.
+The sandbox container starts without a podman-written `/etc/hosts` file (`--no-hosts`). The gateway is the only source of names.
 
 If a service rejects requests with HTTP 403 for an unknown host name, add the name to the allowed host names of that service.
 
@@ -322,18 +327,39 @@ If a service rejects requests with HTTP 403 for an unknown host name, add the na
 ~/agent-sandbox/egress/gateway/stop_gateway.sh
 ```
 
-The gateway stays active between agent sessions. You do not need to restart it to add a new agent. The gateway detects new agents automatically.
+The gateway stays active between sandbox sessions. You do not need to restart it to add a new sandbox. The gateway detects new sandboxes automatically.
 
-### How to add agents while the gateway runs
+### How to add sandboxes while the gateway runs
 
-Start a new agent in another terminal. The gateway detects it within 2 seconds.
+Start a new sandbox in another terminal. The gateway detects it within 2 seconds.
 
 ```bash
 cd ~/another-project
 ~/agent-sandbox/agent_sandbox_start.py --harness pi
 ```
 
-The start script creates a new isolated network, connects the gateway to it, and registers the WireGuard peer. The gateway adds the peer and applies the new agent's rules. No restart is necessary.
+The start script creates a new isolated network, connects the gateway to it, and registers the WireGuard peer. The gateway adds the peer and applies the new sandbox's rules. No restart is necessary.
+
+### How to clean up crashed sandboxes
+
+If a start script is killed or the host crashes, its registration (`egress/gateway/sandboxes.json`), its folder (`egress/gateway/sandboxes/<sandbox-id>/`) and its network (`sandbox-net-<sandbox-id>`) remain. Remove them with:
+
+```bash
+~/agent-sandbox/egress/gc_sandboxes.py --dry-run   # list only
+~/agent-sandbox/egress/gc_sandboxes.py
+```
+
+### Migrating from the agent names (one time)
+
+Older versions called a running sandbox an "agent": the gateway state was `egress/gateway/agents.json` and `egress/gateway/instances/`, and each sandbox network was `agent-net-<N>`. Until you migrate, `agent_sandbox_start.py` and `start_gateway.py` refuse to start (they detect `agents.json` / `instances/`), and `gc_sandboxes.py` finds nothing. To migrate:
+
+1. Exit every sandbox container.
+2. Stop the gateway: `~/agent-sandbox/egress/gateway/stop_gateway.sh`.
+3. Preview: `~/agent-sandbox/egress/migrate_agent_to_sandbox.py` (same as `--dry-run`). It lists the steps and anything that blocks them.
+4. Apply: `~/agent-sandbox/egress/migrate_agent_to_sandbox.py --apply`. It renames `egress/gateway/instances/` to `sandboxes/` (in each folder `instance.json` becomes `sandbox.json`, `instance_id` becomes `sandbox_id`, and `net_name` becomes `sandbox-net-<id>`), renames `agents.json` to `sandboxes.json` (adding `net_name` to each entry), removes `.agents.lock` and `egress/sing-box/runtime/rules/agent-allow.json`, and removes the `agent-net-<N>` podman networks that no container uses (podman cannot rename networks). It is idempotent, and refuses while the gateway or a sandbox runs.
+5. Rebuild the gateway image (its scripts now read `/etc/egress/sandboxes.json` and `SANDBOX_NET_PREFIX`): `~/agent-sandbox/image_build/egress/build.sh`.
+6. Start the gateway: `~/agent-sandbox/egress/gateway/start_gateway.py`.
+7. Optional: rebuild the images (`~/agent-sandbox/image_build/build_sandbox_image.py --harness pi`, and `--project <folder>` for each project layer) to get `sandbox_wg_up`. Until then the start script uses the image's `agent_wg_up`.
 
 ### How to change the DNS upstream
 
@@ -349,11 +375,11 @@ Set the address to the host's resolver IP as seen from the gateway container (ty
 
 ## Network policies
 
-The gateway uses allowlist files to control network access. Each agent gets its own set of rules.
+The gateway uses allowlist files to control network access. Each sandbox gets the rules of its project.
 
 ### Baseline allowlist
 
-These rules apply to all agents. Edit these files:
+These rules apply to all sandboxes. Edit these files:
 
 ```
 network_rules/global_rules/allowed_domains.conf
@@ -362,11 +388,11 @@ network_rules/global_rules/allowed_ips.conf
 
 ### Project allowlist
 
-These rules apply to one agent only. The start script creates these files automatically.
+These rules apply to the sandboxes of one project only. The start script creates these files automatically.
 
 ```
-network_rules/project_rules/<agent-id>/allowed_domains.conf
-network_rules/project_rules/<agent-id>/allowed_ips.conf
+network_rules/project_rules/<project-id>/allowed_domains.conf
+network_rules/project_rules/<project-id>/allowed_ips.conf
 ```
 
 The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
@@ -392,27 +418,27 @@ preset: `default_ai_services`, `default_package_managers`,
 when a file is added, changed or renamed.
 
 
-### Agent isolation
+### Sandbox isolation
 
-An agent cannot connect to another agent. Each agent runs on its own isolated podman network. There is no route between agent networks. This isolation is structural and cannot be overridden by allowlist entries.
+A sandbox cannot connect to another sandbox. Each sandbox runs on its own isolated podman network. There is no route between sandbox networks. This isolation is structural and cannot be overridden by allowlist entries.
 
-For example, `10.0.0.0/8:80,443` in an allowlist includes the agent tunnel addresses (`10.100.0.0/24`). The gateway still blocks connections from one agent to another agent.
+For example, `10.0.0.0/8:80,443` in an allowlist includes the sandbox tunnel addresses (`10.100.0.0/24`). The gateway still blocks connections from one sandbox to another sandbox.
 
-All agent traffic goes through the WireGuard tunnel to the gateway:
+All sandbox traffic goes through the WireGuard tunnel to the gateway:
 
-- The default route of the agent is the tunnel. The agent network (`agent-net-N`) is internal and has no route out.
-- The agent network has no DNS server (`--disable-dns`). The gateway is the only DNS server for the agent.
+- The default route of the sandbox is the tunnel. The sandbox network (`sandbox-net-<sandbox-id>`, subnet `10.90.<N>.0/24` from the WireGuard address `10.100.0.<N>`; `SANDBOX_NET_PREFIX` in `paths.env`) is internal and has no route out.
+- The sandbox network has no DNS server (`--disable-dns`). The gateway is the only DNS server for the sandbox.
 - Pi runs as a normal user. It cannot change routes, stop the tunnel or send packets out of another interface.
 
-The test `network_rule_tests/agent_tunnel_bypass_test.py` checks these points.
+The test `network_rule_tests/sandbox_tunnel_bypass_test.py` checks these points.
 
-If an agent network was created by an older version of the start script, the script stops with an error. Remove the network (`podman network rm agent-net-N`) when no agent uses it. Then start the agent again.
+If a sandbox network with the same name already exists (a sandbox id reused after a crash) with another subnet or without `--internal`/`--disable-dns`, the start script removes and recreates it; a stale sandbox network on the same subnet is removed too. If containers still use such a network, the script stops with an error: stop them, remove the network (`podman network rm <name>`), and start again.
 
 ### IPv6 enforcement
 
-By default, IPv6 is disabled inside agent containers. The agent cannot use IPv6 to bypass the gateway.
+By default, IPv6 is disabled inside sandbox containers. The agent cannot use IPv6 to bypass the gateway.
 
-When you start an agent with `--ipv6`, IPv6 traffic goes through the WireGuard tunnel. The gateway applies the same rules to IPv6 as to IPv4:
+When you start a sandbox with `--ipv6`, IPv6 traffic goes through the WireGuard tunnel. The gateway applies the same rules to IPv6 as to IPv4:
 
 - Domain traffic (identified by SNI): checked against the domain allowlist.
 - Direct IPv6 address traffic: checked against the IP allowlist.
@@ -468,7 +494,7 @@ python3 run_network_tests.py
 
 You can change the allowlist files while the gateway runs. The controller detects changes automatically. New rules take effect within one second. You do not need to restart the gateway.
 
-The controller writes a merged view to `egress/sing-box/merged/<agent-id>/`. Use these files for inspection only. Do not edit them.
+The controller writes a merged view to `egress/sing-box/merged/<project-id>/`. Use these files for inspection only. Do not edit them.
 
 ## File layout
 
@@ -486,15 +512,15 @@ Show the container logs:
 podman logs egress-gateway
 ```
 
-### The agent has no network access
+### The sandbox has no network access
 
 1. Make sure the gateway runs: `podman ps`
-2. Check that the gateway joined the agent's network: `podman inspect egress-gateway --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'`
+2. Check that the gateway joined the sandbox's network (`sandbox-net-<sandbox-id>`): `podman inspect egress-gateway --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'`
 3. Show the tunnel status: `podman exec egress-gateway wg show`
 
 ### A domain is blocked
 
-1. Check the merged allowlist: `cat egress/sing-box/merged/<agent-id>/allowed_domains.conf`
+1. Check the merged allowlist: `cat egress/sing-box/merged/<project-id>/allowed_domains.conf`
 2. Add the domain to the project allowlist.
 3. Wait one second for the change to take effect.
 

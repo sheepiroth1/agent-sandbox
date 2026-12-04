@@ -51,7 +51,7 @@ echo "[build] Done. Image: ${GATEWAY_IMAGE}"
 
 # ── Gateway WireGuard keypair ──────────────────────────────────────────────
 # Kept on the host, never in the image, and reused across rebuilds so that
-# running agents keep working after the image is rebuilt.
+# running sandboxes keep working after the image is rebuilt.
 WG_KEYS_DIR="${WIREGUARD_DIR}/keys"
 GATEWAY_KEY="${WG_KEYS_DIR}/gateway.key"
 GATEWAY_PUB="${WG_KEYS_DIR}/gateway.pub"
@@ -83,9 +83,9 @@ echo ""
 echo "To generate a new gateway key, delete the old key and run build.sh again:"
 echo "  rm ${GATEWAY_KEY} ${GATEWAY_PUB}"
 echo "  ${SCRIPT_DIR}/build.sh"
-echo "WARNING: a new gateway key breaks the WireGuard connection of agent"
+echo "WARNING: a new gateway key breaks the WireGuard connection of sandbox"
 echo "         containers that are running. Restart the gateway, then restart"
-echo "         each agent so it gets the new key."
+echo "         each sandbox so it gets the new key."
 
 echo ""
 echo "To start the gateway:"

@@ -239,11 +239,20 @@ list; Pi's own lock and temp files (`tmp/`, `*.lock`) are left out. The start
 script prints it after the container exits:
 
 ```
-[agent] Not kept (written in /opt/pi-agent):
+[sandbox] Not kept (written in /opt/pi-agent):
           pi-web-access/   (2 files, 14 KB)
           models-store.json
-        To keep them for this project's next starts, add them to pi/persist.conf.
+        To keep them for the next starts of this project, add them to its persist.conf:
+          ~/agent-sandbox/project_mounts/<id>/pi/persist.conf
+        (or to ~/agent-sandbox/pi/persist.conf for every project), or add them in the TUI.
+        This list is saved in ~/agent-sandbox/project_mounts/<id>/pi/.persist_report.tsv.
 ```
+
+The same list is written to `/harness-store/.persist_report.tsv` (host:
+`project_mounts/<id>/<harness>/.persist_report.tsv`), one line per entry:
+`<name>\t<type>\t<files>\t<kb>`, type `dir`, `file` or `relinked`; files and
+kb are empty unless dir. Written atomically as the host user; removed when
+there is nothing to report.
 
 Implemented: the report printed by the entrypoint to stderr. It also runs
 after Ctrl+C and `podman stop` (tested); only SIGKILL skips it. See

@@ -1,13 +1,13 @@
 
 # Architecture Overview
-Two rootless containers work together: an **agent container** runs thecoding agent, and an **egress gateway** controls its network.
-- The **egress gateway** is a router and firewall. It uses WireGuard to tell agents apart and sing-box to enforce the network allowlist.
-- The **agent container** runs the agent. `agent_sandbox_start.py` generates WireGuard keys, mounts the project, and starts the container.
-- Each agent reaches the gateway through its own isolated network (`agent-net-N`, where `N` identifies the instance). Agents cannot talk to each other, and an agent can reach the internet only through the gateway.
+Two rootless containers work together: a **sandbox container** runs the coding agent, and an **egress gateway** controls its network.
+- The **egress gateway** is a router and firewall. It uses WireGuard to tell sandboxes apart and sing-box to enforce the network allowlist.
+- The **sandbox container** runs the agent. `agent_sandbox_start.py` generates WireGuard keys, mounts the project, and starts the container.
+- Each sandbox reaches the gateway through its own isolated network (`sandbox-net-<id>`, where `<id>` is the sandbox id). Sandboxes cannot talk to each other, and a sandbox can reach the internet only through the gateway.
 
 The connection:
 ```
-Agent container                          Gateway container
+Sandbox container                        Gateway container
 ┌──────────────────┐                     ┌──────────────────────────────┐
 │  boringtun-cli   │    WireGuard UDP    │  boringtun-cli (wg0)         │
 │  (userspace)     │◄──────────────────► │  10.100.0.1/24               │
@@ -15,7 +15,7 @@ Agent container                          Gateway container
 │  fd10:100::N/128 │ (10.90.N.0/24)      │                              │
 │  (if --ipv6)     │                     │  sing-box (TUN inbound)      │
 │                  │                     │  combined rule set           │
-│  default route   │                     │  → source_ip_cidr per agent  │
+│  default route   │                     │  → source_ip_cidr per sandbox│
 │  → wg0           │                     │  → default deny              │
 └──────────────────┘                     │                              │
                                          │  nftables (traffic filter)   │
@@ -27,31 +27,31 @@ Agent container                          Gateway container
 Both containers run rootless. Increases security as compromise of container runs as user
 
 ### Default Deny
-All agent traffic goes through the Egress Gateway which applies network ACL based on the project that the agent is working on
+All sandbox traffic goes through the Egress Gateway which applies network ACL based on the project that the sandbox is working on
 To provide modularity and scalability, the design uses a baseline and per-project network ACL
 To provide further modularity, the baseline network ACL supports ACL categories
 
 ### Traffic Identification
-WireGuard identifies the agent container network traffic as it is a cryptographically strong authentication.
-Even if an agent container manages to change its network configuration, it cannot spoof as another agent container without getting the WireGuard keys of that other agent container.
+WireGuard identifies the sandbox container network traffic as it is a cryptographically strong authentication.
+Even if a sandbox container manages to change its network configuration, it cannot spoof as another sandbox container without getting the WireGuard keys of that other sandbox container.
 
 ### Fail-Closed
-The agent container connects to the Egress Gateway via WireGuard. 
-If the Egress Gateway is down, the agent container loses all network connection. 
+The sandbox container connects to the Egress Gateway via WireGuard. 
+If the Egress Gateway is down, the sandbox container loses all network connection. 
 If the agent manages to modify the routing settings, the network traffic does not route as the agent cannot reach any other gateway
 
 ## Layered Image
-To provide modularity, the agent container images are built on layers. 
-An `sandbox-base` layer provides the tools that all agent containers require.
+To provide modularity, the sandbox container images are built on layers. 
+An `sandbox-base` layer provides the tools that all sandbox containers require.
 A harness_layer builds on the `sandbox-base` layer to install the harness
 A project_layer builds on the `sandbox-base` + harness to install per-project tools and packages
 
 ## Supports Multiple Harnesses per Project
-This design supports running multiple harnesses to work on the project as each container instance has a harness-project-3-hex-character identification.
+This design supports running multiple harnesses to work on the project as each sandbox has a harness-project-3-hex-character identification.
 
 ## Easy to Use
 User requires minimal configuration to start using this agent-sandbox
-A starter script `agent_sandbox_start.py` runs the agent container, sets everything properly, then shows the harness TUI just like how a user would run `claude`, `codex` on the project
+A starter script `agent_sandbox_start.py` runs the sandbox container, sets everything properly, then shows the harness TUI just like how a user would run `claude`, `codex` on the project
 User still needs to do some setup and maintenance such as
 - Putting the API Key's environment variable in secrets.env
 - Per-project packages to install
@@ -67,7 +67,7 @@ Hence, this design uses software stack that supports runtime configuration reloa
 # Files and Folders
 ```
 Legend
-- ▣ = mounted to agent container
+- ▣ = mounted to sandbox container
 - ⇄ = mounted to egress gateway
 - ro = read-only, rw = read-write
 - icon on a folder = the whole folder is mounted; icon on a file = only that file is mounted
@@ -82,7 +82,7 @@ Legend
 │  └─ merge_allowlist.py                  # Shared merge core (union, source-tagged originals, coverage bounds)
 │                                         
 ├─ network_rules/                         # Source allowlists (NETWORK_RULES_DIR). Not sing-box-specific
-│  ├─ global_rules/ ----------------- ⇄ro  # Baseline network ACL (all agents)
+│  ├─ global_rules/ ----------------- ⇄ro  # Baseline network ACL (all sandboxes)
 │  │  ├─ allowed_domains.conf           # Network ACL domain
 │  │  ├─ allowed_domains.d/             # Network ACL domain categories
 │  │  │  └─ <category>.conf
@@ -95,18 +95,19 @@ Legend
 │        └─ allowed_ips.conf
 │
 ├─ egress/                                # Egress gateway: runtime files and folders
-│  ├─ gc_instances.py                     # Manual garbage collection for stale agent instances
+│  ├─ gc_sandboxes.py                     # Manual garbage collection for stale sandboxes
+│  ├─ migrate_agent_to_sandbox.py         # One-time migration of live state from the old agent names
 │  ├─ gateway/                            # Shared by sing-box and WireGuard (GATEWAY_DIR)
 │  │  ├─ start_gateway.py
 │  │  ├─ stop_gateway.sh
-│  │  ├─ agents.json ---------------  ⇄ro  # Instance registry (WG identity + IPs)
-│  │  ├─ .agents.lock                      # Serialises agents.json updates
-│  │  ├─ instances/                        # Per-instance files. Removed once container exits
-│  │  │  └─ <instance-id>/
-│  │  │     ├─ instance.json               # Instance metadata (project, WG address, etc.)
+│  │  ├─ sandboxes.json ------------  ⇄ro  # Sandbox registry (WG identity + IPs + net_name)
+│  │  ├─ .sandboxes.lock                   # Serialises sandboxes.json updates
+│  │  ├─ sandboxes/                        # Per-sandbox files. Removed once container exits
+│  │  │  └─ <sandbox-id>/
+│  │  │     ├─ sandbox.json                # Sandbox metadata (sandbox_id, project, WG address, net_name, etc.)
 │  │  │     ├─ cidfile                     # Podman container ID
-│  │  │     ├─ wg.key                      # Instance WireGuard private key
-│  │  │     ├─ wg.pub                      # Instance WireGuard public key
+│  │  │     ├─ wg.key                      # Sandbox WireGuard private key
+│  │  │     ├─ wg.pub                      # Sandbox WireGuard public key
 │  │  │     └─ wg0.conf ------------- ▣ro  # /etc/wireguard/wg0.conf
 │  │  ├─ logs/ ---------------------- ⇄rw  # boringtun.log
 │  │  └─ scripts/                          # Baked into the gateway image (flat /opt/gateway/scripts/)
@@ -120,7 +121,7 @@ Legend
 │  │  │  ├─ config.json
 │  │  │  └─ rules/
 │  │  └─ scripts/
-│  │     └─ singbox_loader.py              # Loads merged rules into sing-box format (agent-allow.json, merged/ .conf)
+│  │     └─ singbox_loader.py              # Loads merged rules into sing-box format (sandbox-allow.json, merged/ .conf)
 │  │
 │  └─ wireguard/                            # WireGuard only (WIREGUARD_DIR)
 │     ├─ keys/ ---------------------- ⇄ro  # Gateway keypair. Generated during image build
@@ -150,7 +151,7 @@ Legend
 │        └─ <persist entries> ------- ▣rw   # e.g. pi-web-access/ — /opt/pi-agent/<name> symlinked here via persist.conf
 │
 ├─ image_build/                             # To build image
-│  ├─ build_sandbox_image.py                # Builds the agent images
+│  ├─ build_sandbox_image.py                # Builds the sandbox images
 │  │                                          
 │  ├─ packages/                             # boringtun-cli, sing-box .deb (shared build inputs)
 │  ├─ boringtun_cli/
@@ -161,7 +162,7 @@ Legend
 │  │  └─ build.sh
 │  ├─ sandbox_base/                           # For baseline packages and tools
 │  │  ├─ Containerfile                       
-│  │  └─ agent_wg_up.sh                     
+│  │  └─ sandbox_wg_up.sh                   
 │  ├─ harness_layer/                        # For harness-specific packages and extensions
 │  │  └─ pi/                                
 │  │     └─ Containerfile                                                      
@@ -173,26 +174,26 @@ Legend
 # Network addressing
 ## WireGuard tunnel addresses
 - WireGuard IPv4 subnet: `10.100.0.0/24`
-- WireGuard IPv6 subnet: `fd10:100::/64` (used when agent enables `--ipv6`)
+- WireGuard IPv6 subnet: `fd10:100::/64` (used when a sandbox is started with `--ipv6`)
 - Gateway WireGuard IP: `10.100.0.1` / `fd10:100::1`
-- Instance IPs: `10.100.0.2`, `10.100.0.3`, ... (assigned per instance)
-- Instance IPv6 IPs: `fd10:100::2`, `fd10:100::3`, ... (when `--ipv6`)
+- Sandbox IPs: `10.100.0.2`, `10.100.0.3`, ... (assigned per sandbox)
+- Sandbox IPv6 IPs: `fd10:100::2`, `fd10:100::3`, ... (when `--ipv6`)
 - WireGuard UDP port: `51820`
 
 ## Isolated podman networks
-- Network prefix: `10.90.0.0/16` (configured via `AGENT_NET_PREFIX`)
-- Per-instance network: `agent-net-N` where `N` is the last octet of the instance's WireGuard IP (`10.100.0.N` → `agent-net-N`)
-- Per-agent subnet: `10.90.N.0/24`
-- Gateway IP on each agent network: `10.90.N.254`
-- Agent IP on its network: `10.90.N.2`
-- Agent WireGuard endpoint: `10.90.N.254:51820` (gateway's IP on the agent's isolated network)
+- Network prefix: `10.90.0.0/16` (configured via `SANDBOX_NET_PREFIX`)
+- Per-sandbox network: `sandbox-net-<id>`, named by the sandbox id; the name is stored as `net_name` in the sandbox's `sandboxes.json` entry (and `sandbox.json`)
+- Per-sandbox subnet: `10.90.N.0/24`, where `N` is the last octet of the sandbox's WireGuard IP (`10.100.0.N`)
+- Gateway IP on each sandbox network: `10.90.N.254`
+- Sandbox IP on its network: `10.90.N.2`
+- Sandbox WireGuard endpoint: `10.90.N.254:51820` (gateway's IP on the sandbox's isolated network)
 
 ## Other addresses
 - Sing-box TUN interface: `tun0` (`172.19.0.1/30`, `fd19::1/126`)
 - DNS upstream: configurable via `SINGBOX_DNS_SERVER` (default `tls://1.1.1.1`)
-- Container host (where podman runs): `169.254.1.2`, the address pasta maps to it. Agents see it as `198.18.0.2` and reach it by the names `host.containers.internal` / `host.docker.internal` (see Local host access).
-- WSL host (the Windows machine hosting WSL): the WSL default gateway in WSL2 NAT mode (for example `172.20.192.1`). Agents reach it by `<hostname>.local`, for example `openet-pc.local` (see Local host access).
-Network constants (`WG_LISTEN_PORT`, `AGENT_NET_PREFIX`, `WG6_SUBNET`, `WG6_GATEWAY_IP`) are in `paths.env`. User-tunable settings (`SINGBOX_DNS_SERVER`, `CONTAINER_HOST_IP`, `WSL_HOST_IP`, `WSL_HOST_NAME`) are in `settings.conf`. `@container-host` is detected by `start_gateway.py` on any host where pasta is present (WSL or plain Linux); `@wsl-host` is detected only under WSL (`is_wsl()` checks the kernel release for `microsoft`), and on plain Linux it is skipped unless `WSL_HOST_IP` is set explicitly. The last three are detected by `start_gateway.py` when not set.
+- Container host (where podman runs): `169.254.1.2`, the address pasta maps to it. Sandboxes see it as `198.18.0.2` and reach it by the names `host.containers.internal` / `host.docker.internal` (see Local host access).
+- WSL host (the Windows machine hosting WSL): the WSL default gateway in WSL2 NAT mode (for example `172.20.192.1`). Sandboxes reach it by `<hostname>.local`, for example `openet-pc.local` (see Local host access).
+Network constants (`WG_LISTEN_PORT`, `SANDBOX_NET_PREFIX`, `WG6_SUBNET`, `WG6_GATEWAY_IP`) are in `paths.env`. User-tunable settings (`SINGBOX_DNS_SERVER`, `CONTAINER_HOST_IP`, `WSL_HOST_IP`, `WSL_HOST_NAME`) are in `settings.conf`. `@container-host` is detected by `start_gateway.py` on any host where pasta is present (WSL or plain Linux); `@wsl-host` is detected only under WSL (`is_wsl()` checks the kernel release for `microsoft`), and on plain Linux it is skipped unless `WSL_HOST_IP` is set explicitly. The last three are detected by `start_gateway.py` when not set.
 
 # Network Policy
 The network policy uses two files: `allowed_domains.conf` and `allowed_ips.conf`.
@@ -228,12 +229,12 @@ example.com:443
 [2001:db8::/32]:80-443
 
 # WSL host:port-spec
-# only used when agent-sandbox runs on WSL. Lets the agent container reach services on the WSL host (Windows)
+# only used when agent-sandbox runs on WSL. Lets the sandbox container reach services on the WSL host (Windows)
 # @wsl-host is dynamically translated at runtime
 @wsl-host:8080
 
 # Container host:port-spec
-# the host running the container (podman host). Lets the agent container reach services on it
+# the host running the container (podman host). Lets the sandbox container reach services on it
 # @container-host is dynamically translated at runtime
 @container-host:11434
 
@@ -257,14 +258,14 @@ The controller watches these folders and reloads at once.
 The baseline categories are the rules of the Docker sbx "balanced" preset (`sbx_policy.txt`)
 
 ## Allowlist merge
-Each agent's effective policy is the union of the global allowlist and the per-project allowlist. The merge is union.
+Each sandbox's effective policy is the union of the global allowlist and the per-project allowlist. The merge is union.
 > [!NOTE]
 > The more permissive rule will take effect as it encompasses the less permissive rule
 
 
 - **`helper_scripts/merge_allowlist.py`** — sing-box-agnostic merge logic. Parsers (domain via `idna`+`validators`, IP/CIDR via stdlib `ipaddress`, port specs), source-tagged loaders, `union_port_maps`/`merge_domain_sets`/`merge_ip_port_maps`, `normalize_ip_entries` (collapse same-port-set CIDRs only — no precedence), conflict detection, `coverage_bounds` (groups overlapping rules for display), and `merge() → MergedResult` (merged maps + source-tagged original rules + bounds). The source-tagged originals + bounds are retained for accounting, since the merged maps discard source.
-- **`egress/sing-box/scripts/singbox_loader.py`** — sing-box-specific formatting only: turns a `MergedResult` into the `all_rules` structure and writes `runtime/rules/agent-allow.json` (the combined rule set sing-box watches) and the human-readable `merged/<project-id>/` inspection files. Other enforcement stacks would get their own loader.
-- **`egress/gateway/scripts/controller.py`** — the daemon. It runs WireGuard/sing-box/nftables and `watchdog`-watches the allowlist dirs; on change it calls `merge_allowlist.merge()` then `singbox_loader` to regenerate `agent-allow.json` + `merged/`, and sing-box reloads automatically. No merge or sing-box-formatting logic lives in `controller.py` itself.
+- **`egress/sing-box/scripts/singbox_loader.py`** — sing-box-specific formatting only: turns a `MergedResult` into the `all_rules` structure and writes `runtime/rules/sandbox-allow.json` (the combined rule set sing-box watches) and the human-readable `merged/<project-id>/` inspection files. Other enforcement stacks would get their own loader.
+- **`egress/gateway/scripts/controller.py`** — the daemon. It runs WireGuard/sing-box/nftables and `watchdog`-watches the allowlist dirs; on change it calls `merge_allowlist.merge()` then `singbox_loader` to regenerate `sandbox-allow.json` + `merged/`, and sing-box reloads automatically. No merge or sing-box-formatting logic lives in `controller.py` itself.
 - **`helper_scripts/merge_allowlist.py`** — a thin CLI over `merge_allowlist` that writes one JSON output (merged maps + source-tagged originals + bounds). The TUI runs this as a subprocess and parses the JSON as its single source of truth.
 
 The build (`image_build/egress/build.sh`) copies `gateway/scripts`, `sing-box/scripts`, and `wireguard/scripts` as **flat files** into `/opt/gateway/scripts/` in the image, and also copies `helper_scripts/merge_allowlist.py` in flat (it lives outside `egress/`), so `controller.py` imports `merge_allowlist` and `singbox_loader` as flat siblings there.
@@ -278,48 +279,48 @@ global_rules/ + project_rules/   (source, human-authored)
     merge_allowlist.merge()                 (pure union; retains source-tagged originals + bounds)
         │
         ▼
-    singbox_loader                         (formats for sing-box; writes merged/ + agent-allow.json)
+    singbox_loader                         (formats for sing-box; writes merged/ + sandbox-allow.json)
     merged/<project-id>/                   (combined, human-readable — output only)
     runtime/config.json                    (static — written once at startup)
-    runtime/rules/agent-allow.json         (combined rule set — all instances)
+    runtime/rules/sandbox-allow.json       (combined rule set — all sandboxes)
         │
         ▼
     sing-box TUN                           (reads config, reloads rule set on change)
     enforcement                            (source IP → project policy → allow/reject)
 ```
 `controller.py` orchestrates: watch → `merge_allowlist.merge()` → `singbox_loader` → sing-box reloads.
-`merge_allowlist.py` (the CLI) and the TUI call `merge_allowlist` directly for the merged view; neither touches `agent-allow.json`.
+`merge_allowlist.py` (the CLI) and the TUI call `merge_allowlist` directly for the merged view; neither touches `sandbox-allow.json`.
 
-The `merged/` directory is output only — nothing reads from it. The sing-box main config is static. It references a single combined rule set file (`agent-allow.json`) that contains all instances' allow rules with `source_ip_cidr` to scope each rule to its instance. When the combined rule set changes, sing-box reloads it automatically. No sing-box restart is needed for policy changes or new instances.
+The `merged/` directory is output only — nothing reads from it. The sing-box main config is static. It references a single combined rule set file (`sandbox-allow.json`) that contains all sandboxes' allow rules with `source_ip_cidr` to scope each rule to its sandbox. When the combined rule set changes, sing-box reloads it automatically. No sing-box restart is needed for policy changes or new sandboxes.
 
 Step by step:
 1. `image_build/egress/build.sh`
     - Builds the gateway image and creates the gateway WireGuard keypair in `egress/wireguard/keys/gateway.key` and , `egress/wireguard/keys/gateway.pub`
 2. `egress/gateway/start_gateway.py` 
-    - Starts the gateway container, joining the default podman network and any existing agent networks. It creates an empty `egress/gateway/agents.json` if none exists. The gateway entry point validates prerequisites and starts `controller.py`.
+    - Starts the gateway container, joining the default podman network and the existing network (`net_name`) of each sandbox in `sandboxes.json`. It creates an empty `egress/gateway/sandboxes.json` if none exists, and refuses to start while the old `agents.json` / `instances/` are still there (run `egress/migrate_agent_to_sandbox.py`). The gateway entry point validates prerequisites and starts `controller.py`.
 3. `controller.py` 
-    - Starts `boringtun-cli` to create the `wg0` interface, then configures WireGuard with any registered peers. If no agents are registered yet, WireGuard starts with zero peers and sing-box starts with an empty rule set (default deny).
+    - Starts `boringtun-cli` to create the `wg0` interface, then configures WireGuard with any registered peers. If no sandboxes are registered yet, WireGuard starts with zero peers and sing-box starts with an empty rule set (default deny).
 4. `agent_sandbox_start.py`
-    - Generates a random 3-character hex instance ID (E.g. `a42`), checked against existing instances to avoid collisions.
-    - Ceates a WireGuard keypair in `egress/gateway/instances/<instance-id>/` and registers the instance in `agents.json` with both `id` (instance) and `project` (directory path)
-    - Creates an isolated podman network (`agent-net-N`) and connects the gateway container to it. The container is named `<project>-<harness>-<instance-id>` and starts with a WireGuard tunnel configured. A `--cidfile` inside the instance. Directory tracks the container's podman ID.
-  5. `controller.py` polls `agents.json` every 2 seconds and detects the new instance. It hot-adds the WireGuard peer and regenerates the combined rule set.
-  6. For each project with at least one instance, `controller.py` calls `merge_allowlist.merge(baseline, project)` — the pure union of `network_rules/global_rules/*` and `network_rules/project_rules/<project-id>/*`.
-  7. `singbox_loader` writes the merged result to `merged/<project-id>/*` (inspection) and generates the combined rule set with `source_ip_cidr` per instance.
-  8. `controller.py` watches `global_rules/` and `project_rules/` for changes (inotify via watchdog). When a source file changes, it re-merges via `merge_allowlist`, updates `merged/` + `agent-allow.json` via `singbox_loader`. Sing-box reloads it automatically.
-10. When the agent container exits (`--rm`), `agent_sandbox_start` performs cleanup and removes the instance from `agents.json` and deletes the instance directory. The cidfile is also removed by podman's `--rm`. If the process is killed before cleanup runs, run `egress/gc_instances.py` to remove stale instances (see Instance lifecycle and garbage collection).
+    - Generates a random 3-character hex sandbox ID (E.g. `a42`) and reserves it by creating `egress/gateway/sandboxes/<sandbox-id>/` (mkdir fails on a collision, so another id is tried).
+    - Creates a WireGuard keypair in `egress/gateway/sandboxes/<sandbox-id>/` and registers the sandbox in `sandboxes.json` with `id` (sandbox), `project` (directory path) and `net_name`
+    - Creates an isolated podman network (`sandbox-net-<sandbox-id>`) and connects the gateway container to it. The container is named `<project>-<harness>-<sandbox-id>` and starts with a WireGuard tunnel configured. A `--cidfile` inside the sandbox directory tracks the container's podman ID.
+  5. `controller.py` polls `sandboxes.json` every 2 seconds and detects the new sandbox. It hot-adds the WireGuard peer and regenerates the combined rule set.
+  6. For each project with at least one sandbox, `controller.py` calls `merge_allowlist.merge(baseline, project)` — the pure union of `network_rules/global_rules/*` and `network_rules/project_rules/<project-id>/*`.
+  7. `singbox_loader` writes the merged result to `merged/<project-id>/*` (inspection) and generates the combined rule set with `source_ip_cidr` per sandbox.
+  8. `controller.py` watches `global_rules/` and `project_rules/` for changes (inotify via watchdog). When a source file changes, it re-merges via `merge_allowlist`, updates `merged/` + `sandbox-allow.json` via `singbox_loader`. Sing-box reloads it automatically.
+10. When the sandbox container exits (`--rm`), `agent_sandbox_start` performs cleanup: it removes the sandbox's network, removes the sandbox from `sandboxes.json` and deletes the sandbox directory. The cidfile is also removed by podman's `--rm`. If the process is killed before cleanup runs, run `egress/gc_sandboxes.py` to remove stale sandboxes (see Sandbox lifecycle and garbage collection).
 To dynamically add rules, edit the files in `project_rules/<project-id>/` on the host.
 
 ## Enforcement responsibilities
 ### Sing-box (TUN mode)
 - Single TUN inbound capturing all tunnel traffic (IPv4 and IPv6).
 - SNI/Host header sniffing for domain identification.
-- Single combined rule set with source_ip_cidr per instance.
-- Domain rules and IP rules scoped by instance source address.
+- Single combined rule set with source_ip_cidr per sandbox.
+- Domain rules and IP rules scoped by sandbox source address.
 - Independent destination-port restrictions.
 - Default-deny routing (reject all unmatched).
-- Runtime reload of local rule-set file (`agent-allow.json`).
-- Static main config (no restart needed for policy or agent changes).
+- Runtime reload of local rule-set file (`sandbox-allow.json`).
+- Static main config (no restart needed for policy or sandbox changes).
 - DNS forwarding to configurable upstream (default tls://1.1.1.1). sing-box must be the DNS resolver because it uses DNS query interception to map resolved IPs back to domains for SNI-based rule matching. Set `SINGBOX_DNS_SERVER` in `settings.conf` to forward queries to the host's resolver for VPN DNS zones.
 
 ### Nftables
@@ -328,30 +329,30 @@ To dynamically add rules, edit the files in `project_rules/<project-id>/` on the
 - Permit established traffic and loopback.
 - Forward chain allows wg0 traffic (for TUN processing).
 - Default-deny forwarded traffic from other sources.
-- Output chain blocks new connections into the tunnel (`oifname "wg0" ct state new drop`). This prevents sing-box from originating connections to agent WireGuard IPs.
+- Output chain blocks new connections into the tunnel (`oifname "wg0" ct state new drop`). This prevents sing-box from originating connections to sandbox WireGuard IPs.
 
-### Agent Isolation
-Each agent runs on its own isolated podman network (`agent-net-N`, created with `--internal`). `--internal` means the network has no route to the outside. The egress gateway joins every agent network, so the agent can reach the internet only through it.
+### Sandbox Isolation
+Each sandbox runs on its own isolated podman network (`sandbox-net-<id>`, created with `--internal`). `--internal` means the network has no route to the outside. The egress gateway joins every sandbox network, so the sandbox can reach the internet only through it.
 
-The nftables output rule (`oifname "wg0" ct state new drop`) provides defense in depth: even if the gateway routes a packet from one agent's WireGuard IP toward another, the output chain drops it.
+The nftables output rule (`oifname "wg0" ct state new drop`) provides defense in depth: even if the gateway routes a packet from one sandbox's WireGuard IP toward another, the output chain drops it.
 
 ### WireGuard
-- Cryptographic instance identity via keypairs. Each container launch generates a fresh keypair (no key reuse between runs).
-- Each instance has a unique tunnel IP (10.100.0.N).
-- All instance traffic routed through the tunnel.
+- Cryptographic sandbox identity via keypairs. Each container launch generates a fresh keypair (no key reuse between runs).
+- Each sandbox has a unique tunnel IP (10.100.0.N).
+- All sandbox traffic routed through the tunnel.
 - No proxy env vars; transparent interception of all protocols.
-- Both agent and gateway use `boringtun-cli` (userspace) because Rootless podman cannot use the kernel WireGuard module.
+- Both sandbox and gateway use `boringtun-cli` (userspace) because Rootless podman cannot use the kernel WireGuard module.
 
 ### Policy controller (`controller.py`, the daemon)
 - Starts `boringtun-cli` and waits for the wg0 interface.
 - Configures WireGuard peers on startup.
-- Orchestrates the merge: on change, calls `merge_allowlist.merge(baseline, project)` (pure union, with conflict warnings) then `singbox_loader` to format for sing-box. Instances of the same project share one compiled policy.
+- Orchestrates the merge: on change, calls `merge_allowlist.merge(baseline, project)` (pure union, with conflict warnings) then `singbox_loader` to format for sing-box. Sandboxes of the same project share one compiled policy.
 - `merge_allowlist` validates domains, IPs, CIDRs and ports (`idna`+`validators` for domains, stdlib `ipaddress` for IPs/CIDRs); a stdlib fallback keeps it host-runnable without the libraries.
 - `singbox_loader` writes combined human-readable output to `merged/` for inspection, generates the sing-box TUN-mode config with `source_ip_cidr` routing, and the local rule sets in `runtime/`.
 - Writes generated files atomically (`merged/` and `config.json` via rename); the combined rule set is overwritten in place, because sing-box reloads an in-place write but not a renamed file.
 - Watches source allowlist files for changes (inotify).
-- Polls `agents.json` every 2 seconds for new instances.
-- Hot-adds WireGuard peers and regenerates rules for new instances.
+- Polls `sandboxes.json` every 2 seconds for new sandboxes.
+- Hot-adds WireGuard peers and regenerates rules for new sandboxes.
 - Monitors both sing-box and `boringtun-cli` processes.
 - Logs successful and rejected policy updates.
 
@@ -359,89 +360,90 @@ The nftables output rule (`oifname "wg0" ct state new drop`) provides defense in
 When an allowlist changes:
 1. Controller detects the change (inotify, with 0.5s debounce).
 2. Controller validates the complete policy.
-3. Controller regenerates the combined rule set (`agent-allow.json`).
+3. Controller regenerates the combined rule set (`sandbox-allow.json`).
 4. Controller overwrites the combined rule set in place. Sing-box reloads an in-place write, not a renamed file).
 5. sing-box automatically reloads the rule set.
 6. Controller records the update.
 
 Invalid policies do not replace the last valid policy.
 
-### Adding instances at runtime
-The controller polls `agents.json` every 2 seconds. When it detects a new instance, it does the following
+### Adding sandboxes at runtime
+The controller polls `sandboxes.json` every 2 seconds. When it detects a new sandbox, it does the following
 1. Controller hot-adds the WireGuard peer (`wg set wg0 peer ...`).
 2. Controller creates the project allowlist directory if it is missing. No new watch is needed: the controller watches the whole `project_rules/` directory (recursively) from the start, so a project directory that is removed and created again is still seen.
-3. Controller regenerates the combined rule set with the new instance's rules.
+3. Controller regenerates the combined rule set with the new sandbox's rules.
 4. sing-box reloads the rule set automatically.
 
-No sing-box restart or gateway restart is needed. The main config is static — the single combined rule set file contains all instances' rules scoped by `source_ip_cidr`.
+No sing-box restart or gateway restart is needed. The main config is static — the single combined rule set file contains all sandboxes' rules scoped by `source_ip_cidr`.
 
-The agent start script also connects the gateway container to the new instance's isolated network via `podman network connect`. If the gateway is not running, it joins the network on next start.
+The start script also connects the gateway container to the new sandbox's isolated network via `podman network connect`. If the gateway is not running, it joins the network on next start.
 
 ## Security boundaries
-- Both agent and gateway containers run rootless (no sudo anywhere).
-- Agent containers get NET_ADMIN for WireGuard interface setup.
+- Both sandbox and gateway containers run rootless (no sudo anywhere).
+- Sandbox containers get NET_ADMIN for WireGuard interface setup.
 - Gateway container gets NET_ADMIN only.
 - Agent-controlled project directories cannot modify gateway policy.
 - Baseline and project allowlists are mounted read-only inside the gateway.
 - WireGuard keys directory is mounted read-only inside the gateway.
 - Merged policies, runtime-generated files and logs are mounted separately.
-- Each instance has a separate WireGuard keypair and tunnel address. Instances of the same project share the project's allowlists.
-- Instances cannot reach each other (structural isolation via separate networks — see Agent isolation), even when they belong to the same project.
-- Instance traffic is cryptographically identified (WireGuard keypair).
+- Each sandbox has a separate WireGuard keypair and tunnel address. Sandboxes of the same project share the project's allowlists.
+- Sandboxes cannot reach each other (structural isolation via separate networks — see Sandbox isolation), even when they belong to the same project.
+- Sandbox traffic is cryptographically identified (WireGuard keypair).
 
 ### Tunnel escape prevention
 In the isolated network design, tunnel escape is structurally impossible. There is no alternative route for traffic to take.
 
-The agent container's only network interface (besides loopback) is on its isolated podman network (agent-net-N). This network is created with `--internal`, which means it has no gateway to external networks. The only host reachable from the agent is the gateway container at `10.90.N.254`.
+The sandbox container's only network interface (besides loopback) is on its isolated podman network (sandbox-net-<id>). This network is created with `--internal`, which means it has no gateway to external networks. The only host reachable from the sandbox is the gateway container at `10.90.N.254`.
 
-If `boringtun` crashes and the `wg0` TUN device disappears, the routes via `wg0` are removed. The agent is left with only the isolated network interface. Traffic to any destination outside `10.90.N.0/24` has no route and is dropped by the kernel.
+If `boringtun` crashes and the `wg0` TUN device disappears, the routes via `wg0` are removed. The sandbox is left with only the isolated network interface. Traffic to any destination outside `10.90.N.0/24` has no route and is dropped by the kernel.
 
 Contrast with the pasta networking model where `boringtun` crash would expose the pasta default route to the internet. The isolated network has no such fallback route.
 
-No iptables rules are needed in the agent container to prevent escape. The network topology itself prevents it.
+No iptables rules are needed in the sandbox container to prevent escape. The network topology itself prevents it.
 
 ## Networking model
-Both the agent and gateway containers run rootless under the same user. This allows them to share podman networks.
+Both the sandbox and gateway containers run rootless under the same user. This allows them to share podman networks.
 ```
-Agent (rootless, agent-net-N)       Gateway (rootless, multi-network)
+Sandbox (rootless, sandbox-net-<id>) Gateway (rootless, multi-network)
 boringtun-cli ─ UDP ─► 10.90.N.254:51820 ─► boringtun-cli (wg0)
                        (gateway's IP on
-                        the agent's network)
+                        the sandbox's network)
 ```
 
-Each agent has its own isolated network:
+Each sandbox has its own isolated network:
 ```
-agent-net-2 (10.90.2.0/24, --internal)
-├── agent container: 10.90.2.2
+sandbox-net-a42 (10.90.2.0/24, --internal)
+├── sandbox container: 10.90.2.2
 └── gateway container: 10.90.2.254
 
-agent-net-3 (10.90.3.0/24, --internal)
-├── agent container: 10.90.3.2
+sandbox-net-7f1 (10.90.3.0/24, --internal)
+├── sandbox container: 10.90.3.2
 └── gateway container: 10.90.3.254
 
-(no route between agent-net-2 and agent-net-3)
+(no route between sandbox-net-a42 and sandbox-net-7f1)
 ```
 
-- Each agent network is created with `podman network create --internal`.   The `--internal` flag prevents external connectivity.
-- The gateway container joins every agent network via  `podman network connect` (hot-add) or `--network` at start.
-- The agent's WireGuard config uses  `Endpoint = 10.90.N.254:51820` (the gateway's IP on that agent's isolated network).
+- Each sandbox network is created with `podman network create --internal`.   The `--internal` flag prevents external connectivity.
+- The gateway container joins every sandbox network via  `podman network connect` (hot-add) or `--network` at start.
+- The sandbox's WireGuard config uses  `Endpoint = 10.90.N.254:51820` (the gateway's IP on that sandbox's isolated network).
+- The network is removed when the sandbox exits (`cleanup_sandbox`: the gateway is disconnected first, never `podman network rm -f`).
 - No pasta, no `host.containers.internal`, no host port publishing.
 
-The WireGuard UDP packets from the agent travel over the isolated podman network to the gateway. `boringtun-cli` on the gateway side decrypts them and hands them to the wg0 interface. sing-box's TUN captures all traffic from wg0 and enforces per-agent policies based on the source WireGuard IP.
+The WireGuard UDP packets from the sandbox travel over the isolated podman network to the gateway. `boringtun-cli` on the gateway side decrypts them and hands them to the wg0 interface. sing-box's TUN captures all traffic from wg0 and enforces per-sandbox policies based on the source WireGuard IP.
 
 This provides transparent interception of ALL protocols — HTTP, HTTPS, SSH, DNS, WebSocket, gRPC, raw TCP, UDP — without relying on proxy environment variables.
 
-## Agent container WireGuard setup
-The agent container uses `boringtun-cli` (Cloudflare's userspace WireGuard implementation) because rootless podman cannot use the kernel WireGuard module. The setup flow:
+## Sandbox container WireGuard setup
+The sandbox container uses `boringtun-cli` (Cloudflare's userspace WireGuard implementation) because rootless podman cannot use the kernel WireGuard module. The setup flow:
 
-1. Agent-sandbox-start generates a random instance ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the instance in `agents.json`. It creates an isolated podman network (`agent-net-N`) and connects the gateway to it if the gateway is running.
-2. Agent-sandbox-start passes `--network agent-net-N:ip=10.90.N.2`, `--device /dev/net/tun`, `--cap-add NET_ADMIN`, `--no-hosts`, and the WireGuard config to the agent container. The container is named `<project>-<harness>-<instance-id>`.
-3. The container mounts the instance's WireGuard config at `/etc/wireguard/wg0.conf`.
-4. The entrypoint (running as root inside the user namespace) runs `agent_wg_up` (built into the agent base image). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
-5. agent_wg_up starts `boringtun-cli`, which creates a userspace TUN
+1. Agent-sandbox-start generates a random sandbox ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the sandbox in `sandboxes.json`. It creates an isolated podman network (`sandbox-net-<sandbox-id>`) and connects the gateway to it if the gateway is running.
+2. Agent-sandbox-start passes `--network sandbox-net-<sandbox-id>:ip=10.90.N.2`, `--device /dev/net/tun`, `--cap-add NET_ADMIN`, `--no-hosts`, and the WireGuard config to the sandbox container. The container is named `<project>-<harness>-<sandbox-id>`.
+3. The container mounts the sandbox's WireGuard config at `/etc/wireguard/wg0.conf`.
+4. The entrypoint (running as root inside the user namespace) runs `sandbox_wg_up` (built into the sandbox-base image; images built before the rename have it as `agent_wg_up`, which the start script falls back to). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
+5. sandbox_wg_up starts `boringtun-cli`, which creates a userspace TUN
    device and establishes the WireGuard tunnel to the gateway at
    10.90.N.254:51820.
-6. agent_wg_up sets the default route through wg0, writes the DNS
+6. sandbox_wg_up sets the default route through wg0, writes the DNS
    servers from `wg0.conf` (the gateway's tunnel addresses, 10.100.0.1
    and fd10:100::1 with --ipv6) to `/etc/resolv.conf`, and writes a
    loopback-only `/etc/hosts`.
@@ -450,47 +452,52 @@ The agent container uses `boringtun-cli` (Cloudflare's userspace WireGuard imple
    as root inside the container and an unprivileged process cannot
    signal a root process).
 
-No iptables rules are needed in the agent container. The isolated
+No iptables rules are needed in the sandbox container. The isolated
 network provides structural tunnel-escape prevention (see Security boundaries).
 
-### Agent network lockdown
+### Sandbox network lockdown
 
-agent_sandbox_start creates each agent network with
+agent_sandbox_start creates each sandbox network with
 `podman network create --internal --disable-dns`:
 
 - `--internal`: the network has no route out. The only members are
-  the agent (10.90.N.2), the gateway (10.90.N.254) and podman's
+  the sandbox (10.90.N.2), the gateway (10.90.N.254) and podman's
   bridge (10.90.N.1).
 - `--disable-dns`: podman runs no DNS server (aardvark-dns) on the
   network. Without it, 10.90.N.1:53 answers container names such as
   `egress-gateway`, a second resolver next to the gateway.
 
-agent_sandbox_start refuses to use an existing agent network that lacks
-either option and tells the user to remove it.
+`ensure_sandbox_network` reuses an existing network of the same name only
+if it has both options and the expected subnet; otherwise it removes it
+(if no container but the gateway uses it) and creates it again, or stops
+and tells the user to remove it. A stale `sandbox-net-*` or `agent-net-*`
+network on the same subnet (left by a sandbox that did not clean up) is
+removed the same way first, because podman refuses a subnet in use; any
+other network on that subnet is an error.
 
 Why traffic cannot avoid the tunnel (checked by
-`network_rule_tests/agent_tunnel_bypass_test.py`):
+`network_rule_tests/sandbox_tunnel_bypass_test.py`):
 
-- The default route is wg0. The only other route is the agent's own /24 on eth0, which leads nowhere outside the network.
+- The default route is wg0. The only other route is the sandbox's own /24 on eth0, which leads nowhere outside the network.
 - The agent process runs as the host user (setpriv) without NET_ADMIN or NET_RAW in effect. It cannot change routes, take wg0 down, or bind a socket to eth0 (SO_BINDTODEVICE).
 - On eth0, the bridge refuses connections, the bridge has no DNS
-  server, and the gateway does not answer on its agent-network
+  server, and the gateway does not answer on its sandbox-network
   address.
 - 169.254.1.2 (pasta's WSL host address) has no route except
   through the tunnel, and sing-box drops it there (see Local host access).
 
-By default the agent always starts with WireGuard configured.
+By default the sandbox always starts with WireGuard configured.
 If the gateway is not running, the tunnel has no peer to connect
-to, so the agent has no internet access. When the gateway starts,
-the tunnel connects via PersistentKeepalive and the agent gains
+to, so the sandbox has no internet access. When the gateway starts,
+the tunnel connects via PersistentKeepalive and the sandbox gains
 filtered network access.
 
 ### Bypass mode: --bypass-egress
 
 `--bypass-egress` is an `agent_sandbox_start.py` option, not a podman option.
-The egress gateway is not used at all: no agent network, no WireGuard tunnel,
-no entry in `agents.json`, no allowlist. The agent uses plain podman networking
-(pasta) and connects directly: agent → pasta → WSL → Windows → internet.
+The egress gateway is not used at all: no sandbox network, no WireGuard tunnel,
+no entry in `sandboxes.json`, no allowlist. The sandbox uses plain podman networking
+(pasta) and connects directly: sandbox → pasta → WSL → Windows → internet.
 
 The container runs with `--network pasta:--no-map-gw` and podman's
 own `/etc/hosts`:
@@ -507,7 +514,7 @@ ports.
 
 Tested 2026-11-10 (`network_rule_tests/`bypass_egress_check.sh):
 
-| From a --bypass-egress agent | Result |
+| From a --bypass-egress sandbox | Result |
 |---|---|
 | Container-host service on 0.0.0.0 via `host.containers.internal` | reachable |
 | Container-host service on 127.0.0.1 via `host.containers.internal` | refused |
@@ -515,22 +522,22 @@ Tested 2026-11-10 (`network_rule_tests/`bypass_egress_check.sh):
 | WSL host (Windows) 172.20.192.1:8080 | reachable |
 | Internet (github.com:443) | reachable |
 
-`--no-map-gw` cannot be used on the normal agent: a container has one
-network mode, and podman refuses to combine pasta with the agent's
+`--no-map-gw` cannot be used on the normal sandbox: a container has one
+network mode, and podman refuses to combine pasta with the sandbox's
 bridge network ("selected mode pasta conflicts with bridge"). The
-normal agent does not need it: its network is --internal and pasta
+normal sandbox does not need it: its network is --internal and pasta
 is not involved.
 
-### Agent `/etc/hosts` (--no-hosts)
+### Sandbox `/etc/hosts` (--no-hosts)
 
-Every agent container that uses the gateway runs with `--no-hosts`.
+Every sandbox container that uses the gateway runs with `--no-hosts`.
 Without it, podman
 writes an `/etc/hosts` with `host.containers.internal` and
 `host.docker.internal` → 169.254.1.2. `/etc/hosts` is read before DNS,
-and agents cannot use 169.254.1.2 directly (see Local host access).
+and sandboxes cannot use 169.254.1.2 directly (see Local host access).
 
 The Pi image has no `/etc/hosts` of its own, so with the gateway
-agent_wg_up writes one with only the loopback names (`localhost`,
+sandbox_wg_up writes one with only the loopback names (`localhost`,
 `ip6-localhost`). All other names come from the gateway's DNS. With
 --bypass-egress the container keeps podman's `/etc/hosts`
 (`host.containers.internal`, `host.docker.internal`); `<hostname>.local`
@@ -538,13 +545,13 @@ is not provided.
 
 ## IPv6 support
 
-By default, IPv6 is disabled inside agent containers via the sysctl
-`net.ipv6.conf.all.disable_ipv6=1`. This prevents agents from using
+By default, IPv6 is disabled inside sandbox containers via the sysctl
+`net.ipv6.conf.all.disable_ipv6=1`. This prevents sandboxes from using
 IPv6 to bypass the tunnel.
 
 The `--ipv6` flag to agent_sandbox_start enables IPv6:
 
-1. The agent gets an IPv6 tunnel address (fd10:100::N/128) in
+1. The sandbox gets an IPv6 tunnel address (fd10:100::N/128) in
    addition to its IPv4 address (10.100.0.N/32).
 2. The WireGuard config sets AllowedIPs to `0.0.0.0/0, ::/0`,
    routing both IPv4 and IPv6 through the tunnel.
@@ -552,7 +559,7 @@ The `--ipv6` flag to agent_sandbox_start enables IPv6:
 
 When the host kernel has IPv6, the gateway enables it on wg0
 (fd10:100::1/64) and on the sing-box TUN (fd19::1/126) without
-needing any agent's `--ipv6` flag. This is harmless when no agent
+needing any sandbox's `--ipv6` flag. This is harmless when no sandbox
 uses IPv6. On a host without IPv6 the gateway runs IPv4 only.
 
 Policy evaluation is the same for both protocols:
@@ -562,22 +569,22 @@ Policy evaluation is the same for both protocols:
 - IPv6 traffic to a literal IPv6 address uses the IP allowlist.
   IPv6 entries in `allowed_ips.conf` use bracket notation:
   `[2001:db8::1]:443` or `[2001:db8::/32]:80-443`.
-- The combined rule set includes both the agent's IPv4 and IPv6
+- The combined rule set includes both the sandbox's IPv4 and IPv6
   source addresses in source_ip_cidr, so the same rules apply
-  regardless of which protocol the agent uses.
+  regardless of which protocol the sandbox uses.
 - The nftables rules use `inet` family (covers both IPv4 and IPv6).
 
 ## DNS resolve flow
-The agent's `wg0.conf` contains `AllowedIPs = 0.0.0.0/0` (and `::/0` when IPv6 is enabled). 
-`agent_wg_up` reads this setting and sets the default route to point through the WireGuard interface (`ip route replace default dev wg0`). All traffic enters the tunnel.
+The sandbox's `wg0.conf` contains `AllowedIPs = 0.0.0.0/0` (and `::/0` when IPv6 is enabled). 
+`sandbox_wg_up` reads this setting and sets the default route to point through the WireGuard interface (`ip route replace default dev wg0`). All traffic enters the tunnel.
 
 The only exception is the WireGuard UDP packets themselves (to the gateway endpoint at 10.90.N.254:51820). No `fwmark` rule is needed: the isolated network's more-specific route to 10.90.N.254 keeps the endpoint reachable outside the tunnel, so a plain default route via wg0 is enough.
 
 ### DNS interception by sing-box
-Sing-box must be the DNS resolver for all agent traffic. It intercepts DNS queries, resolves them, and maps the resolved IPs back to the original domain names. Without this interception, sing-box only sees raw IPs and cannot apply domain allowlists.
+Sing-box must be the DNS resolver for all sandbox traffic. It intercepts DNS queries, resolves them, and maps the resolved IPs back to the original domain names. Without this interception, sing-box only sees raw IPs and cannot apply domain allowlists.
 
 ```
-Agent container                    Gateway container
+Sandbox container                  Gateway container
 /etc/resolv.conf                   sing-box dns-in (10.100.0.1:53)
   nameserver 10.100.0.1            sing-box TUN (sniff: true)
        │
@@ -600,9 +607,9 @@ Agent container                    Gateway container
      upstream resolver
        │ answer
        ▼
-     sing-box caches domain → IP mapping, returns answer to agent
+     sing-box caches domain → IP mapping, returns answer to sandbox
        │
-       │ agent connects to the resolved IP
+       │ sandbox connects to the resolved IP
        ▼
      sing-box sniffs TLS ClientHello → reads SNI
      matches domain against combined rule set (source_ip_cidr + domain)
@@ -611,7 +618,7 @@ Agent container                    Gateway container
        └─ no match → reject
 ```
 
-The agent's nameserver is the gateway's tunnel address (the `DNS` line in `wg0.conf`, written by `agent_sandbox_start.py`). Traffic addressed to the gateway itself is delivered locally and does not pass through the TUN, so sing-box has a separate `direct` inbound (`dns-in`, and `dns-in-v6` with IPv6) listening on port 53 of the tunnel addresses. Binding port 53 needs `NET_BIND_SERVICE`, which `start_gateway.py` adds.
+The sandbox's nameserver is the gateway's tunnel address (the `DNS` line in `wg0.conf`, written by `agent_sandbox_start.py`). Traffic addressed to the gateway itself is delivered locally and does not pass through the TUN, so sing-box has a separate `direct` inbound (`dns-in`, and `dns-in-v6` with IPv6) listening on port 53 of the tunnel addresses. Binding port 53 needs `NET_BIND_SERVICE`, which `start_gateway.py` adds.
 
 A query sent to any other address still goes through the tunnel and the TUN, where sniffing detects DNS and hijack-dns answers it. Both paths end in the same DNS module and upstream. The agent cannot  each a real outside resolver over plain DNS.
 
@@ -626,16 +633,16 @@ Sing-box enforces at two layers: DNS interception and SNI sniffing on connection
 ### DNS upstream configuration
 The upstream DNS server is configurable via `SINGBOX_DNS_SERVER` in `settings.conf`. The default is `tls://1.1.1.1` (Cloudflare DoT).
 
-To use the host's DNS resolver (for example, to resolve domains exposed through a VPN), set `SINGBOX_DNS_SERVER` to the host's resolver address. The gateway reaches the host's resolver via the default podman network (the gateway joins both the default podman network and the agent isolated networks). For rootless podman, the host resolver is typically reachable at the podman bridge gateway IP (e.g., `udp://10.88.0.1:53`).
+To use the host's DNS resolver (for example, to resolve domains exposed through a VPN), set `SINGBOX_DNS_SERVER` to the host's resolver address. The gateway reaches the host's resolver via the default podman network (the gateway joins both the default podman network and the sandbox isolated networks). For rootless podman, the host resolver is typically reachable at the podman bridge gateway IP (e.g., `udp://10.88.0.1:53`).
 
 ## Local host access (Container host and WSL host)
-Agents can reach services on two local hosts. Access is opt-in per port through the IP allowlist. Names come only from the gateway's DNS.
+Sandboxes can reach services on two local hosts. Access is opt-in per port through the IP allowlist. Names come only from the gateway's DNS.
 
-| Name in the agent                                  | Host                         | Agent sees   | Real address | Allowlist keyword      |
+| Name in the sandbox                                | Host                         | Sandbox sees | Real address | Allowlist keyword      |
 | -------------------------------------------------- | ---------------------------- | ------------ | ------------ | ---------------------- |
 | `host.containers.internal`, `host.docker.internal` | Container host (podman host) | 198.18.0.2   | 169.254.1.2  | `@container-host:<port>` |
 | `<hostname>.local`, e.g. `openet-pc.local`         | WSL host (Windows)           | 172.20.192.1 | 172.20.192.1 | `@wsl-host:<port>`     |
-| `localhost`                                        | the agent itself             | 127.0.0.1    |              | (not routed)           |
+| `localhost`                                        | the sandbox itself           | 127.0.0.1    |              | (not routed)           |
 
 The container names keep their usual meaning: `host.*.internal` is the machine that runs the containers. The WSL host (Windows) gets its own mDNS name, the one WSL itself uses for it.
 
@@ -646,10 +653,10 @@ start_gateway.py detects the platform (`is_wsl()` checks `/proc/sys/kernel/osrel
 - Container host (the box running podman; on plain Linux this is the Linux host itself): 169.254.1.2, the address pasta (podman's rootless network) maps to it, detected when pasta is present. A service on it must listen on 0.0.0.0 to be reachable; 127.0.0.1-only services are not.
 
 ### Why the container host has a stand-in address
-Sing-box's TUN drops packets to link-local destinations (169.254.0.0/16) before its route rules run. Tested: agent packets to 169.254.1.2 enter tun0 and are never answered, and sing-box logs no connection. So agents never see 169.254.1.2:
+Sing-box's TUN drops packets to link-local destinations (169.254.0.0/16) before its route rules run. Tested: sandbox packets to 169.254.1.2 enter tun0 and are never answered, and sing-box logs no connection. So sandboxes never see 169.254.1.2:
 1. The gateway's DNS answers `host.docker.internal` with 198.18.0.2
    (RFC 2544 benchmark range; never used on a real network).
-2. The agent connects to `198.18.0.2:<port>` through the tunnel.
+2. The sandbox connects to `198.18.0.2:<port>` through the tunnel.
 3. sing-box route rule `route-options` with `override_address`
    rewrites the destination to 169.254.1.2. This rule only rewrites;
    it does not route or allow.
@@ -658,7 +665,7 @@ Sing-box's TUN drops packets to link-local destinations (169.254.0.0/16) before 
 5. Allowed → direct outbound to 169.254.1.2 → pasta → container host.
    Not listed → reject.
 
-Connecting to 169.254.1.2 directly from the agent does not work
+Connecting to 169.254.1.2 directly from the sandbox does not work
 (tested).
 
 ### Generated sing-box config
@@ -682,7 +689,7 @@ Connecting to 169.254.1.2 directly from the agent does not work
   {"protocol": "dns", "action": "hijack-dns"},
   {"ip_cidr": ["198.18.0.2/32"], "action": "route-options",
    "override_address": "169.254.1.2"},
-  {"rule_set": ["agent-allow"], "action": "route", "outbound": "direct"},
+  {"rule_set": ["sandbox-allow"], "action": "route", "outbound": "direct"},
   {"action": "reject"}
 ]}
 ```
@@ -693,60 +700,61 @@ All other names go to `SINGBOX_DNS_SERVER` (`final`). If an address is unknown, 
 Resolving a name grants nothing. Access is decided only by the IP allowlist, and the port is required:
 
 ```
-# global_rules/allowed_ips.conf (all agents)
+# global_rules/allowed_ips.conf (all sandboxes)
 @wsl-host:8080
 ```
 
 Other ports on both hosts stay blocked. A rule can also go into one
-agent's project allowlist instead of the baseline.
+sandbox's project allowlist instead of the baseline.
 
 ### When an address changes
-Restart the gateway (stop_gateway.sh, then `start_gateway.py`). It detects the new addresses and updates the DNS answers and the keyword rules. Agent configuration (for example Pi's `http://openet-pc.local:8080/v1`) does not change. The gateway answers use sing-box's default DNS TTL, so an agent that caches DNS may keep an old address briefly; restart it if needed.
+Restart the gateway (stop_gateway.sh, then `start_gateway.py`). It detects the new addresses and updates the DNS answers and the keyword rules. Agent configuration (for example Pi's `http://openet-pc.local:8080/v1`) does not change. The gateway answers use sing-box's default DNS TTL, so a sandbox that caches DNS may keep an old address briefly; restart it if needed.
 
 ### Bypass mode
 With `--bypass-egress`, the gateway is not used and none of this applies. Podman's `/etc/hosts` maps `host.containers.internal` to the container host (169.254.1.2, all ports). The WSL host (Windows) is reachable on every port by address (see Bypass mode).
 
-## Instance lifecycle and garbage collection
-### Instance identity
-Every `agent_sandbox_start.py` launch creates a new instance with:
-- A random 3-character hex instance ID (e.g. `a42`), checked
-  against existing instances to avoid collisions (4096 possible
+## Sandbox lifecycle and garbage collection
+### Sandbox identity
+Every `agent_sandbox_start.py` launch creates a new sandbox with:
+- A random 3-character hex sandbox ID (e.g. `a42`), checked
+  against existing sandboxes to avoid collisions (4096 possible
   values; retries on collision).
 - A fresh WireGuard keypair (no key reuse between runs).
 - A unique WireGuard tunnel address (10.100.0.N).
-- Its own isolated podman network (agent-net-N).
-- A container named `<project>-<harness>-<instance-id>`.
+- Its own isolated podman network (`sandbox-net-<sandbox-id>`).
+- A container named `<project>-<harness>-<sandbox-id>`.
 
-The instance state lives in `egress/gateway/instances/<instance-id>/`: `instance.json` (metadata), `cidfile` (podman container ID), `wg.key`, `wg.pub`, `wg0.conf`.
+The sandbox state lives in `egress/gateway/sandboxes/<sandbox-id>/`: `sandbox.json` (metadata: `sandbox_id`, `project`, `wg_address`, `net_name`, ...), `cidfile` (podman container ID), `wg.key`, `wg.pub`, `wg0.conf`.
 
-Multiple instances can run simultaneously for the same project.
+Multiple sandboxes can run simultaneously for the same project.
 They share the project's allowlist but are isolated from each other (separate WireGuard identities, separate networks).
 
 ### Normal cleanup
 When the container exits, agent_sandbox_start's `finally` block:
-1. Removes the instance from `agents.json` (under the agents lock).
-2. Deletes the instance directory (keys, config, metadata).
+1. Removes the sandbox's network (`sandbox-net-<sandbox-id>`; the gateway is disconnected first). It goes first, so the WireGuard index and subnet are not reused while the network still exists.
+2. Removes the sandbox from `sandboxes.json` (under `.sandboxes.lock`).
+3. Deletes the sandbox directory (keys, config, metadata).
 Podman's `--rm` removes the container itself and the cidfile.
 
 ### Abnormal exit
-If agent_sandbox_start is killed (SIGKILL, host crash), the `finally` block does not run. The instance directory and `agents.json` entry remain. The container may or may not still exist (depending on whether podman cleaned it up).
+If agent_sandbox_start is killed (SIGKILL, host crash), the `finally` block does not run. The sandbox directory, `sandboxes.json` entry and network remain. The container may or may not still exist (depending on whether podman cleaned it up).
 
 ### Garbage collection
-`egress/gc_instances.py` is a manual script (not a daemon) that cleans up stale instances. Run it when needed:
+`egress/gc_sandboxes.py` is a manual script (not a daemon) that cleans up stale sandboxes. Run it when needed:
 ```
-egress/gc_instances.py           # clean up stale instances
-egress/gc_instances.py --dry-run # show what would be cleaned
+egress/gc_sandboxes.py           # clean up stale sandboxes
+egress/gc_sandboxes.py --dry-run # show what would be cleaned
 ```
 
-For each instance directory, it checks:
+For each sandbox directory, it checks:
 1. Does the cidfile exist? If not, the container exited.
 2. If the cidfile exists, is the container running (`podman ps`)?
    If not, the container was removed but the cidfile was not.
 
-Stale instances are cleaned up:
-- Removed from `agents.json`.
-- Instance directory deleted (keys, config, metadata).
-- Orphaned agent networks removed (networks not used by any remaining instance).
+Stale sandboxes are cleaned up:
+- Removed from `sandboxes.json`.
+- Sandbox directory deleted (keys, config, metadata).
+- Orphaned sandbox networks removed (their `net_name`, if no remaining sandbox uses it; the gateway is disconnected first).
 
 ## Pi configuration and harness integrity
 The Pi harness is what Pi loads: extensions, settings, and model definitions.
@@ -762,18 +770,7 @@ Not `~/.pi/agent`: HOME is a mount (`project_mounts/<project-id>/home`), which
 would hide anything the image puts there, and the image does not know
 the host user's `$HOME`. `/opt` is not mounted.
 
-The global Pi config dir is `pi/agent/` on the host. `pi/` is the pi harness
-runtime dir — `<AGENT_SANDBOX_ROOT>/<harness>/`, selected by `--harness` — so
-the same layout (`agent/`, `persist.conf`) applies to any
-harness that follows it; today only `pi` is wired up.
-Its `settings.json` holds only preferences (no `packages`). The build
-passes the folder as the build context `host-settings`
-(`podman build --build-context`); the Containerfile copies
-`settings.json` and merges it into the image's, keeping the image's
-`packages`. This step comes after the installs, so a settings change
-does not rerun them (the ownership/chmod and the `.built` stamp run
-after it). It changes the harness image ID, so project images go
-stale and must be rebuilt.
+The global Pi config dir is `pi/agent/` on the host. `pi/` is the pi harness runtime dir — `<AGENT_SANDBOX_ROOT>/<harness>/`, selected by `--harness` — so the same layout (`agent/`, `persist.conf`) applies to any harness that follows it; today only `pi` is wired up. Its `settings.json` holds only preferences (no `packages`). The build passes the folder as the build context `host-settings` (`podman build --build-context`); the containerfile copies `settings.json` and merges it into the image's, keeping the image's `packages`. This step comes after the installs, so a settings change does not rerun them (the ownership/chmod and the  .built `stamp run after it). It changes the harness image ID, so project images go stale and must be rebuilt.
 
 In the image, `npm/`, `git/` and `settings.json` are owned by root and
 not writable by the container user. `/opt/pi-agent` itself is mode 1777
@@ -784,7 +781,7 @@ HOME is the host user's own `$HOME` path, and the project is
 `~/<project folder name>`, the working folder, with its project config
 in `~/<project>/.pi`.
 
-### Agent container mounts
+### Sandbox container mounts
 
 | Container path | Source | Access |
 |---|---|---|
@@ -814,7 +811,7 @@ script is excluded: `settings.json`, `npm` and `git` (in the image),
 `auth.json` (read-write), `sessions` and `trust.json` (per project), and
 `tmp`, `bin` and `models-store.json`, which Pi writes while it runs. So
 anything added later (`skills/`, `prompts/`, `themes/`, `extensions/`,
-`mcp.json`, `AGENTS.md`, `SYSTEM.md`, ...) reaches agent containers
+`mcp.json`, `AGENTS.md`, `SYSTEM.md`, ...) reaches sandbox containers
 read-only without a script change.
 
 The start script stops if `pi/agent/settings.json` has `packages`: it
@@ -822,43 +819,16 @@ would be ignored. `build_sandbox_image.py` stops too.
 
 ### Extension state: lost unless listed in persist.conf
 
-Pi and its extensions write files of their own into their agent folder
-(for example `models-store.json`, `pi-web-access/`, `web-search-cache/`,
-`tmp/`, `bin/`, lock files). In the container, whatever is written in
-`/opt/pi-agent` outside the mounted entries lands in the container's own
-layer and is deleted when the container stops (`podman run --rm`).
+Pi and its extensions write files of their own into their agent folder (for example `models-store.json`, `pi-web-access/`, `web-search-cache/`, `tmp/`, `bin/`, lock files).
+In the container, whatever is written in `/opt/pi-agent` outside the mounted entries lands in the container's own layer and is deleted when the container stops
 
-This is also a security gain: Pi loads extensions from
-`<agent folder>/extensions/` automatically, and a file the agent drops
-there is gone when the container stops. It cannot load at later starts.
-
-Entries worth keeping (caches that save tokens, API calls and time) are
-listed in `persist.conf`: `<store-name> <container-path>` per line, `#`
-comments allowed, a trailing `/` on either token for a folder. The
-harness-level `pi/persist.conf` is the default list; a per-project
-`project_mounts/<project-id>/pi/persist.conf` adds or overrides. The two
-are merged; a conflict (same store-name or container-path with a
-different mapping) errors. What is kept is stored per project, in that
-project's `project_mounts/<project-id>/pi/` dir. The shipped default
-keeps only `pi-web-access/`; an empty file keeps nothing.
+Entries worth keeping (caches that save tokens, API calls and time) are listed in `persist.conf`: `<store-name> <container-path>` per line,  a trailing `/` on either token for a folder. The harness-level `pi/persist.conf` is the default list; a per-project `project_mounts/<project-id>/pi/persist.conf` adds or overrides. The two are merged; a conflict (same store-name or container-path with a different mapping) errors. What is kept is stored per project, in that project's `project_mounts/<project-id>/pi/` dir. The shipped default keeps only `pi-web-access/`; 
 
 At start:
-
-1. The start script merges the two confs and checks each entry. It stops
-   with an error on a container-path whose final component is `npm`,
-   `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`,
-   `auth.json`, `models.json`, `.built` (PERSIST_FORBIDDEN), the mounted
-   entries, or a malformed line.
-2. As the user, it creates a folder in
-   `project_mounts/<project-id>/pi/<store-name>` for each folder entry.
-   A folder created by root in the container would not be the user's.
-3. It passes the merged list to the container in `PI_PERSIST` as
-   `<name>=<container-path>` pairs (space-separated), and the mounted
-   entry names in `PI_AGENT_MOUNTS`.
-4. The entrypoint, still root, replaces each `<container-path>` with a
-   symlink to `/harness-store/<store-name>` (`/harness-store` is a
-   read-write mount of `project_mounts/<project-id>/pi/`). Then it drops
-   to the user and runs the command.
+1. The start script merges the two confs and checks each entry (`read_persist(harness_conf, project_conf, mounted)`, with `mounted = mounted_entries(pi/agent)`: the read-only entries from `read_only_entries()` plus `auth.json`, `sessions`, `trust.json`). It stops  with an error on a container-path whose final component is `npm`,  `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`, `auth.json`, `models.json`, `.built` (PERSIST_FORBIDDEN), the mounted  entries, or a malformed line.
+2. As the user, it creates a folder in `project_mounts/<project-id>/pi/<store-name>` for each folder entry. A folder created by root in the container would not be the user's.
+3. It passes the merged list to the container in `PI_PERSIST` as `<name>=<container-path>` pairs (space-separated), the mounted entry names in `PI_AGENT_MOUNTS`, and the host paths of the two confs in `PI_PERSIST_HARNESS_CONF` / `PI_PERSIST_PROJECT_CONF` (for the exit report's hint).
+4. The entrypoint, still root, replaces each `<container-path>` with a symlink to `/harness-store/<store-name>` (`/harness-store` is a read-write mount of `project_mounts/<project-id>/pi/`). Then it drops to the user and runs the command.
 
 A folder entry keeps everything written in it. A file entry is created
 in the store by the first write through the link. A file saved by
@@ -873,6 +843,17 @@ by root, except the mounted ones, the links, `npm`, `git`,
 replaced by a plain file. It keeps the command's exit status. The
 `root` filter leaves out what a project image's `pi install` wrote at
 build time (newer than the harness's `.built`, but owned by root).
+
+The report goes to stderr (prefix `[sandbox]`), with a hint to add the
+entries to the project's `project_mounts/<project-id>/<harness>/persist.conf`,
+to `pi/persist.conf` (every project), or in the TUI. The same list is saved,
+machine-readable, as `/harness-store/.persist_report.tsv`
+(`project_mounts/<project-id>/<harness>/.persist_report.tsv` on the host):
+one line per entry, `<name>\t<type>\t<files>\t<kb>`, where type is `dir`,
+`file`, or `relinked` (listed in persist.conf but replaced by a rename);
+files and kb are empty unless dir. It is written as the host user (via
+`setpriv`), atomically (temp file + `mv`), and removed when there is
+nothing to report. A name with a tab or newline is printed but not saved.
 
 The entrypoint runs as PID 1 (`sh`). It traps INT and QUIT, so Ctrl+C
 ends only the command and the report still runs (without the trap, sh
@@ -1010,12 +991,13 @@ same whether it is the default command or run with `--exec`:
 | `PI_CODING_AGENT_DIR` | `/opt/pi-agent` (`ENV` in the pi Containerfile) |
 | `PI_PERSIST` | the checked entries of `pi/persist.conf` |
 | `PI_AGENT_MOUNTS` | the entry names mounted on `/opt/pi-agent` (for the exit report) |
+| `PI_PERSIST_HARNESS_CONF`, `PI_PERSIST_PROJECT_CONF` | host paths of the two persist.conf files (for the exit report's hint) |
 | working folder (`--workdir`) | `$HOME/<project folder name>` |
 
 The entrypoint (`ENTRYPOINT` in the start script, run by `/bin/sh` as
 root) creates the persist links, drops root (`setpriv` to the host
 user) and runs the command without `exec`, then prints the exit report
-and exits with the command's status. The command is `pi` by default, or `sh -c "<command>"` with `--exec "<command>"`.
+(and saves it to `/harness-store/.persist_report.tsv`) and exits with the command's status. The command is `pi` by default, or `sh -c "<command>"` with `--exec "<command>"`.
 The start script does not pass arguments
 through `--`; options for Pi go in the `--exec` command, for example
 `--exec "pi --resume"`.

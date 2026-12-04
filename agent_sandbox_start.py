@@ -65,12 +65,25 @@ PERSIST_FORBIDDEN = {"npm", "git", "settings.json", "extensions", "skills", "pro
                      "web-search.json", "sessions", "trust.json", ".built"}
 # Names of the entries mounted on /opt/pi-agent, for the exit report.
 MOUNTS_ENV = "PI_AGENT_MOUNTS"
+# Entries mounted on /opt/pi-agent in addition to the read-only global ones
+# (auth.json read-write; sessions and trust.json per project).
+ALWAYS_MOUNTED = {"auth.json", "sessions", "trust.json"}
+# Host paths of the two persist.conf files, for the exit report's hint.
+PERSIST_HARNESS_CONF_ENV = "PI_PERSIST_HARNESS_CONF"
+PERSIST_PROJECT_CONF_ENV = "PI_PERSIST_PROJECT_CONF"
+# The exit report, machine-readable, in the per-project harness dir
+# (<project_mounts>/<id>/<harness>/, at HARNESS_STORE in the container). One line
+# per entry: <name>\t<type>\t<files>\t<kb>, type dir, file or relinked (listed in
+# persist.conf but replaced by a rename); files and kb are empty unless dir.
+# Written atomically at exit; removed when there is nothing to report.
+PERSIST_REPORT = ".persist_report.tsv"
 
 # Run by /bin/sh as root, the command in "$@". Creates the persist links,
 # drops root and runs the command as the host user (no exec: sh waits, so the
 # report below runs, also after a non-zero exit). Then it prints what was
 # written in /opt/pi-agent and is lost (newer than the image's .built stamp,
-# not owned by root, not mounted, not a link).
+# not owned by root, not mounted, not a link), and saves the same list to
+# HARNESS_STORE/PERSIST_REPORT, as the host user so the file is the user's.
 # Signals: sh is PID 1. Without the INT/QUIT trap, Ctrl+C ends sh too and the
 # report is skipped. The command runs in the background so that sh can pass on
 # podman stop's TERM (and HUP) at once; otherwise podman kills it after 10 s.
@@ -101,16 +114,21 @@ trap 'kill -HUP "$child" 2>/dev/null' HUP
 wait "$child"; status=$?
 while kill -0 "$child" 2>/dev/null; do wait "$child"; status=$?; done
 if [ -f "$S" ]; then
+  tab=$(printf '\\t')
   report=""
+  tsv=""
   for p in "$A"/* "$A"/.[!.]* "$A"/..?*; do
     [ -e "$p" ] || [ -L "$p" ] || continue
     n=${{p##*/}}
     case " npm git settings.json tmp .built ${{{MOUNTS_ENV}}} " in *" $n "*) continue ;; esac
     case $n in *.lock) continue ;; esac
     [ -L "$p" ] && continue
+    # A name with a tab or newline cannot be a TSV field: printed only.
+    case $n in *"$tab"*|*"$nl"*) row="" ;; *) row="$n" ;; esac
     case " $names " in
       *" $n "*|*" $n/ "*)
         report="$report$nl          $n   (listed in persist.conf, but saved by rename over its link: not kept; keep its folder instead)"
+        [ -n "$row" ] && tsv="$tsv$row${{tab}}relinked${{tab}}${{tab}}$nl"
         continue ;;
     esac
     [ -n "$(find "$p" -newer "$S" ! -user 0 2>/dev/null | head -n 1)" ] || continue
@@ -118,13 +136,29 @@ if [ -f "$S" ]; then
       files=$(find "$p" -type f 2>/dev/null | wc -l)
       kb=$(du -sk "$p" 2>/dev/null | cut -f1)
       report="$report$nl          $n/   ($files files, $kb KB)"
+      [ -n "$row" ] && tsv="$tsv$row${{tab}}dir${{tab}}$files${{tab}}$kb$nl"
     else
       report="$report$nl          $n"
+      [ -n "$row" ] && tsv="$tsv$row${{tab}}file${{tab}}${{tab}}$nl"
     fi
   done
+  R={HARNESS_STORE}/{PERSIST_REPORT}
+  pconf=${{{PERSIST_PROJECT_CONF_ENV}}}
   if [ -n "$report" ]; then
-    echo "[agent] Not kept (written in $A):$report" >&2
-    echo "        To keep them for the next starts of this project, add them to pi/{PERSIST_FILE}." >&2
+    echo "[sandbox] Not kept (written in $A):$report" >&2
+    echo "        To keep them for the next starts of this project, add them to its persist.conf:" >&2
+    echo "          $pconf" >&2
+    echo "        (or to ${{{PERSIST_HARNESS_CONF_ENV}}} for every project), or add them in the TUI." >&2
+    echo "        This list is saved in ${{pconf%/*}}/{PERSIST_REPORT}." >&2
+  fi
+  # As the host user (the store is the user's folder). tmp + mv: a reader never
+  # sees a partial file, and containers of the same project do not mix lines.
+  if [ -n "$tsv" ]; then
+    printf '%s' "$tsv" | setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --clear-groups \\
+      sh -c 't=$(mktemp "$1.XXXXXX") && cat > "$t" && chmod 644 "$t" && mv -f "$t" "$1" || {{ rm -f "$t"; exit 1; }}' _ "$R" \\
+      || echo "[sandbox] WARNING: could not write $R" >&2
+  else
+    setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --clear-groups rm -f "$R"
   fi
 fi
 exit $status
@@ -132,7 +166,7 @@ exit $status
 
 
 def log(msg: str):
-    print(f"[agent] {msg}", flush=True)
+    print(f"[sandbox] {msg}", flush=True)
 
 
 def load_paths_env() -> dict:
@@ -149,7 +183,7 @@ def load_paths_env() -> dict:
     return env
 
 
-def available_agents(env: dict) -> list:
+def available_harnesses(env: dict) -> list:
     """Harnesses that can be started: the folders in HARNESS_LAYER_DIR with a Containerfile."""
     layer_dir = Path(env["HARNESS_LAYER_DIR"])
     if not layer_dir.is_dir():
@@ -158,7 +192,7 @@ def available_agents(env: dict) -> list:
 
 
 def parse_args(env: dict):
-    agents = available_agents(env)
+    harnesses = available_harnesses(env)
     parser = argparse.ArgumentParser(
         description=(
             "Start the Pi AI agent in a sandboxed container. Run this from the "
@@ -169,7 +203,7 @@ def parse_args(env: dict):
     )
     parser.add_argument(
         "--harness",
-        choices=agents,
+        choices=harnesses,
         help=("agent harness to run (required), one of the folders in "
               "HARNESS_LAYER_DIR (image localhost/<harness>:latest)"),
     )
@@ -193,13 +227,13 @@ def parse_args(env: dict):
     parser.add_argument(
         "--ipv6",
         action="store_true",
-        help="enable IPv6 in the agent container (routed through the tunnel)",
+        help="enable IPv6 in the sandbox container (routed through the tunnel)",
     )
     parser.add_argument(
         "--base-image",
         dest="base_image",
         action="store_true",
-        help=("use the agent's image even if the project has its own "
+        help=("use the harness image even if the project has its own "
               "(PROJECT_LAYER_DIR/<project-id>/Containerfile)"),
     )
     parser.add_argument(
@@ -213,10 +247,23 @@ def parse_args(env: dict):
         # One example per harness, with the rest of the command as given.
         rest = " ".join(shlex.quote(a) for a in sys.argv[1:])
         examples = "\n".join(f"  {Path(sys.argv[0]).name} --harness {a}{' ' + rest if rest else ''}"
-                             for a in agents)
+                             for a in harnesses)
         parser.error("--harness is required: pick the harness to run:\n"
                      + (examples or f"  (no harness in {env['HARNESS_LAYER_DIR']})"))
     return args
+
+
+def read_only_entries(pi_agent_dir: Path) -> list:
+    """Entries of the global config dir (<harness>/agent/) mounted read-only at
+    /opt/pi-agent/<entry>: every top-level entry except AGENT_DIR_NOT_READ_ONLY."""
+    return sorted(p.name for p in pi_agent_dir.iterdir()
+                  if p.name not in AGENT_DIR_NOT_READ_ONLY)
+
+
+def mounted_entries(pi_agent_dir: Path) -> set:
+    """Every entry name mounted on /opt/pi-agent: the read-only global entries
+    plus ALWAYS_MOUNTED. This is the `mounted` set read_persist() checks against."""
+    return set(read_only_entries(pi_agent_dir)) | ALWAYS_MOUNTED
 
 
 def read_persist(harness_conf: Path, project_conf: Path, mounted: set) -> list:
@@ -233,7 +280,9 @@ def read_persist(harness_conf: Path, project_conf: Path, mounted: set) -> list:
 
     An entry whose container-path's final component is in PERSIST_FORBIDDEN, or
     already directly mounted, is refused (it would let the agent change what Pi
-    loads, or clash with a mount). Returns a list of (store-name, container-path).
+    loads, or clash with a mount). `mounted` is mounted_entries(<harness>/agent).
+    Returns a list of (store-name, container-path, is_folder); is_folder is
+    True when either side of the line ends with "/". Raises RuntimeError.
     """
     merged = {}       # store-name -> (container-path, source Path)
     by_path = {}      # container-path -> (store-name, source Path)
@@ -311,24 +360,40 @@ def generate_keypair(gateway_image: str) -> tuple:
     return lines[0], lines[1]
 
 
-def generate_instance_id(gateway_dir: Path) -> str:
-    instances_dir = gateway_dir / "instances"
+def generate_sandbox_id(gateway_dir: Path) -> str:
+    """A 3-hex-char id, unique among the live sandbox dirs. The dir is created
+    here (mkdir is atomic), so two sandboxes starting at once never share an id."""
+    if (gateway_dir / "agents.json").exists() or (gateway_dir / "instances").is_dir():
+        raise RuntimeError(f"{gateway_dir} still has agents.json or instances/ (the names "
+                           "before the rename to sandboxes). Run "
+                           "egress/migrate_agent_to_sandbox.py first (see README.md).")
+    sandboxes_dir = gateway_dir / "sandboxes"
+    sandboxes_dir.mkdir(parents=True, exist_ok=True)
     for _ in range(20):
         candidate = secrets.token_hex(2)[:3]
-        if not (instances_dir / candidate).exists():
-            return candidate
-    raise RuntimeError("Could not generate a unique instance ID after 20 attempts")
+        try:
+            (sandboxes_dir / candidate).mkdir()
+        except FileExistsError:
+            continue
+        return candidate
+    raise RuntimeError("Could not generate a unique sandbox ID after 20 attempts")
 
 
 def wg_index(address: str) -> int:
     return int(address.rsplit(".", 1)[-1])
 
 
-def register_agent(agents_file: Path, instance_id: str, project_id: str,
-                   public_key: str, enable_ipv6: bool = False) -> tuple:
-    agents = json.loads(agents_file.read_text()) if agents_file.exists() else []
+def sandbox_net_name(sandbox_id: str) -> str:
+    """The sandbox's own podman network. Named by the sandbox id; its subnet
+    comes from the WireGuard index (see ensure_sandbox_network)."""
+    return f"sandbox-net-{sandbox_id}"
 
-    used_v4 = {a.get("wg_address") for a in agents}
+
+def register_sandbox(sandboxes_file: Path, sandbox_id: str, project_id: str,
+                     public_key: str, net_name: str, enable_ipv6: bool = False) -> tuple:
+    sandboxes = json.loads(sandboxes_file.read_text()) if sandboxes_file.exists() else []
+
+    used_v4 = {s.get("wg_address") for s in sandboxes}
     address = next(
         (f"{WG_SUBNET_PREFIX}{i}" for i in range(2, 255) if f"{WG_SUBNET_PREFIX}{i}" not in used_v4),
         None,
@@ -338,7 +403,7 @@ def register_agent(agents_file: Path, instance_id: str, project_id: str,
 
     v6_address = None
     if enable_ipv6:
-        used_v6 = {a.get("wg6_address") for a in agents}
+        used_v6 = {s.get("wg6_address") for s in sandboxes}
         v6_address = next(
             (f"{WG6_SUBNET_PREFIX}{i}" for i in range(2, 255) if f"{WG6_SUBNET_PREFIX}{i}" not in used_v6),
             None,
@@ -347,37 +412,94 @@ def register_agent(agents_file: Path, instance_id: str, project_id: str,
             raise RuntimeError("No available WireGuard IPv6 addresses")
 
     entry = {
-        "id": instance_id, "project": project_id,
+        "id": sandbox_id, "project": project_id,
         "wg_address": address, "wg_public_key": public_key,
+        # The gateway joins this network (start_gateway.py reads it from here).
+        "net_name": net_name,
     }
     if v6_address:
         entry["wg6_address"] = v6_address
-    agents.append(entry)
-    write_private(agents_file, json.dumps(agents, indent=2) + "\n")
-    log(f"Registered instance {instance_id} with WireGuard address {address}" +
+    sandboxes.append(entry)
+    write_private(sandboxes_file, json.dumps(sandboxes, indent=2) + "\n")
+    log(f"Registered sandbox {sandbox_id} with WireGuard address {address}" +
         (f" + {v6_address}" if v6_address else ""))
     return address, v6_address
 
 
-def ensure_agent_network(net_prefix: str, idx: int):
-    net_name = f"agent-net-{idx}"
-    subnet = f"{net_prefix}.{idx}.0/24"
-
-    check = subprocess.run(
-        ["podman", "network", "inspect", net_name,
-         "--format", "{{.DNSEnabled}} {{.Internal}}"],
+def network_users(net_name: str) -> set:
+    """Names of the containers (running or not) attached to a podman network."""
+    result = subprocess.run(
+        ["podman", "ps", "-a", "--filter", f"network={net_name}", "--format", "{{.Names}}"],
         capture_output=True, text=True,
     )
+    return set(result.stdout.split())
+
+
+def remove_network(net_name: str, gateway_container: str) -> bool:
+    """Remove a sandbox network that no sandbox uses. The gateway is detached
+    first; any other container on it keeps it (never rm -f: that would remove
+    the containers). Returns True if the network is gone."""
+    if gateway_container in network_users(net_name):
+        subprocess.run(["podman", "network", "disconnect", net_name, gateway_container],
+                       capture_output=True)
+    if network_users(net_name):
+        return False
+    return subprocess.run(["podman", "network", "rm", net_name],
+                          capture_output=True).returncode == 0
+
+
+def ensure_sandbox_network(net_name: str, net_prefix: str, idx: int,
+                           gateway_container: str):
+    """Create the sandbox's isolated network, net_name, with subnet
+    {net_prefix}.{idx}.0/24. A stale network of the same name (an id reused
+    after a crash) is reused only if it has that subnet and is locked down;
+    otherwise it is removed and created again. A stale network of another
+    name on the same subnet (left by a crashed sandbox) is removed first, or
+    podman refuses the subnet."""
+    subnet = f"{net_prefix}.{idx}.0/24"
+    fmt = "{{.DNSEnabled}} {{.Internal}} {{range .Subnets}}{{.Subnet}} {{end}}"
+
+    check = subprocess.run(["podman", "network", "inspect", net_name, "--format", fmt],
+                           capture_output=True, text=True)
     if check.returncode == 0:
-        if check.stdout.split() != ["false", "true"]:
+        fields = check.stdout.split()
+        if fields[:2] == ["false", "true"] and fields[2:] == [subnet]:
+            return net_name
+        log(f"Network {net_name} exists with other settings ({' '.join(fields)}); recreating it")
+        if not remove_network(net_name, gateway_container):
             raise RuntimeError(
-                f"network {net_name} is not locked down (needs --internal and "
-                f"--disable-dns). Stop its containers and remove it, then start "
-                f"again:\n  podman network rm {net_name}")
-        return net_name
+                f"network {net_name} exists but is not {subnet}, --internal, --disable-dns, "
+                f"and containers still use it ({', '.join(sorted(network_users(net_name)))}). "
+                f"Stop them and remove it, then start again:\n  podman network rm {net_name}")
+
+    # Another network on the same subnet: left by a sandbox that did not clean
+    # up (its WireGuard index is free again, so no registered sandbox owns it).
+    listing = subprocess.run(["podman", "network", "ls", "--format", "{{.Name}}"],
+                             capture_output=True, text=True)
+    for other in listing.stdout.split():
+        if other == net_name:
+            continue
+        info = subprocess.run(
+            ["podman", "network", "inspect", other,
+             "--format", "{{range .Subnets}}{{.Subnet}} {{end}}"],
+            capture_output=True, text=True)
+        if subnet not in info.stdout.split():
+            continue
+        # Only sandbox networks are removed (agent-net-<N>: the name before
+        # egress/migrate_agent_to_sandbox.py); any other network is the user's.
+        if not other.startswith(("sandbox-net-", "agent-net-")):
+            raise RuntimeError(
+                f"network {other} already uses subnet {subnet}, which is reserved for "
+                f"sandbox networks (SANDBOX_NET_PREFIX {net_prefix} in paths.env)")
+        if not remove_network(other, gateway_container):
+            raise RuntimeError(
+                f"network {other} already uses subnet {subnet}, and containers still use "
+                f"it ({', '.join(sorted(network_users(other)))}). Stop them and remove it, "
+                f"then start again:\n  podman network rm {other}")
+        log(f"Removed stale network {other} (same subnet {subnet})")
 
     # --internal: no route out of the network. --disable-dns: no podman resolver
-    # on the network, so the gateway (through the tunnel) is the agent's only DNS.
+    # on the network, so the gateway (through the tunnel) is the sandbox's only DNS.
     subprocess.run(
         ["podman", "network", "create", "--internal", "--disable-dns",
          "--subnet", subnet, net_name],
@@ -395,7 +517,7 @@ def connect_gateway_to_network(gateway_container: str, net_name: str,
         capture_output=True,
         text=True,
     )
-    if check.returncode == 0 and net_name in check.stdout:
+    if check.returncode == 0 and net_name in check.stdout.split():
         return
 
     result = subprocess.run(
@@ -410,17 +532,17 @@ def connect_gateway_to_network(gateway_container: str, net_name: str,
         log(f"Gateway not running or connect failed — will join on next start")
 
 
-def unregister_agent(agents_file: Path, instance_id: str):
-    if not agents_file.exists():
+def unregister_sandbox(sandboxes_file: Path, sandbox_id: str):
+    if not sandboxes_file.exists():
         return
-    agents = json.loads(agents_file.read_text())
-    before = len(agents)
-    agents = [a for a in agents if a.get("id") != instance_id]
-    if len(agents) < before:
-        write_private(agents_file, json.dumps(agents, indent=2) + "\n")
+    sandboxes = json.loads(sandboxes_file.read_text())
+    before = len(sandboxes)
+    sandboxes = [s for s in sandboxes if s.get("id") != sandbox_id]
+    if len(sandboxes) < before:
+        write_private(sandboxes_file, json.dumps(sandboxes, indent=2) + "\n")
 
 
-def prepare_egress(env: dict, instance_id: str, project_id: str,
+def prepare_egress(env: dict, sandbox_id: str, project_id: str,
                    enable_ipv6: bool = False) -> tuple:
     gateway_dir = Path(env["GATEWAY_DIR"])
     singbox_dir = Path(env["SINGBOX_DIR"])
@@ -428,10 +550,10 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
     gateway_image = env["GATEWAY_IMAGE"]
     gateway_container = env.get("GATEWAY_CONTAINER", "egress-gateway")
     listen_port = env.get("WG_LISTEN_PORT", "51820")
-    net_prefix = env.get("AGENT_NET_PREFIX", "10.90")
+    net_prefix = env.get("SANDBOX_NET_PREFIX", "10.90")
     keys_dir = Path(env["WIREGUARD_DIR"]) / "keys"
-    agents_file = gateway_dir / "agents.json"
-    instances_dir = gateway_dir / "instances"
+    sandboxes_file = gateway_dir / "sandboxes.json"
+    sandboxes_dir = gateway_dir / "sandboxes"
     project_allowlist = network_rules_dir / "project_rules" / project_id
 
     for directory in (
@@ -439,7 +561,7 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
         project_allowlist,
         singbox_dir / "runtime",
         gateway_dir / "logs",
-        instances_dir,
+        sandboxes_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)
     keys_dir.mkdir(parents=True, exist_ok=True)
@@ -452,23 +574,24 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
     if not (gateway_pub_file.is_file() and gateway_pub_file.read_text().strip()):
         raise RuntimeError("egress gateway wireguard key not found. Run build.sh to generate the egress gateway wireguard key")
 
-    instance_dir = instances_dir / instance_id
-    instance_dir.mkdir(parents=True, exist_ok=True)
+    sandbox_dir = sandboxes_dir / sandbox_id
+    sandbox_dir.mkdir(parents=True, exist_ok=True)
+    net_name = sandbox_net_name(sandbox_id)
 
-    with locked(gateway_dir / ".agents.lock"):
+    with locked(gateway_dir / ".sandboxes.lock"):
         private, public = generate_keypair(gateway_image)
-        write_private(instance_dir / "wg.key", private + "\n")
-        (instance_dir / "wg.pub").write_text(public + "\n")
+        write_private(sandbox_dir / "wg.key", private + "\n")
+        (sandbox_dir / "wg.pub").write_text(public + "\n")
 
-        address, v6_address = register_agent(
-            agents_file, instance_id, project_id, public, enable_ipv6,
+        address, v6_address = register_sandbox(
+            sandboxes_file, sandbox_id, project_id, public, net_name, enable_ipv6,
         )
 
     idx = wg_index(address)
-    net_name = ensure_agent_network(net_prefix, idx)
+    ensure_sandbox_network(net_name, net_prefix, idx, gateway_container)
 
     gateway_net_ip = f"{net_prefix}.{idx}.254"
-    agent_net_ip = f"{net_prefix}.{idx}.2"
+    sandbox_net_ip = f"{net_prefix}.{idx}.2"
 
     connect_gateway_to_network(gateway_container, net_name, gateway_net_ip)
 
@@ -491,7 +614,7 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
     if v6_address:
         allowed_ips += ", ::/0"
 
-    conf_path = instance_dir / "wg0.conf"
+    conf_path = sandbox_dir / "wg0.conf"
     write_private(
         conf_path,
         "\n".join(iface_lines) + "\n"
@@ -504,7 +627,7 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
     )
 
     meta = {
-        "instance_id": instance_id,
+        "sandbox_id": sandbox_id,
         "project": project_id,
         "wg_address": address,
         "net_name": net_name,
@@ -512,10 +635,10 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
     }
     if v6_address:
         meta["wg6_address"] = v6_address
-    (instance_dir / "instance.json").write_text(json.dumps(meta, indent=2) + "\n")
+    (sandbox_dir / "sandbox.json").write_text(json.dumps(meta, indent=2) + "\n")
 
     network_args = [
-        "--network", f"{net_name}:ip={agent_net_ip}",
+        "--network", f"{net_name}:ip={sandbox_net_ip}",
         "--device", "/dev/net/tun",
         "--cap-add", "NET_ADMIN",
         "-v", f"{conf_path}:/etc/wireguard/wg0.conf:ro",
@@ -525,7 +648,7 @@ def prepare_egress(env: dict, instance_id: str, project_id: str,
     if not enable_ipv6 and HOST_HAS_IPV6:
         network_args.extend(["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"])
 
-    return network_args, net_name, instance_id
+    return network_args, net_name, sandbox_id
 
 
 def image_exists(image: str) -> bool:
@@ -571,7 +694,7 @@ def select_image(env: dict, args, project_dir: Path) -> str:
         if use_layer:
             command += f" --project {shlex.quote(str(project_dir))}"
         lines = "\n".join(f"  - {m}" for m in missing)
-        print(f"[agent] ERROR: cannot start, missing image:\n{lines}\n"
+        print(f"[sandbox] ERROR: cannot start, missing image:\n{lines}\n"
               f"Build it with:\n  {command}", file=sys.stderr, flush=True)
         if only_project_missing:
             print("(or start without the project layer: add --base-image)",
@@ -580,18 +703,30 @@ def select_image(env: dict, args, project_dir: Path) -> str:
     return image
 
 
-def cleanup_instance(env: dict, instance_id: str):
+def cleanup_sandbox(env: dict, sandbox_id: str):
+    """Remove the sandbox's network, registration and dir. The network goes
+    first: its WireGuard index (and so its subnet) is free for the next sandbox
+    only once the registration is gone."""
     gateway_dir = Path(env["GATEWAY_DIR"])
-    agents_file = gateway_dir / "agents.json"
-    instance_dir = gateway_dir / "instances" / instance_id
+    sandboxes_file = gateway_dir / "sandboxes.json"
+    sandbox_dir = gateway_dir / "sandboxes" / sandbox_id
+    net_name = sandbox_net_name(sandbox_id)
     try:
-        with locked(gateway_dir / ".agents.lock"):
-            unregister_agent(agents_file, instance_id)
+        if (subprocess.run(["podman", "network", "exists", net_name],
+                           capture_output=True).returncode == 0
+                and not remove_network(net_name, env.get("GATEWAY_CONTAINER", "egress-gateway"))):
+            log(f"WARNING: network {net_name} is still in use, left in place "
+                "(egress/gc_sandboxes.py removes it later)")
+    except Exception:
+        pass
+    try:
+        with locked(gateway_dir / ".sandboxes.lock"):
+            unregister_sandbox(sandboxes_file, sandbox_id)
     except Exception:
         pass
     import shutil
-    shutil.rmtree(instance_dir, ignore_errors=True)
-    log(f"Cleaned up instance {instance_id}")
+    shutil.rmtree(sandbox_dir, ignore_errors=True)
+    log(f"Cleaned up sandbox {sandbox_id}")
 
 
 def inside_sandbox_dir(project_dir: Path, env: dict) -> bool:
@@ -696,7 +831,7 @@ def load_secrets(env: dict, args, project_dir: Path):
     if not merged:
         return None
 
-    fd, tmp = tempfile.mkstemp(prefix="agent-secrets-", suffix=".env")
+    fd, tmp = tempfile.mkstemp(prefix="sandbox-secrets-", suffix=".env")
     os.chmod(tmp, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         # podman --env-file is literal KEY=VALUE per line; no quoting applied.
@@ -712,7 +847,7 @@ def main() -> int:
     project_dir = Path.cwd().resolve()
     if inside_sandbox_dir(project_dir, env):
         if not args.bypass_sandbox_dir_check:
-            print(f"[agent] ERROR: refusing to start from {project_dir}, which is inside "
+            print(f"[sandbox] ERROR: refusing to start from {project_dir}, which is inside "
                   f"the sandbox folder {env['AGENT_SANDBOX_ROOT']}. It would be mounted "
                   "read-write in the container. Start from a project folder outside it, or "
                   "pass --bypass-sandbox-dir-check.", file=sys.stderr, flush=True)
@@ -721,14 +856,14 @@ def main() -> int:
             "(--bypass-sandbox-dir-check)")
 
     if args.ipv6 and not HOST_HAS_IPV6:
-        print("[agent] WARNING: --ipv6 is ignored because IPv6 is not enabled on the host.",
+        print("[sandbox] WARNING: --ipv6 is ignored because IPv6 is not enabled on the host.",
               file=sys.stderr, flush=True)
         args.ipv6 = False
 
     # Admin manages the agent's config only, so it always uses the harness image.
     image = select_image(env, args, project_dir)
     if not args.bypass_egress and not image_exists(env["GATEWAY_IMAGE"]):
-        print(f"[agent] ERROR: cannot start, missing image:\n  - {env['GATEWAY_IMAGE']} "
+        print(f"[sandbox] ERROR: cannot start, missing image:\n  - {env['GATEWAY_IMAGE']} "
               f"(the egress gateway)\nBuild it with:\n  {env['IMAGE_BUILD_DIR']}/egress/build.sh\n"
               "(or start without the gateway: add --bypass-egress)", file=sys.stderr, flush=True)
         return 1
@@ -800,9 +935,8 @@ def main() -> int:
     # in the container's own layer.
     (container_home_dir / workspace_name).mkdir(exist_ok=True)
     # Entries of the global config mounted read-only at /opt/pi-agent/<entry>.
-    global_entries = sorted(p.name for p in pi_agent_dir.iterdir()
-                            if p.name not in AGENT_DIR_NOT_READ_ONLY)
-    mounted = set(global_entries) | {"auth.json", "sessions", "trust.json"}
+    global_entries = read_only_entries(pi_agent_dir)
+    mounted = mounted_entries(pi_agent_dir)
     # Persist: merge the harness-level and per-project persist.conf (conflicts
     # error), and materialize folder entries in the per-project harness dir
     # (mounted at /harness-store) as the user — a folder created by root in the
@@ -820,7 +954,7 @@ def main() -> int:
             raise RuntimeError(f"{store_path} is a folder, but {PERSIST_FILE} lists {name} "
                                f"as a file. Add a / to the entry, or move the folder away.")
 
-    instance_id = None
+    sandbox_id = None
     if args.exec:
         run_command = ["sh", "-c", args.exec]
     else:
@@ -830,20 +964,27 @@ def main() -> int:
         network_args = ["--network", "pasta:--no-map-gw"]
         log("Network: direct (bypassing the egress gateway and its network rules)")
     else:
-        instance_id = generate_instance_id(Path(env["GATEWAY_DIR"]))
-        network_args, net_name, instance_id = prepare_egress(
-            env, instance_id, project_id, enable_ipv6=args.ipv6,
-        )
-        entrypoint = "agent_wg_up || exit $?\n" + entrypoint
+        sandbox_id = generate_sandbox_id(Path(env["GATEWAY_DIR"]))
+        try:
+            network_args, net_name, sandbox_id = prepare_egress(
+                env, sandbox_id, project_id, enable_ipv6=args.ipv6,
+            )
+        except BaseException:
+            cleanup_sandbox(env, sandbox_id)
+            raise
+        # sandbox_wg_up brings up the tunnel. Images built before it was
+        # renamed have it as agent_wg_up.
+        entrypoint = ("if command -v sandbox_wg_up >/dev/null 2>&1; then sandbox_wg_up; "
+                      "else agent_wg_up; fi || exit $?\n" + entrypoint)
         mode = f"managed (isolated net {net_name}, routed through the egress gateway with network rules)"
         if args.ipv6:
             mode += " [IPv6 enabled]"
         log(f"Network: {mode}")
 
-    # Same naming in both modes: with --bypass-egress there is no gateway
-    # instance, so use a random suffix of the same form. Several containers of
+    # Same naming in both modes: with --bypass-egress there is no sandbox id
+    # from the gateway, so use a random suffix of the same form. Several containers of
     # one project can then run at the same time in either mode.
-    container = f"{project_name}-{args.harness}-{instance_id or secrets.token_hex(2)[:3]}"
+    container = f"{project_name}-{args.harness}-{sandbox_id or secrets.token_hex(2)[:3]}"
     log(f"Starting container  : {container}")
     log(f"Image               : {image}")
     log(f"Container HOME      : {container_home_dir} (at {CONTAINER_HOME})")
@@ -854,8 +995,8 @@ def main() -> int:
             f"{', '.join(name for name, _, _ in persist)} in {harness_proj_dir} (at {HARNESS_STORE})")
 
     cidfile_path = None
-    if instance_id:
-        cidfile_path = Path(env["GATEWAY_DIR"]) / "instances" / instance_id / "cidfile"
+    if sandbox_id:
+        cidfile_path = Path(env["GATEWAY_DIR"]) / "sandboxes" / sandbox_id / "cidfile"
 
     # Each container sees only its own state (HOME, sessions, trust, .pi).
     # project_mounts/<id>/ is never mounted as a whole; only its home/ and
@@ -931,6 +1072,9 @@ def main() -> int:
         # the mounted entry names to leave out of the exit report.
         "-e", f"{PERSIST_ENV}={' '.join(f'{name}={path}' for name, path, _ in persist)}",
         "-e", f"{MOUNTS_ENV}={' '.join(sorted(mounted))}",
+        # For the exit report's hint: the two persist.conf files on the host.
+        "-e", f"{PERSIST_HARNESS_CONF_ENV}={h_dir / PERSIST_FILE}",
+        "-e", f"{PERSIST_PROJECT_CONF_ENV}={harness_proj_dir / PERSIST_FILE}",
         "--workdir", workspace,
         "--entrypoint", "/bin/sh",
         image,
@@ -953,8 +1097,8 @@ def main() -> int:
                 mount_point.rmdir()  # only if still empty
             except OSError:
                 log(f"WARNING: {mount_point} is not empty, left in place")
-        if instance_id:
-            cleanup_instance(env, instance_id)
+        if sandbox_id:
+            cleanup_sandbox(env, sandbox_id)
 
 
 if __name__ == "__main__":

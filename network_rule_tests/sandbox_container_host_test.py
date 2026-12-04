@@ -3,7 +3,7 @@
 
 The runner starts two TCP servers on the container host (listening on 0.0.0.0): 9301 is
 listed in the test allowlist as @container-host:9301, 9302 is not. The expected address
-is passed as argv[1]: the stand-in 198.18.0.2 that the gateway gives agents for
+is passed as argv[1]: the stand-in 198.18.0.2 that the gateway gives sandboxes for
 the container host (sing-box cannot route link-local 169.254.1.2 itself).
 """
 import socket

@@ -3,7 +3,7 @@
 The only module that knows sing-box's rule/file schema. Turns a
 ``merge_allowlist.MergedResult`` into:
 - the merged allowlist ``.conf`` files (``write_merged_files``), and
-- the ``agent-allow.json`` rule set sing-box watches (``write_rule_set``).
+- the ``sandbox-allow.json`` rule set sing-box watches (``write_rule_set``).
 
 Sing-box-agnostic merge logic lives in ``merge_allowlist``; if another stack
 were used it would get its own loader. ``controller.py`` (the daemon) calls
@@ -69,9 +69,9 @@ def write_watched_json(path: Path, data):
 
 # ---- merged .conf output ----
 
-def write_merged_files(agent_id, result: ac.MergedResult, merged_dir: Path):
+def write_merged_files(project_id, result: ac.MergedResult, merged_dir: Path):
     """Write the merged allowlist .conf files (the union, most-permissive)."""
-    out_dir = Path(merged_dir) / agent_id
+    out_dir = Path(merged_dir) / project_id
     out_dir.mkdir(parents=True, exist_ok=True)
     domain_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
     for d in sorted(result.exact_domains):
@@ -102,20 +102,20 @@ def policy_dict(result: ac.MergedResult) -> dict:
 
 # ---- sing-box rule set ----
 
-def agent_source_cidrs(agent):
-    cidrs = [f"{agent['wg_address']}/32"]
-    if agent.get("wg6_address"):
-        cidrs.append(f"{agent['wg6_address']}/128")
+def sandbox_source_cidrs(sandbox):
+    cidrs = [f"{sandbox['wg_address']}/32"]
+    if sandbox.get("wg6_address"):
+        cidrs.append(f"{sandbox['wg6_address']}/128")
     return cidrs
 
 
-def build_all_rules(agents, policies) -> list:
-    """Turn per-agent policies into sing-box rule objects (one per distinct
-    port set per agent). Mirrors the original controller.py construction."""
+def build_all_rules(sandboxes, policies) -> list:
+    """Turn per-sandbox policies into sing-box rule objects (one per distinct
+    port set per sandbox). Mirrors the original controller.py construction."""
     all_rules = []
-    for agent in agents:
-        policy = policies[agent["id"]]
-        source = agent_source_cidrs(agent)
+    for sandbox in sandboxes:
+        policy = policies[sandbox["id"]]
+        source = sandbox_source_cidrs(sandbox)
         domain_groups = {}
         for d, ports in policy["exact_domains"].items():
             domain_groups.setdefault(tuple(sorted(ports)), ([], []))[0].append(d)
@@ -137,7 +137,7 @@ def build_all_rules(agents, policies) -> list:
     return all_rules
 
 
-def write_rule_set(agents, policies, rule_dir: Path):
-    rules = build_all_rules(agents, policies)
-    write_watched_json(Path(rule_dir) / "agent-allow.json",
+def write_rule_set(sandboxes, policies, rule_dir: Path):
+    rules = build_all_rules(sandboxes, policies)
+    write_watched_json(Path(rule_dir) / "sandbox-allow.json",
                        {"version": 3, "rules": rules})
