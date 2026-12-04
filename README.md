@@ -10,6 +10,7 @@ You must install these on the host:
 
 - WSL2 (Ubuntu)
 - Podman (rootless)
+- Python 3.11 or later with the `venv` module (`python3-venv`), only for the TUI (see "Start the TUI")
 
 The containers include all other dependencies. No other software is necessary on the host.
 
@@ -129,22 +130,62 @@ Use the `--exec` option. Put the full command in quotes. The command must start 
 
 `--exec` can also run other commands in the sandbox container, for example the network tests. The command has the same limits as Pi: the same network rules and the same read-only files. Pi uses the sessions of the project for each command, because the project's sessions are mounted at `/opt/pi-agent/sessions`.
 
-### Manage sandboxes and allowlists with the TUI
+### Start the TUI
 
-There is a terminal UI, `agent-sandbox`, for managing sandboxes and allowlists without retyping flags. It runs on the host (not in a container) and drives the existing scripts — it adds no new operations.
+The TUI (terminal user interface) is the `agent-sandbox` command. Use it to manage the sandboxes, the network rules, the images and the gateway. The TUI runs on the host, not in a container. It uses the scripts in this folder and adds no new operations.
+
+The TUI shows the keys for each screen at the bottom. Press `?` to show all the keys.
+
+#### Install the TUI (one time)
+
+You must have Python 3.11 or later with the `venv` module (`python3-venv` on Ubuntu).
+
+1. Create the Python environment:
+
+   ```bash
+   python3 -m venv ~/agent-sandbox/tui-python/.venv
+   ```
+
+2. Install the TUI into this environment:
+
+   ```bash
+   ~/agent-sandbox/tui-python/.venv/bin/pip install -e ~/agent-sandbox/tui-python
+   ```
+
+This installs the TUI in editable mode (`-e`). A change to the TUI code applies at the next start. You do not have to install the TUI again.
+
+#### Start and stop the TUI
+
+To start the TUI, run this command from any folder:
 
 ```bash
-# one-time install (creates tui-python/.venv and the agent-sandbox command)
-python3 -m venv ~/agent-sandbox/tui-python/.venv
-~/agent-sandbox/tui-python/.venv/bin/pip install -e ~/agent-sandbox/tui-python
-
-# run it
 ~/agent-sandbox/agent-sandbox
 ```
 
-From the TUI you can: list registered sandboxes and start/stop/exec/info on them; create a new sandbox (pick a project folder and harness; the agent-sandbox folder itself is refused); edit the per-project and baseline allowlists (add/edit/remove, with overlap info and collapsable bound groups); view the container's mounts; build/rebuild images; and run admin commands (gateway start/stop, `gc_sandboxes`, image prune). The allowlist views are rendered from `merge_allowlist.py`'s JSON output, so the TUI shows exactly what the gateway will compute.
+To stop the TUI, press `ctrl+c`.
 
-The Network Log tab is a placeholder pending structured per-connection logging in the egress gateway.
+Before you start a sandbox, build the images (see "Build"). The TUI can start without the gateway.
+
+#### What the TUI does not do
+
+- The TUI does not run a sandbox in its own terminal. When you start a sandbox, the TUI copies the start command to the clipboard. Paste the command into a different terminal.
+- The Network Log tab is not available yet. It needs connection logs from the gateway.
+
+#### Theme
+
+The TUI uses a dark or a light theme. At the first start, it selects the theme from the background color of the terminal.
+
+- To change the theme, press `S` (or click `⚙` at the top right).
+- The TUI keeps your selection in `~/.config/agent-sandbox/settings.json`.
+- To set the theme for one start, set `AGENT_SANDBOX_THEME` to `dark` or `light`:
+
+  ```bash
+  AGENT_SANDBOX_THEME=light ~/agent-sandbox/agent-sandbox
+  ```
+
+#### Podman connection
+
+The TUI uses the podman API of your user. If no podman service runs, the TUI starts a private podman service for itself. The TUI stops this service when the TUI stops. The TUI does not change the system configuration and does not enable `podman.socket`.
 
 ### How to add an extension
 
@@ -383,7 +424,7 @@ network_rules/project_rules/<project-id>/allowed_domains.conf
 network_rules/project_rules/<project-id>/allowed_ips.conf
 ```
 
-The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (below) and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+The effective policy is the **union** of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (see "Start the TUI") and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
 
 ### Category files
 
