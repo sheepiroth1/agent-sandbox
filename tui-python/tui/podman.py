@@ -11,11 +11,13 @@ Socket selection (first that answers /_ping wins):
   2. The user's standard socket ``$XDG_RUNTIME_DIR/podman/podman.sock`` (only if
      podman.socket is already running — we never enable it).
   3. A **private** service the TUI starts itself:
-     ``podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman.sock``
+     ``podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman-<pid>.sock``
      — no systemd, no persistent change; the dir is 0700 on the per-user tmpfs.
-     The TUI stops it on exit; if the TUI dies, it exits after 120 s idle. If it
+     One service per TUI process (so one TUI exiting never pulls the socket
+     from under another). The TUI stops it on exit; if the TUI dies, it exits
+     after 120 s idle and its socket file is swept by the next TUI start. If it
      has exited while the TUI is open, the next call falls back to the CLI and
-     a new service is started. Another TUI instance reuses a running one.
+     a new service is started.
 
 All functions are blocking — call them from a worker thread, never the UI loop.
 """
@@ -26,6 +28,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -60,7 +63,34 @@ def _runtime_dir() -> str:
 
 
 def private_socket() -> str:
-    return os.path.join(_runtime_dir(), "agent-sandbox", "podman.sock")
+    return os.path.join(_runtime_dir(), "agent-sandbox", f"podman-{os.getpid()}.sock")
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _sweep_stale(d: str) -> None:
+    """Remove socket files left by TUI processes that no longer exist."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        m = re.fullmatch(r"podman-(\d+)\.sock", n)
+        stale = bool(m) and int(m.group(1)) != os.getpid() and not _pid_alive(int(m.group(1)))
+        legacy = n == "podman.sock" and not _ping(os.path.join(d, n))  # pre-per-pid name
+        if stale or legacy:
+            try:
+                os.unlink(os.path.join(d, n))
+            except OSError:
+                pass
 
 
 def _candidates() -> list[str]:
@@ -121,9 +151,7 @@ def _starting() -> bool:
 def _spawn_and_wait() -> None:
     """Start our own `podman system service` and wait until it answers.
 
-    The flock is held until the service is ready (or failed), so another TUI
-    instance starting at the same moment waits, then finds it answering and
-    reuses it — instead of seeing a failed ping and unlinking its socket."""
+    The socket is per process; the flock only serialises the stale sweep."""
     global _proc
     path = private_socket()
     d = os.path.dirname(path)
@@ -131,8 +159,9 @@ def _spawn_and_wait() -> None:
     os.chmod(d, 0o700)
     with open(os.path.join(d, "spawn.lock"), "w") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
+        _sweep_stale(d)
         if _ping(path):
-            return  # another instance's service — reuse it
+            return  # ours, already up
         try:
             os.unlink(path)  # stale socket file from a service that exited
         except FileNotFoundError:

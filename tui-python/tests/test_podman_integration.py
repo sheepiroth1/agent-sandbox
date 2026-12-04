@@ -29,8 +29,9 @@ def _service_pids(sock: str) -> list[int]:
 
 def _fresh_podman():
     """Re-import tui.podman with clean module state."""
-    for m in [m for m in sys.modules if m == "tui.podman"]:
-        del sys.modules[m]
+    old = sys.modules.pop("tui.podman", None)
+    if old is not None:
+        old.shutdown()  # the service earlier suites in this process started
     import tui.podman as podman
     return podman
 

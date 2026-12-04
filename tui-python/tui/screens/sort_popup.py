@@ -1,98 +1,87 @@
-"""Keyboard sort popup (multi-column, with priority) for the rules tables.
+"""Sort popup (`s`) for the rules tables — multi-column with priority.
 
-Opened with `s`. Lists every sortable column; active sort columns come first in
-priority order, then the unsorted ones. Changes apply live to the table.
+Every column always takes part (no "off"); the list is the priority order.
 
-    ↑/↓          select a column
-    space/enter  cycle  off → asc → desc → off  (new columns join as lowest priority)
-    +/- or shift+↑/↓   raise / lower the selected column's priority
-    c            clear all sorting
-    esc / s      close
+    ╭ sort ───────────────────────────────╮
+    │  1  ENTRY     ▲ asc                 │   <- selected row (reverse)
+    │  2  SOURCE    ▲ asc                 │
+    │  3  PORTS     ▼ desc                │
+    │  4  FILE      ▲ asc                 │
+    │                                     │
+    │ space:asc/desc  shift+↑/↓:priority  r:reset
+    ╰─────────────────────────────────────╯
+
+↑/↓ select a column (the selection never jumps: it stays on the same column,
+which moves only when you change its priority). Changes apply live.
 """
 from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from ..widgets.popup import Popup
 from textual.widgets import Static
 
 from ..sorting import SortEngine
+from ..widgets.form import ActionPanel
+from ..widgets.popup import Popup
 
 
 class SortScreen(Popup):
     FIELD_NAV = False  # ↑/↓ select a column
 
     DEFAULT_CSS = """
-    SortScreen { align: center middle; }
-    SortScreen Vertical { width: 46; height: auto; border: round $primary; padding: 0 1; }
+    SortScreen .popup-box { width: 52; }
     SortScreen #sort-list { height: auto; }
-    SortScreen #sort-help { color: grey; height: auto; margin-top: 1; }
     """
 
-    def __init__(self, engine: SortEngine, columns: list[str], on_change) -> None:
+    def __init__(self, engine: SortEngine, on_change) -> None:
         super().__init__()
         self.engine = engine
-        self.columns = columns
         self.on_change = on_change
-        self._sel = 0
+        self._col = engine.columns[0] if engine.columns else None  # selection = a column
 
     def compose(self) -> ComposeResult:
-        with Vertical() as v:
+        with Vertical(classes="popup-box") as v:
             v.border_title = "sort"
             yield Static("", id="sort-list")
-            yield Static("↑/↓ select   space: off→asc→desc\n"
-                         "+/- or shift+↑/↓: priority   c: clear\n"
-                         "esc: close", id="sort-help")
+            yield ActionPanel(("space", "asc/desc"), ("shift+↑/↓", "priority"), ("r", "reset"))
 
     def on_mount(self) -> None:
         self._paint()
 
-    def _order(self) -> list[str]:
-        active = [k.column for k in self.engine.keys if k.column in self.columns]
-        return active + [c for c in self.columns if c not in active]
-
     def _paint(self) -> None:
         lines = []
-        for i, col in enumerate(self._order()):
-            pr = self.engine.priority(col)
+        for col in self.engine.columns:
             d = self.engine.direction(col)
-            mark = "▶" if i == self._sel else " "
-            num = str(pr) if pr else "-"
-            state = {"asc": "▲ asc", "desc": "▼ desc"}.get(d, "[dim]off[/dim]")
-            line = f"{mark} {num}  {col:<8} {state}"
-            lines.append(f"[reverse]{line}[/reverse]" if i == self._sel else line)
+            state = "▲ asc" if d == "asc" else "▼ desc"
+            line = f" {self.engine.priority(col)}  {col:<9} {state}  "
+            lines.append(f"[reverse]{line}[/reverse]" if col == self._col else line)
         self.query_one("#sort-list", Static).update("\n".join(lines))
 
-    def _changed(self, keep: str | None = None) -> None:
-        # Keep the selection on the same column after a reorder.
-        if keep is not None:
-            self._sel = self._order().index(keep)
+    def _changed(self) -> None:
         self._paint()
         self.on_change()
 
     def on_key(self, event) -> None:
+        cols = self.engine.columns
+        if not cols:
+            return
+        i = cols.index(self._col)
         key = event.key
-        order = self._order()
-        col = order[self._sel] if order else None
-        handled = True
-        if key in ("s", "q"):
-            self.dismiss()
-        elif key == "up":
-            self._sel = max(0, self._sel - 1); self._paint()
+        if key == "up":
+            self._col = cols[max(0, i - 1)]; self._paint()
         elif key == "down":
-            self._sel = min(len(order) - 1, self._sel + 1); self._paint()
-        elif key in ("space", "enter") and col:
-            self.engine.cycle(col); self._changed(col)
-        elif key in ("plus", "shift+up", "equals_sign") or event.character == "+":
-            if col:
-                self.engine.move(col, -1); self._changed(col)
-        elif key in ("minus", "shift+down") or event.character == "-":
-            if col:
-                self.engine.move(col, +1); self._changed(col)
-        elif key == "c":
-            self.engine.clear(); self._changed(col)
+            self._col = cols[min(len(cols) - 1, i + 1)]; self._paint()
+        elif key == "space":
+            self.engine.toggle(self._col); self._changed()
+        elif key == "shift+up":
+            self.engine.move(self._col, -1); self._changed()
+        elif key == "shift+down":
+            self.engine.move(self._col, +1); self._changed()
+        elif key == "r":
+            self.engine.reset(); self._changed()
+        elif key == "s":
+            self.dismiss()
         else:
-            handled = False
-        if handled:
-            event.stop()
-            event.prevent_default()
+            return
+        event.stop()
+        event.prevent_default()

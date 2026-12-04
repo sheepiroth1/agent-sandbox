@@ -141,6 +141,21 @@ def _project_refs(harness: str) -> list[str]:
     return sorted(r for r in _all_images() if r.startswith(prefix))
 
 
+def project_id_for(harness: str, repo: str) -> str | None:
+    """Project id (folder name under PROJECT_LAYER_DIR) whose image repository
+    for `harness` is `repo`, or None if no project folder produces it."""
+    try:
+        layer_dir = Path(paths.env()["PROJECT_LAYER_DIR"])
+    except Exception:
+        return None
+    if not layer_dir.is_dir():
+        return None
+    for d in sorted(layer_dir.iterdir()):
+        if (d / "Containerfile").is_file() and reuse.repository(harness, d.name) == repo:
+            return d.name
+    return None
+
+
 def build_argv(image_ref: str, rebuild: bool) -> list[str] | None:
     argv = ["python3", str(BUILD_SCRIPT)]
     if image_ref == SANDBOX_BASE:
@@ -154,13 +169,19 @@ def build_argv(image_ref: str, rebuild: bool) -> list[str] | None:
                 argv += ["--harness", h]
                 break
         else:
-            # project image: --harness <h> --project <id>
+            # project image: --harness <h> --project <project id>. The image
+            # repo (localhost/<h>/<name>-<hash>) is derived from the project id
+            # by project_image.repository(); invert it by matching every
+            # project folder under PROJECT_LAYER_DIR. (Passing the repo name
+            # itself was rejected by the build script.)
             for h in hlist:
                 if image_ref.startswith(f"localhost/{h}/"):
-                    argv += ["--harness", h]
-                    # derive project id from the repository name
-                    repo = image_ref.rsplit(":", 1)[0]
-                    argv += ["--project", repo]
+                    pid = project_id_for(h, image_ref.rsplit(":", 1)[0])
+                    if pid is None:
+                        return None
+                    # `--project=<id>`: project ids start with "--", which
+                    # argparse would otherwise read as another flag.
+                    argv += ["--harness", h, f"--project={pid}"]
                     break
             else:
                 return None

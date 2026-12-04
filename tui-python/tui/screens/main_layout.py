@@ -1,6 +1,6 @@
 """Main layout: sandbox list (left) + right sub-tabs (Network Log default).
 
-Loads sandbox profiles from the cache, renders an icon/PROJECT/HARNESS table,
+Loads sandbox profiles from the cache, renders an icon/NAME/HARNESS table,
 and exposes the selected row for the app's key actions (start/stop/exec/info/
 new). Arrow keys at a table edge hand focus to a neighbour via
 NavigableDataTable callbacks.
@@ -15,6 +15,7 @@ from textual.widgets import DataTable, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
 from ..widgets.navigable_table import NavigableDataTable
+from ..widgets.banner import InlineBanner
 from ..widgets.filter_bar import FilterBar
 from .mounts import MountsTable
 from .network_log import NetworkLog
@@ -59,7 +60,7 @@ def _color(text: str, status: str) -> str:
 
 
 class SandboxList(VerticalScroll):
-    """Left panel: sandbox status table (icon | PROJECT | HARNESS).
+    """Left panel: sandbox status table (icon | NAME | HARNESS).
 
     Column widths are computed from the panel width so the table never scrolls
     horizontally; long values wrap onto extra lines instead of being cut off.
@@ -74,15 +75,15 @@ class SandboxList(VerticalScroll):
     SandboxList #sandbox-table { height: 1fr; overflow-x: hidden; }
     """
 
-    # Row actions only apply while focus is in the sandbox list (enter=start
-    # arrives via on_data_table_row_selected, since the DataTable eats enter).
+    # Row actions only apply while focus is in the sandbox list. CRUD keys are
+    # the same in every tab (c create, e edit, d delete). Start/stop is one
+    # toggle on space, so the bar never changes with the container status.
     BINDINGS = [
-        ("a", "app.new_sandbox", "add"),     # CRUD keys are the same in
-        ("d", "app.remove", "delete"),       # every tab: a add, e edit, d delete
-        ("x", "app.stop", "stop"),
+        ("c", "app.new_sandbox", "create"),
+        ("d", "app.remove", "delete"),
+        ("space", "app.toggle_sandbox", "start/stop"),
         ("s", "app.exec_sandbox", "shell"),
         ("i", "app.info", "info"),
-        ("c", "app.gc_instances", "clean"),
     ]
 
     def compose(self) -> ComposeResult:
@@ -93,8 +94,9 @@ class SandboxList(VerticalScroll):
             on_right=lambda: self.app._focus_right_pane(),
         )
         table.add_column(" ", width=_ICON_W, key="icon")
-        table.add_column("PROJECT", width=_PROJECT_MIN, key="project")
+        table.add_column("NAME", width=_PROJECT_MIN, key="project")
         table.add_column("HARNESS", width=_HARNESS_MIN, key="harness")
+        yield InlineBanner(id="sb-banner")
         yield FilterBar(noun="sandboxes", id="sb-filter")
         yield table
 
@@ -146,7 +148,7 @@ class SandboxList(VerticalScroll):
         except Exception:
             pass
         if not self._rows:
-            msg = "no matches" if needle else "no sandboxes — press a to add"
+            msg = "no matches" if needle else "no sandboxes — press c to create one"
             table.add_row("", f"[dim]{msg}[/dim]", "")
             return
         for r in self._rows:
@@ -181,16 +183,6 @@ class SandboxList(VerticalScroll):
         if idx is None or idx < 0 or idx >= len(self._rows):
             return None
         return self._rows[idx]
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        # `enter` on a sandbox row → start (the App `enter` binding is consumed
-        # by the DataTable's row-select; this is the route that actually fires).
-        if event.data_table.id != "sandbox-table":
-            return
-        try:
-            self.app.action_start()
-        except Exception:
-            pass
 
 
 class RightPane(TabbedContent):
@@ -242,6 +234,7 @@ class MainLayout(Horizontal):
             with TabPane("Network Log", id="tab-netlog"):
                 yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
+                yield InlineBanner(id="rules-banner")
                 yield FilterBar(noun="rules", id="rules-filter")
                 yield NetworkRules()
             with TabPane("Mounts", id="tab-mounts"):
