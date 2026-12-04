@@ -363,10 +363,6 @@ def generate_keypair(gateway_image: str) -> tuple:
 def generate_sandbox_id(gateway_dir: Path) -> str:
     """A 3-hex-char id, unique among the live sandbox dirs. The dir is created
     here (mkdir is atomic), so two sandboxes starting at once never share an id."""
-    if (gateway_dir / "agents.json").exists() or (gateway_dir / "instances").is_dir():
-        raise RuntimeError(f"{gateway_dir} still has agents.json or instances/ (the names "
-                           "before the rename to sandboxes). Run "
-                           "egress/migrate_agent_to_sandbox.py first (see README.md).")
     sandboxes_dir = gateway_dir / "sandboxes"
     sandboxes_dir.mkdir(parents=True, exist_ok=True)
     for _ in range(20):
@@ -485,9 +481,8 @@ def ensure_sandbox_network(net_name: str, net_prefix: str, idx: int,
             capture_output=True, text=True)
         if subnet not in info.stdout.split():
             continue
-        # Only sandbox networks are removed (agent-net-<N>: the name before
-        # egress/migrate_agent_to_sandbox.py); any other network is the user's.
-        if not other.startswith(("sandbox-net-", "agent-net-")):
+        # Only sandbox networks are removed; any other network is the user's.
+        if not other.startswith("sandbox-net-"):
             raise RuntimeError(
                 f"network {other} already uses subnet {subnet}, which is reserved for "
                 f"sandbox networks (SANDBOX_NET_PREFIX {net_prefix} in paths.env)")

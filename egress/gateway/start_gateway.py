@@ -142,7 +142,7 @@ def sandbox_network_args(sandboxes_file: Path, net_prefix: str) -> list:
             continue
         if not net_name:
             log(f"WARNING: sandbox {sandbox.get('id', '?')} in {sandboxes_file} has no "
-                "net_name (run egress/migrate_agent_to_sandbox.py); skipped")
+                "net_name; skipped")
             continue
         idx = address.rsplit(".", 1)[-1]
         # .1 belongs to podman's bridge for this network, so the gateway uses .254.
@@ -199,9 +199,6 @@ def main() -> int:
     require_gateway_keypair(keys_dir)
 
     sandboxes_file = gateway_dir / "sandboxes.json"
-    if (gateway_dir / "agents.json").exists() or (gateway_dir / "instances").is_dir():
-        fail(f"{gateway_dir} still has agents.json or instances/ (the names before the "
-             "rename to sandboxes). Run egress/migrate_agent_to_sandbox.py first.")
     if not sandboxes_file.exists():
         sandboxes_file.write_text("[]\n")
 
@@ -262,11 +259,7 @@ def main() -> int:
     time.sleep(2)
     if not is_running(container):
         logs = subprocess.run(["podman", "logs", container], capture_output=True, text=True)
-        hint = ""
-        if "agents.json" in logs.stdout + logs.stderr:
-            hint = ("\nThe gateway image predates the rename to sandboxes.json. Rebuild it:\n"
-                    "  ~/agent-sandbox/image_build/egress/build.sh\n")
-        fail("Gateway container failed to start. Logs:\n" + logs.stdout + logs.stderr + hint)
+        fail("Gateway container failed to start. Logs:\n" + logs.stdout + logs.stderr)
 
     log(f"Running (rootless, DNS {dns_server})")
     for label, keyword, address, names in (

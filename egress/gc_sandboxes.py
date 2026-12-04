@@ -59,10 +59,6 @@ def main():
     sandboxes_dir = gateway_dir / "sandboxes"
     sandboxes_file = gateway_dir / "sandboxes.json"
 
-    if (gateway_dir / "instances").is_dir() or (gateway_dir / "agents.json").exists():
-        print(f"NOTE: {gateway_dir} still has instances/ or agents.json (names before the "
-              "rename to sandboxes); run egress/migrate_agent_to_sandbox.py first.")
-
     if not sandboxes_dir.is_dir():
         print("No sandboxes directory found — nothing to do.")
         return 0
