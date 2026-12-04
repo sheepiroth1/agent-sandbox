@@ -11,11 +11,11 @@ Socket selection (first that answers /_ping wins):
   2. The user's standard socket ``$XDG_RUNTIME_DIR/podman/podman.sock`` (only if
      podman.socket is already running — we never enable it).
   3. A **private** service the TUI starts itself:
-     ``podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman-<pid>.sock``
+     ``podman system service --time=20 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman-<pid>.sock``
      — no systemd, no persistent change; the dir is 0700 on the per-user tmpfs.
      One service per TUI process (so one TUI exiting never pulls the socket
      from under another). The TUI stops it on exit; if the TUI dies, it exits
-     after 120 s idle and its socket file is swept by the next TUI start. If it
+     after 20 s idle and its socket file is swept by the next TUI start. If it
      has exited while the TUI is open, the next call falls back to the CLI and
      a new service is started.
 
@@ -37,7 +37,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 _API = "/v4.0.0/libpod"
-_IDLE_S = 120          # private service exits after this long without requests
+_IDLE_S = 20           # private service exits after this long without requests
 _RECHECK_S = 30.0      # re-probe interval while no socket is usable
 _STARTING_RECHECK_S = 0.2  # ...while our private service is starting up
 _READY_TIMEOUT_S = 8.0
