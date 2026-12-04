@@ -9,9 +9,11 @@ from textual.widgets import DataTable, Input, Label, Select, Static
 from ..controllers import allowlist as al
 from ..sorting import SortEngine, SortKey, apply_header_labels, header_click
 from ..widgets.navigable_table import NavigableDataTable
+from ..widgets.filter_bar import FilterBar
+from ..widgets.popup import Popup
 
 
-class GlobalRuleFormScreen(ModalScreen):
+class GlobalRuleFormScreen(Popup):
     DEFAULT_CSS = """
     GlobalRuleFormScreen { align: center middle; }
     GlobalRuleFormScreen VerticalScroll { width: 64; height: auto; max-height: 80%; border: round $primary; padding: 1 2; }
@@ -53,9 +55,7 @@ class GlobalRuleFormScreen(ModalScreen):
         return k, entry, ports, cat
 
     def on_key(self, event) -> None:
-        if event.key == "escape":
-            self.dismiss()
-        elif event.key == "enter":
+        if event.key == "enter":
             self._save()
 
     def _save(self) -> None:
@@ -125,6 +125,7 @@ class GlobalRulesScreen(VerticalScroll):
         table.add_column("ENTRY", width=28, key="ENTRY")
         table.add_column("PORTS", width=12, key="PORTS")
         table.add_column("FILE", width=20, key="FILE")
+        yield FilterBar(noun="rules", id="gr-filter")
         yield table
 
     def on_mount(self) -> None:
@@ -187,11 +188,13 @@ class GlobalRulesScreen(VerticalScroll):
         apply_header_labels(table, self._sort, self._SORT_COLS)
         table.clear()
         rules = al.load_baseline()
+        total = len(rules)
         if self._cat_filter:
             rules = [r for r in rules if r.category == self._cat_filter]
         if self._needle:
             rules = [r for r in rules if self._needle in r.host.lower()
                      or self._needle in al.file_for(r).lower()]
+        self.query_one("#gr-filter", FilterBar).show(self._needle, len(rules), total)
         # Domains first, then IPs; sorted by the active column within that.
         self._rules = self._sort_rules(
             [r for r in rules if r.kind == "domain"]

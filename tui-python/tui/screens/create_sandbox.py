@@ -1,29 +1,47 @@
-"""Create Sandbox page — full-page form (no left panel).
+"""Create Sandbox popup.
 
-Field navigation: ↑/↓ move between fields. The project folder input offers
-inline directory completion (→ or tab accepts) plus a list of matching
-directories below it. The harness picker opens with → and closes with ←
-(taking the highlighted value). Checkboxes render as a plain ``[x]`` / ``[ ]``.
+Layout: one aligned row per field (fixed label column + field), and a single
+reserved status line under the folder field that shows — in this order — an
+error, the matching sub-directories, or a dim hint. The dialog never changes
+size.
+
+    Project folder  /home/user/my_project/photo_mer
+                    photo_merge/  photo_merge_old/
+    Harness         pi                              ▼
+    Egress gateway  [x]  route traffic through the egress gateway + rules
+    IPv6            [ ]
+
+    enter create · esc cancel · ↑/↓ field · tab/→ complete · space toggle
+
+Keys: ↑/↓ move between fields; tab or → accepts the inline path completion;
+the harness picker opens with → and closes with ← (taking the highlighted
+value); space toggles a checkbox; enter creates.
+
+On create the profile is registered and the start command is copied to the
+clipboard (same as starting an existing sandbox) — the TUI does not exit.
 """
 from __future__ import annotations
 
 import os
+import shlex
 from pathlib import Path
 
+from rich.markup import escape
 from textual import events
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
 from textual.content import Content
-from textual.screen import ModalScreen
 from textual.suggester import Suggester
 from textual.widgets import Checkbox, Input, Label, Select, Static
 from textual.widgets._select import SelectOverlay
 
 from .. import paths, reuse, state
-from ..controllers import sandbox as sbc
 from ..controllers import images as imgc
+from ..controllers import sandbox as sbc
+from ..widgets.popup import Popup
 
-_MAX_MATCHES = 8
+_MAX_MATCHES = 6
 
 
 def _dir_matches(value: str) -> tuple[str, list[str]]:
@@ -76,12 +94,16 @@ class PathInput(Input):
 
 
 class PlainCheckbox(Checkbox):
-    """Checkbox drawn as a simple ``[x]`` / ``[ ]``."""
+    """Checkbox drawn as a simple ``[x]`` / ``[ ]``. Only space toggles —
+    enter is left for the form (create)."""
+
+    inherit_bindings = False
+    BINDINGS = [Binding("space", "toggle_button", "toggle", show=False)]
 
     DEFAULT_CSS = """
-    PlainCheckbox { border: none; padding: 0; height: 1; background: transparent; }
+    PlainCheckbox { border: none; padding: 0; height: 1; background: transparent; width: 1fr; }
     PlainCheckbox:focus { border: none; background: $boost; }
-    PlainCheckbox:focus > .toggle--label { text-style: bold; }
+    PlainCheckbox > .toggle--label { color: $text-muted; }
     """
 
     @property
@@ -123,82 +145,85 @@ class HarnessSelect(Select):
         await super()._on_key(event)
 
 
-class CreateSandboxScreen(ModalScreen):
+class CreateSandboxScreen(Popup):
     DEFAULT_CSS = """
     CreateSandboxScreen { align: center middle; }
-    CreateSandboxScreen VerticalScroll { width: 76; height: auto; max-height: 90%; border: round $primary; padding: 1 2; }
-    CreateSandboxScreen #cs-matches { color: grey; height: auto; }
-    CreateSandboxScreen #cs-error { color: red; border: round red; padding: 0 1; height: auto; }
+    CreateSandboxScreen > Vertical {
+        width: 80; height: auto; border: round $primary; padding: 1 2;
+        background: $surface;
+    }
+    CreateSandboxScreen .row { height: 1; margin-bottom: 1; }
+    CreateSandboxScreen .row.tight { margin-bottom: 0; }
+    CreateSandboxScreen .label { width: 17; color: $text-muted; }
+    CreateSandboxScreen .row:focus-within > .label { color: $accent; text-style: bold; }
+    CreateSandboxScreen .field { width: 1fr; }
+    CreateSandboxScreen Input.field { background: $boost; }
+    CreateSandboxScreen Input.field:focus { background: $panel; }
+    CreateSandboxScreen #cs-status-row { height: 1; margin-bottom: 1; }
+    CreateSandboxScreen #cs-status-pad { width: 17; }
+    CreateSandboxScreen #cs-status { width: 1fr; color: $text-muted; }
+    CreateSandboxScreen #cs-status.error { color: $error; }
+    CreateSandboxScreen #cs-keys { color: $text-muted; margin-top: 1; }
     """
 
-    def __init__(self) -> None:
-        super().__init__()
-
     def compose(self) -> ComposeResult:
-        with VerticalScroll() as v:
+        harnesses = imgc.list_harnesses() or ["pi"]
+        with Vertical() as v:
             v.border_title = "create sandbox"
-            yield Label("project folder")
-            yield PathInput(placeholder="/home/user/my_project/...", id="cs-folder",
-                            suggester=PathSuggester())
-            yield Static("", id="cs-matches")
-            yield Label("harness  [dim](→ open, ← choose)[/dim]")
-            harnesses = imgc.list_harnesses() or ["pi"]
-            yield HarnessSelect([(h, h) for h in harnesses], value=harnesses[0],
-                                allow_blank=False, id="cs-harness")
-            yield PlainCheckbox("egress gateway (use the egress gateway + network rules)", True,
-                                id="cs-egress")
-            yield PlainCheckbox("ipv6", False, id="cs-ipv6")
-            yield Label("")
-            yield Static("[b]enter[/b]: create   [b]esc[/b]: cancel   "
-                         "[b]↑/↓[/b]: field   [b]tab/→[/b]: complete path   "
-                         "[b]space[/b]: toggle", id="cs-actions")
-            yield Static("", id="cs-error")
+            with Horizontal(classes="row tight"):
+                yield Label("Project folder", classes="label")
+                yield PathInput(placeholder="/home/user/my_project/...", id="cs-folder",
+                                suggester=PathSuggester(), compact=True, classes="field")
+            with Horizontal(id="cs-status-row"):
+                yield Static("", id="cs-status-pad")
+                yield Static("", id="cs-status")
+            with Horizontal(classes="row"):
+                yield Label("Harness", classes="label")
+                yield HarnessSelect([(h, h) for h in harnesses], value=harnesses[0],
+                                    allow_blank=False, compact=True, id="cs-harness",
+                                    classes="field")
+            with Horizontal(classes="row"):
+                yield Label("Egress gateway", classes="label")
+                yield PlainCheckbox("route traffic via the gateway + network rules",
+                                    True, id="cs-egress", classes="field")
+            with Horizontal(classes="row tight"):
+                yield Label("IPv6", classes="label")
+                yield PlainCheckbox("", False, id="cs-ipv6", classes="field")
+            yield Static("[b]enter[/b] create · [b]esc[/b] cancel · [b]↑/↓[/b] field · "
+                         "[b]tab/→[/b] complete · [b]space[/b] toggle · "
+                         "[b]→/←[/b] open/choose harness", id="cs-keys")
 
     def on_mount(self) -> None:
         self.query_one("#cs-folder", Input).focus()
-        self._show_matches("")
+        self._status("")
 
-    def _show_error(self, msg: str) -> None:
-        self.query_one("#cs-error", Static).update(msg)
-
-    def _show_matches(self, value: str) -> None:
-        """List matching sub-directories under the folder input."""
-        w = self.query_one("#cs-matches", Static)
+    # ---- the single status line under the folder field ----
+    def _status(self, value: str, error: str = "") -> None:
+        w = self.query_one("#cs-status", Static)
+        w.set_class(bool(error), "error")
+        if error:
+            w.update(f"✗ {escape(error)}")
+            return
         if not value:
-            w.update("")
+            w.update("type a path — tab completes, matching folders show here")
             return
         _, names = _dir_matches(value)
         if not names:
-            w.update("")
+            w.update("no matching folders")
             return
         shown = names[:_MAX_MATCHES]
-        more = f"  … +{len(names) - len(shown)}" if len(names) > len(shown) else ""
-        w.update("  " + "   ".join(n + "/" for n in shown) + more)
+        more = f"  +{len(names) - len(shown)} more" if len(names) > len(shown) else ""
+        w.update("  ".join(escape(n) + "/" for n in shown) + more)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "cs-folder":
-            self._show_matches(event.value)
+            self._status(event.value)
 
     def on_key(self, event) -> None:
-        # While the harness list is open (or focus is on the picker), its own
-        # enter/arrows are for choosing — don't create or change field.
-        in_harness = isinstance(self.focused, (SelectOverlay, HarnessSelect))
-        if event.key == "escape":
-            if isinstance(self.focused, SelectOverlay):
-                return  # escape just closes the list
-            self.app.pop_screen()
-        elif event.key == "enter":
-            if in_harness:
-                return
-            self._create()
-        elif event.key in ("up", "down"):
-            if in_harness:
-                return
+        # Enter creates — except while choosing a harness (enter picks it).
+        if event.key == "enter" and not isinstance(self.focused, (SelectOverlay, HarnessSelect)):
             event.stop()
-            if event.key == "up":
-                self.focus_previous()
-            else:
-                self.focus_next()
+            self._create()
 
     def _create(self) -> None:
         folder = self.query_one("#cs-folder", Input).value.strip()
@@ -207,21 +232,21 @@ class CreateSandboxScreen(ModalScreen):
         ipv6 = self.query_one("#cs-ipv6", Checkbox).value
 
         if not folder:
-            self._show_error("project folder is required")
+            self._status("", "project folder is required")
             return
         p = Path(folder).expanduser()
         if not p.is_dir():
-            self._show_error(f"not a directory: {p}")
+            self._status(folder, f"not a directory: {p}")
             return
         if reuse.inside_sandbox_dir(p, paths.env()):
-            self._show_error(f"{p} is inside the sandbox folder (no-go area). Choose a folder outside it.")
+            self._status(folder, f"{p} is inside the sandbox folder — choose a folder outside it")
             return
 
-        self._show_error("")
-        flags = {"ipv6": ipv6, "bypass_egress": not egress}
-        prof = state.register(str(p), harness, flags)
-        self.app.notify(f"created {prof.project_name}; starting…")
-        # Start: hand the tty over.
-        state.update_last_started(prof.id)
-        state.write_handover(sbc.start_argv(prof), prof.project_path)
-        self.app.exit()
+        prof = state.register(str(p), harness, flags={"ipv6": ipv6, "bypass_egress": not egress})
+        cmd = f"cd {shlex.quote(str(prof.project_path))} && " + shlex.join(sbc.start_argv(prof))
+        self.dismiss()
+        # Same as starting an existing sandbox: copy the start command (the
+        # user pastes it into their own console) and refresh the list.
+        self.app.notify(f"created [b]{escape(prof.project_name)}[/b]")
+        self.app._copy_cmd(cmd)
+        self.app._refresh_status()

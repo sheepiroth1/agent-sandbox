@@ -36,6 +36,10 @@ class AgentSandboxApp(App):
        grow to all rows and clip the bottom with no scroll). */
     #rules-table, #mounts-table, #gr-table, #bi-table { height: 1fr; }
     KeyBar { dock: bottom; height: 2; }
+    /* Notifications: lower-centre, just above the 2-line keybar, so they're
+       easy to see (Textual's default is bottom-right). */
+    ToastRack { align: center bottom; margin-bottom: 3; }
+    ToastHolder { align-horizontal: center; }
     """
 
     TITLE = "Agent Sandbox"
@@ -65,6 +69,7 @@ class AgentSandboxApp(App):
     def on_mount(self) -> None:
         # Default focus on the sandbox table so action keys work.
         self._focus_table()
+        self.call_after_refresh(self._install_top_tabs_no_wrap)
         # No background polling. Container status + gateway are loaded on
         # launch and refreshed after the TUI actions that change them, when the
         # Sandboxes tab is re-entered, and on `r`.
@@ -76,6 +81,16 @@ class AgentSandboxApp(App):
         self._refresh_gateway_async()
         self._refresh_status()
         self._update_keybar_for_focus()
+
+    def _install_top_tabs_no_wrap(self) -> None:
+        """Top tab bar: ←/→ stop at the first/last tab (no wrap-around)."""
+        try:
+            from textual.widgets._tabbed_content import ContentTabs
+            from .widgets.tabs_nowrap import install_no_wrap
+            tc = self.query_one("#top-tabs", TabbedContent)
+            install_no_wrap(tc.get_child_by_type(ContentTabs))
+        except Exception:
+            pass
 
     # ---- contextual bottom keybar ----
     # NOTE: App.focused is a plain property (not reactive), so a
@@ -92,6 +107,11 @@ class AgentSandboxApp(App):
             self._refresh_status()
 
     def _update_keybar_for_focus(self) -> None:
+        # While a popup is open its own widgets hold focus; leave the bar as
+        # it was — focus returns to the same widget when the popup closes
+        # (and that restore fires no new focus event).
+        if isinstance(self.screen, ModalScreen):
+            return
         try:
             kb = self.query_one(KeyBar)
         except Exception:
@@ -105,10 +125,10 @@ class AgentSandboxApp(App):
         except Exception:
             top_tabs = None
         if top_tabs is not None and self.focused is top_tabs:
-            kb.set_left("←/→:switch tab  ↓:enter")
+            kb.set_left("")
             return
         if active_top == "tab-build":
-            kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log")
+            kb.set_left("b:build  r:rebuild  R:rebuild-all  l:log  t:tree/flat")
             return
         if active_top == "tab-global":
             kb.set_left("a:add  e:edit  d:delete  s:sort")
@@ -126,15 +146,15 @@ class AgentSandboxApp(App):
         except Exception:
             rp_tabs = None
         if rp_tabs is not None and self.focused is rp_tabs:
-            kb.set_left("←/→:switch sub-tab  ↓:enter")
+            kb.set_left("")
         elif in_right and right_active == "tab-rules":
-            kb.set_left("a:add  e:edit  d:delete  space:toggle  A:toggle all  s:sort")
+            kb.set_left("a:add  e:edit  d:delete  space:expand  A:expand all  s:sort")
         elif in_right and right_active == "tab-mounts":
             kb.set_left("/:filter")
         elif in_right:
             kb.set_left("")
         else:
-            kb.set_left("enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh")
+            kb.set_left("a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh")
 
     # ---- focus helpers ----
     def action_back(self) -> None:
@@ -143,6 +163,13 @@ class AgentSandboxApp(App):
         fires when no modal is open."""
         if isinstance(self.screen, ModalScreen):
             return
+        # A filtered view: the first esc clears the filter (focus stays).
+        f = self.focused
+        for w in ([f, *f.ancestors] if f is not None else []):
+            if getattr(w, "_needle", "") and callable(getattr(w, "filter", None)):
+                w.filter("")
+                self.notify("filter cleared")
+                return
         # Inside the right pane but not on its tab bar -> right-pane tab bar.
         try:
             rp = self.query_one(MainLayout).query_one(RightPane)

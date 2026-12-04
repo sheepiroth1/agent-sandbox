@@ -86,6 +86,42 @@ def _fmt_date(s: str) -> str:
     return s[:10] if s else "-"
 
 
+def tree_order(rows: list[ImageRow]) -> list[tuple[ImageRow, int]]:
+    """Order rows as the image-layering tree, with each row's depth:
+
+        sandbox-base:latest              0
+          <harness>:latest               1   (FROM sandbox-base)
+            <harness>/<project>:<tag>    2   (FROM ${AGENT_IMAGE} = harness)
+        egress-gateway:latest            0   (independent: FROM debian)
+
+    Anything that doesn't fit the layering is listed afterwards at depth 0."""
+    by_name = {r.name: r for r in rows}
+    out: list[tuple[ImageRow, int]] = []
+    seen: set[str] = set()
+
+    def add(r: ImageRow, depth: int) -> None:
+        out.append((r, depth))
+        seen.add(r.name)
+
+    harness_refs = [n for n in by_name
+                    if n.startswith("localhost/") and n.endswith(":latest")
+                    and n not in (SANDBOX_BASE, GATEWAY)]
+    if SANDBOX_BASE in by_name:
+        add(by_name[SANDBOX_BASE], 0)
+    for href in sorted(harness_refs):
+        add(by_name[href], 1 if SANDBOX_BASE in by_name else 0)
+        h = href[len("localhost/"):-len(":latest")]
+        for r in sorted((r for r in rows if r.harness == h and r.name != href),
+                        key=lambda r: r.name):
+            add(r, 2 if SANDBOX_BASE in by_name else 1)
+    if GATEWAY in by_name:
+        add(by_name[GATEWAY], 0)
+    for r in rows:
+        if r.name not in seen:
+            add(r, 0)
+    return out
+
+
 def cascade_affected(image_ref: str) -> list[str]:
     """Child images invalidated by rebuilding/deleting this one."""
     hlist = list_harnesses()

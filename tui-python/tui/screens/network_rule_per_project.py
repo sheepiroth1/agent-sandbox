@@ -20,6 +20,7 @@ from ..controllers import allowlist as al
 from ..sorting import SortEngine, SortKey, apply_header_labels, header_click
 from ..textutil import wrap_cell, wrap_lines
 from ..widgets.navigable_table import NavigableDataTable
+from ..widgets.popup import Popup
 
 
 COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
@@ -88,7 +89,7 @@ class _DisplayRow:
 
 
 
-class RuleFormScreen(ModalScreen):
+class RuleFormScreen(Popup):
     """Add/edit a project rule. type = domain | ip | ip-cidr."""
 
     DEFAULT_CSS = """
@@ -141,7 +142,9 @@ class RuleFormScreen(ModalScreen):
                 from ..reuse import format_port_spec
                 r = al.Rule("project", "ip", full, str(net), format_port_spec(pset) if pset else "")
             else:
-                host = al.normalize_domain(entry)
+                # normalize_domain returns (kind, domain): kind 'suffix' = *.X
+                dkind, dom = al.normalize_domain(entry)
+                host = f"*.{dom}" if dkind == "suffix" else dom
                 r = al.Rule("project", "domain", full, host, ports)
         except ValueError as e:
             self.query_one("#rf-overlap", Label).update(f"[red]invalid: {e}[/red]")
@@ -153,9 +156,7 @@ class RuleFormScreen(ModalScreen):
         self._update_overlap()
 
     def on_key(self, event) -> None:
-        if event.key == "escape":
-            self.dismiss()
-        elif event.key == "enter":
+        if event.key == "enter":
             self._save()
 
     def _save(self) -> None:
@@ -185,7 +186,7 @@ class NetworkRules(NavigableDataTable):
         ("a", "add_rule", "add"),
         ("e", "edit_rule", "edit"),
         ("d", "delete_rule", "delete"),
-        ("space", "toggle_expand", "toggle expand/collapse"),
+        ("space", "toggle_expand", "expand/collapse"),
         ("A", "toggle_all", "expand/collapse all"),
         ("s", "sort_popup", "sort"),
     ]
@@ -362,6 +363,7 @@ class NetworkRules(NavigableDataTable):
                         break
         if target_row is None:
             target_row = bound_row if bound_row is not None else 0
+        self._update_filter_bar()
         if self._row_map:
             offs = [0]
             for h in self._row_heights:
@@ -419,6 +421,15 @@ class NetworkRules(NavigableDataTable):
         """`/` search: show only bounds with a member host containing needle."""
         self._needle = needle.lower()
         self._render()
+
+    def _update_filter_bar(self) -> None:
+        total = sum(len(b.members) for b in self._bounds)
+        shown = sum(len(b.members) for b in self._bounds
+                    if not self._needle or any(self._needle in r.host.lower() for r in b.members))
+        try:
+            self.app.query_one("#rules-filter").show(self._needle, shown, total)
+        except Exception:
+            pass
 
     def _current_bound_idx(self) -> int | None:
         dr = self._current_row()
@@ -529,7 +540,7 @@ class NetworkRules(NavigableDataTable):
     def action_edit_rule(self) -> None:
         r = self.selected_rule()
         if r is None or r.source != "project":
-            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
+            self.app.notify("edit baseline rules in [b]Network Rules (Global)[/b]",
                             severity="warning")
             return
         kind = r.kind
@@ -550,7 +561,7 @@ class NetworkRules(NavigableDataTable):
     def action_delete_rule(self) -> None:
         r = self.selected_rule()
         if r is None or r.source != "project":
-            self.app.notify("baseline rows are edited in the Network Rules (Global) tab",
+            self.app.notify("edit baseline rules in [b]Network Rules (Global)[/b]",
                             severity="warning")
             return
         al.delete_project(self._project_id, r.kind, r.raw)
