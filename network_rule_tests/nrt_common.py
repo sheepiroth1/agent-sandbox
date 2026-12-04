@@ -1,4 +1,4 @@
-"""Shared helpers for the agent_* tests. Runs inside the agent container."""
+"""Shared helpers for the sandbox_* tests. Runs inside the sandbox container."""
 import socket
 import ssl
 import sys

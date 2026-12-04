@@ -39,7 +39,7 @@ c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 
 (tmp / "base").mkdir(parents=True)
-(tmp / "proj/agent1").mkdir(parents=True)
+(tmp / "proj/sandbox1").mkdir(parents=True)
 (tmp / "rt/rules").mkdir(parents=True)
 
 # ── baseline (global) rules ────────────────────────────────────────────────
@@ -61,21 +61,21 @@ spec.loader.exec_module(c)
 #   Case 1: 10.0.10.0/24 :80,443         (broader -> merged == {80,443})
 #   Case 2: 10.0.20.0/24 :443            (narrower -> merged == {80,443})
 #   Case 3: 10.9.0.0/24  :443            (disjoint, non-adjacent -> kept)
-(tmp / "proj/agent1/allowed_ips.conf").write_text(
+(tmp / "proj/sandbox1/allowed_ips.conf").write_text(
     "10.0.10.0/24:80,443\n"
     "10.0.20.0/24:443\n"
     "10.9.0.0/24:443\n"
 )
-(tmp / "proj/agent1/allowed_domains.conf").write_text(
+(tmp / "proj/sandbox1/allowed_domains.conf").write_text(
     "api1.nrt.test:80,443\n"
     "api2.nrt.test:443\n"
     "only-proj.nrt.test:443\n"
 )
 
-agents = [{"id": "agent1", "project": "agent1", "wg_address": "10.100.0.9",
+sandboxes = [{"id": "sandbox1", "project": "sandbox1", "wg_address": "10.100.0.9",
            "wg_public_key": "x", "wg6_address": None}]
-policies = c.compile_policies(agents)
-pol = policies["agent1"]
+policies = c.compile_policies(sandboxes)
+pol = policies["sandbox1"]
 
 ip_entries = dict(pol["ip_port_entries"])          # cidr -> sorted port list
 exact_domains = pol["exact_domains"]               # domain -> frozenset(ports)
@@ -115,6 +115,6 @@ for name, got, want in checks:
     ok &= got == want
     print(f"{status}  {name:<46} got={got} expected={want}")
 
-print("\nmerged IPs:\n" + (tmp / "merged/agent1/allowed_ips.conf").read_text())
-print("merged domains:\n" + (tmp / "merged/agent1/allowed_domains.conf").read_text())
+print("\nmerged IPs:\n" + (tmp / "merged/sandbox1/allowed_ips.conf").read_text())
+print("merged domains:\n" + (tmp / "merged/sandbox1/allowed_domains.conf").read_text())
 sys.exit(0 if ok else 1)

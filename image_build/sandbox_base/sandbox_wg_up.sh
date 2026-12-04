@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Brings up the agent's WireGuard tunnel (boringtun) and routes all traffic through it.
+# Brings up the sandbox's WireGuard tunnel (boringtun) and routes all traffic through it.
 # Replaces wg-quick, which writes to /proc/sys (read-only in a rootless container).
 set -euo pipefail
 
@@ -12,7 +12,7 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 if [[ ! -e /sys/class/net/wg0 ]]; then
-    echo "[agent] ERROR: wg0 did not appear after boringtun start" >&2
+    echo "[sandbox] ERROR: wg0 did not appear after boringtun start" >&2
     exit 1
 fi
 
@@ -39,7 +39,7 @@ for ns in $(sed -n 's/^DNS *= *//p' "$CONF" | tr ',' ' '); do
     echo "nameserver $ns" >> /etc/resolv.conf
 done
 if [[ ! -s /etc/resolv.conf ]]; then
-    echo "[agent] ERROR: no DNS line in $CONF" >&2
+    echo "[sandbox] ERROR: no DNS line in $CONF" >&2
     exit 1
 fi
 

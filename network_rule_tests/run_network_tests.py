@@ -6,18 +6,18 @@ Test layout (see network_tests.md for why):
     dual-stack podman network, nrt-remote-net (10.89.77.0/24, fd00:6e72:7400::/64).
     The gateway joins that network, so it plays the part of an internet server
     with both an IPv4 and an IPv6 address.
-  - The agent is started with the real agent_sandbox_start.py (--ipv6 --exec), and
-    each agent_*_test.py runs inside it. This folder is the agent's working folder (~/network_rule_tests).
+  - The sandbox is started with the real agent_sandbox_start.py (--ipv6 --exec), and
+    each sandbox_*_test.py runs inside it. This folder is the sandbox's working folder (~/network_rule_tests).
 
 Steps:
   1. Start the gateway if needed; create nrt-remote-net and the remote container.
-  2. Start the agent once so it is registered; install allowlist/ as its project allowlist.
+  2. Start the sandbox once so it is registered; install allowlist/ as its project allowlist.
   3. Run each test; print a summary.
   4. Remove the remote container, disconnect the gateway, restore the allowlist.
 
 Usage: run_network_tests.py [--keep] [--multi] [TEST_FILE ...]
-  default: all agent_*_test.py, then the multi-agent check (2 agents at once)
-  --multi: only the multi-agent check
+  default: all sandbox_*_test.py, then the multi-sandbox check (2 sandboxes at once)
+  --multi: only the multi-sandbox check
 """
 import json
 import re
@@ -40,7 +40,7 @@ REMOTE4, REMOTE6 = "10.89.77.10", "fd00:6e72:7400::10"
 # Second address pair on the same container, listed WITHOUT ports in the test allowlist.
 NOPORT4, NOPORT6 = "10.89.77.11", "fd00:6e72:7400::11"
 PROJECT_ID = "--" + str(HERE).lstrip("/").replace("/", "-") + "--"
-# The test agents start from this folder (inside the sandbox folder), which
+# The test sandboxes start from this folder (inside the sandbox folder), which
 # agent_sandbox_start.py refuses without this flag.
 START = [sys.executable, str(ROOT / "agent_sandbox_start.py"), "--harness", "pi",
          "--bypass-sandbox-dir-check"]
@@ -63,10 +63,10 @@ def gateway_running():
     return out.stdout.strip() == GATEWAY
 
 
-GATEWAY_SETTLE = 5  # seconds for the gateway to poll agents.json + compile rules + sing-box reload
+GATEWAY_SETTLE = 5  # seconds for the gateway to poll sandboxes.json + compile rules + sing-box reload
 
 
-def start_agent(*args, ipv6=True, settle=GATEWAY_SETTLE):
+def start_sandbox(*args, ipv6=True, settle=GATEWAY_SETTLE):
     flags = ["--ipv6"] if ipv6 else []
     command = "exec " + " ".join(shlex.quote(a) for a in args)
     if settle:
@@ -118,7 +118,7 @@ def install_allowlist():
 
 
 def run_live_update(test):
-    """Adds a rule while the agent test runs, after it prints WAITING_FOR_ADD/REMOVE.
+    """Adds a rule while the sandbox test runs, after it prints WAITING_FOR_ADD/REMOVE.
 
     The test and runner share a marker contract: the test prints WAITING_FOR_ADD
     then WAITING_FOR_REMOVE, and this handler acts on each. If a marker never
@@ -166,8 +166,8 @@ def category_add():
     dom, ips = category_files(".conf")
     for f in (dom, ips):
         f.parent.mkdir(exist_ok=True)
-    dom.write_text("# Custom category created by agent_category_files_test.py\ncatfile.nrt.test:9443\n")
-    ips.write_text("# Custom category created by agent_category_files_test.py\n10.89.77.10:9102\n")
+    dom.write_text("# Custom category created by sandbox_category_files_test.py\ncatfile.nrt.test:9443\n")
+    ips.write_text("# Custom category created by sandbox_category_files_test.py\n10.89.77.10:9102\n")
 
 
 def category_rename(old, new):
@@ -230,13 +230,13 @@ def run_category_files(test):
     return subprocess.CompletedProcess(proc.args, proc.returncode, "".join(out), err)
 
 
-# Two agents that run at the same time, each from its own project folder (created
+# Two sandboxes that run at the same time, each from its own project folder (created
 # under this folder, removed afterwards) with its own allowlist. TCP ports 9101 and
 # 9102 are served by the remote container; each project allows only one of them.
-MULTI_AGENTS = [("multi_agent_a", 9101, 9102), ("multi_agent_b", 9102, 9101)]
-MULTI_PROBE = "agent_multi_agent_probe.py"
+MULTI_SANDBOXES = [("multi_sandbox_a", 9101, 9102), ("multi_sandbox_b", 9102, 9101)]
+MULTI_PROBE = "sandbox_multi_sandbox_probe.py"
 # Marker file the runner puts in each project's HOME (project_mounts/<project-id>/home) so the
-# probe can check it reads its own HOME and cannot find the other agent's.
+# probe can check it reads its own HOME and cannot find the other sandbox's.
 HOME_MARKER = "nrt-home-marker-"
 
 
@@ -244,14 +244,14 @@ def multi_project_id(name):
     return "--" + str(HERE / name).lstrip("/").replace("/", "-") + "--"
 
 
-def run_multi_agent():
-    """Starts both agents together. Each waits until the other is registered with
+def run_multi_sandbox():
+    """Starts both sandboxes together. Each waits until the other is registered with
     the gateway, then checks its own allowlist, the other's allowlist, that it
-    cannot reach the other agent, and that it sees only its own sessions and HOME."""
-    agents_file = GATEWAY_DIR / "agents.json"
+    cannot reach the other sandbox, and that it sees only its own sessions and HOME."""
+    sandboxes_file = GATEWAY_DIR / "sandboxes.json"
     procs = []
-    for i, (name, own, other) in enumerate(MULTI_AGENTS):
-        other_name = MULTI_AGENTS[1 - i][0]
+    for i, (name, own, other) in enumerate(MULTI_SANDBOXES):
+        other_name = MULTI_SANDBOXES[1 - i][0]
         folder = HERE / name
         folder.mkdir(exist_ok=True)
         shutil.copy(HERE / "nrt_common.py", folder)
@@ -271,7 +271,7 @@ def run_multi_agent():
     for name, folder, command in procs:
         started.append(subprocess.Popen(
             [*START, "--exec",
-             # The peer list is filled in from agents.json once both are registered.
+             # The peer list is filled in from sandboxes.json once both are registered.
              f'while [ ! -s peers ]; do sleep 1; done; '
              f'{command.replace("PEERS", "$(cat peers)")}'],
             cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -280,15 +280,15 @@ def run_multi_agent():
     by_project = {}
     for _ in range(60):
         try:
-            entries = json.loads(agents_file.read_text())
+            entries = json.loads(sandboxes_file.read_text())
         except (OSError, ValueError):
             entries = []
         by_project = {e["project"]: e for e in entries}
-        if all(multi_project_id(n) in by_project for n, _, _ in MULTI_AGENTS):
+        if all(multi_project_id(n) in by_project for n, _, _ in MULTI_SANDBOXES):
             break
         time.sleep(1)
     for i, (name, folder, _) in enumerate(procs):
-        other = MULTI_AGENTS[1 - i][0]
+        other = MULTI_SANDBOXES[1 - i][0]
         peer = by_project.get(multi_project_id(other), {})
         idx = peer.get("wg_address", "0.0.0.0").rsplit(".", 1)[-1]
         addresses = [peer.get("wg_address", "0.0.0.0"), f"10.90.{idx}.2"]
@@ -304,10 +304,10 @@ def run_multi_agent():
 def clean_up_files():
     """Removes every file and folder a test run creates on the host, so the run
     does not leave anything behind in the sandbox folders or in this folder."""
-    # The gateway rewrites merged/<project> until it has seen the agents leave
-    # agents.json (it polls every 2 s). Wait for that so nothing is recreated.
+    # The gateway rewrites merged/<project> until it has seen the sandboxes leave
+    # sandboxes.json (it polls every 2 s). Wait for that so nothing is recreated.
     time.sleep(GATEWAY_SETTLE)
-    for name, _, _ in MULTI_AGENTS:
+    for name, _, _ in MULTI_SANDBOXES:
         project = multi_project_id(name)
         for path in (HERE / name,
                      NETWORK_RULES / "project_rules" / project,
@@ -318,7 +318,7 @@ def clean_up_files():
         NETWORK_RULES / "project_rules" / PROJECT_ID,   # test allowlist
         SINGBOX / "merged" / PROJECT_ID,              # written by the gateway
         ROOT / "project_mounts" / PROJECT_ID,         # created by agent_sandbox_start.py
-        HERE / "__pycache__",                         # nrt_common imported in agents
+        HERE / "__pycache__",                         # nrt_common imported in sandboxes
     ):
         shutil.rmtree(path, ignore_errors=True)
 
@@ -334,17 +334,17 @@ def gateway_env(name):
 def test_args(test):
     """Extra arguments some tests need: the names and addresses the gateway uses."""
     if "wsl_host" in test:
-        # agent_wsl_host_test.py: the WSL host (Windows). Gateway env WSL_HOST_NAME / WSL_HOST_IP.
+        # sandbox_wsl_host_test.py: the WSL host (Windows). Gateway env WSL_HOST_NAME / WSL_HOST_IP.
         return [gateway_env("WSL_HOST_NAME"), gateway_env("WSL_HOST_IP")]
     if "container_host" in test:
-        # agent_container_host_test.py: the container host. Agents see it at the stand-in (see controller.py).
+        # sandbox_container_host_test.py: the container host. Sandboxes see it at the stand-in (see controller.py).
         real = gateway_env("CONTAINER_HOST_IP")
         return ["198.18.0.2" if real.startswith("169.254.") else real]
     return []
 
 
 def start_container_host_servers():
-    """TCP servers on the container host itself for agent_container_host_test.py (0.0.0.0, so the
+    """TCP servers on the container host itself for sandbox_container_host_test.py (0.0.0.0, so the
     pasta-mapped address reaches them): 9301 is listed as @container-host:9301, 9302 is not."""
     return subprocess.Popen([sys.executable, str(HERE / "remote_server_tcp.py"), "9301-9302"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
@@ -369,16 +369,16 @@ _MARKER_PRINT_RE = re.compile(r'print\(\s*[frbu]*["\']WAITING_FOR_')
 def validate_dispatch():
     """Static check, run before any test: catch dispatch/filename drift early.
 
-    Contract: an agent_*_test.py is dynamic iff its filename contains a
+    Contract: a sandbox_*_test.py is dynamic iff its filename contains a
     DYNAMIC_HANDLERS keyword, iff it prints WAITING_FOR_* markers its handler
     acts on. A rename that changes the separator (e.g. -→_) breaks the keyword
     match and would silently route a marker-emitting test to the static path —
     the exact failure that once looked like a sing-box reload bug. Fail fast,
-    with the real cause, before starting the gateway or any agent.
+    with the real cause, before starting the gateway or any sandbox.
     """
     keywords = [kw for kw, _ in DYNAMIC_HANDLERS]
     problems = []
-    for path in sorted(HERE.glob("agent_*_test.py")):
+    for path in sorted(HERE.glob("sandbox_*_test.py")):
         test = path.name
         src = path.read_text(errors="replace")
         emits_markers = bool(_MARKER_PRINT_RE.search(src))
@@ -402,7 +402,7 @@ def main():
     args = sys.argv[1:]
     keep = "--keep" in args
     names = [a for a in args if a not in ("--keep", "--multi")]
-    tests = names if names else ([] if "--multi" in args else sorted(p.name for p in HERE.glob("agent_*_test.py")))
+    tests = names if names else ([] if "--multi" in args else sorted(p.name for p in HERE.glob("sandbox_*_test.py")))
     validate_dispatch()  # fail fast on dispatch/filename drift before starting anything
     container_host_servers = start_container_host_servers()
     try:
@@ -415,7 +415,7 @@ def main():
         for test in tests:
             print(f"\n===== {test}", flush=True)
             ipv6 = "ipv6_disabled" not in test
-            # Dynamic tests stream the agent's stdout and act on WAITING_FOR_*
+            # Dynamic tests stream the sandbox's stdout and act on WAITING_FOR_*
             # markers mid-run. Dispatch is driven by DYNAMIC_HANDLERS (single
             # source of truth, also used by validate_dispatch). A rename that
             # changes the separator (e.g. -→_) would break the keyword match
@@ -428,7 +428,7 @@ def main():
                 print(f"[runner] dispatched: {handler.__name__}", flush=True)
                 run = handler(test)
             else:
-                run = start_agent("python3", test, *test_args(test), ipv6=ipv6)
+                run = start_sandbox("python3", test, *test_args(test), ipv6=ipv6)
             if not dynamic:
                 unhandled = [l.strip() for l in run.stdout.splitlines()
                              if l.startswith("WAITING_FOR_")]
@@ -443,19 +443,19 @@ def main():
                             f"but no dynamic handler matched its name, so it ran as a static test "
                             f"and the markers were ignored. Check the dispatch keywords "
                             f"(live_update/category_files) vs the test filename."))
-            lines =[l for l in run.stdout.splitlines() if not l.startswith("[agent]")]
+            lines =[l for l in run.stdout.splitlines() if not l.startswith("[sandbox]")]
             print("\n".join(lines))
             if run.stderr.strip():
                 print(run.stderr.strip())
             result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
             summary.append((test, run.returncode == 0, result))
         if not names or "--multi" in args:
-            print(f"\n===== {len(MULTI_AGENTS)} agents at the same time", flush=True)
-            for name, code, out in run_multi_agent():
-                lines = [l for l in out.splitlines() if not l.startswith("[agent]")]
+            print(f"\n===== {len(MULTI_SANDBOXES)} sandboxes at the same time", flush=True)
+            for name, code, out in run_multi_sandbox():
+                lines = [l for l in out.splitlines() if not l.startswith("[sandbox]")]
                 print(f"--- {name}\n" + "\n".join(lines))
                 result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
-                summary.append((f"multi-agent: {name}", code == 0, result))
+                summary.append((f"multi-sandbox: {name}", code == 0, result))
         print("\n===== SUMMARY")
         for test, ok, result in summary:
             print(f"{'PASS' if ok else 'FAIL'}  {test:<36} {result}")

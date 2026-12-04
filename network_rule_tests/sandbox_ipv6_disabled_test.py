@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent started WITHOUT --ipv6: IPv6 must be unusable, even to an allowlisted address.
+"""Sandbox started WITHOUT --ipv6: IPv6 must be unusable, even to an allowlisted address.
 
 Run by run_network_tests.py with ipv6=False. Rule [fd00:6e72:7400::10]:9201 is listed.
 """

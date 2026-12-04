@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Start the egress gateway container (rootless podman).
 
-The gateway can start before any agent is registered. Agents that start later
-connect it to their isolated network themselves, and the gateway picks them up
-from agents.json.
+The gateway can start before any sandbox is registered. Sandboxes that start
+later connect it to their isolated network themselves, and the gateway picks them
+up from sandboxes.json.
 """
 
 import argparse
@@ -126,24 +126,30 @@ def detect_container_host(env: dict) -> str:
     return "169.254.1.2" if result.returncode == 0 and result.stdout.strip() else ""
 
 
-def agent_network_args(agents_file: Path, net_prefix: str) -> list:
-    """--network options for every agent network that already exists."""
+def sandbox_network_args(sandboxes_file: Path, net_prefix: str) -> list:
+    """--network options for every registered sandbox network that already exists.
+    The network name is the entry's net_name (sandbox-net-<id>); its subnet, and
+    so the gateway's address on it, comes from the WireGuard index."""
     try:
-        agents = json.loads(agents_file.read_text())
+        sandboxes = json.loads(sandboxes_file.read_text())
     except (OSError, ValueError) as exc:
-        fail(f"cannot read {agents_file}: {exc}")
+        fail(f"cannot read {sandboxes_file}: {exc}")
     args = []
-    for agent in agents:
-        address = agent.get("wg_address")
+    for sandbox in sandboxes:
+        address = sandbox.get("wg_address")
+        net_name = sandbox.get("net_name")
         if not address:
             continue
+        if not net_name:
+            log(f"WARNING: sandbox {sandbox.get('id', '?')} in {sandboxes_file} has no "
+                "net_name (run egress/migrate_agent_to_sandbox.py); skipped")
+            continue
         idx = address.rsplit(".", 1)[-1]
-        net_name = f"agent-net-{idx}"
         # .1 belongs to podman's bridge for this network, so the gateway uses .254.
         if podman_ok("network", "exists", net_name):
             args += ["--network", f"{net_name}:ip={net_prefix}.{idx}.254"]
         else:
-            log(f"WARNING: network {net_name} does not exist (agent may not have started)")
+            log(f"WARNING: network {net_name} does not exist (sandbox may not have started)")
     return args
 
 
@@ -151,7 +157,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Start the egress gateway container (rootless). The gateway can start "
-            "before any agent; agents connect to it when they start."
+            "before any sandbox; sandboxes connect to it when they start."
         ),
     )
     parser.parse_args()
@@ -164,7 +170,7 @@ def main() -> int:
     wireguard_dir = Path(env["WIREGUARD_DIR"])
     image = env["GATEWAY_IMAGE"]
     container = env.get("GATEWAY_CONTAINER", "egress-gateway")
-    net_prefix = env.get("AGENT_NET_PREFIX", "10.90")
+    net_prefix = env.get("SANDBOX_NET_PREFIX", "10.90")
     dns_server = env.get("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
     wg6_gateway_ip = env.get("WG6_GATEWAY_IP", "fd10:100::1")
     wg6_subnet = env.get("WG6_SUBNET", "fd10:100::/64")
@@ -192,17 +198,20 @@ def main() -> int:
 
     require_gateway_keypair(keys_dir)
 
-    agents_file = gateway_dir / "agents.json"
-    if not agents_file.exists():
-        agents_file.write_text("[]\n")
+    sandboxes_file = gateway_dir / "sandboxes.json"
+    if (gateway_dir / "agents.json").exists() or (gateway_dir / "instances").is_dir():
+        fail(f"{gateway_dir} still has agents.json or instances/ (the names before the "
+             "rename to sandboxes). Run egress/migrate_agent_to_sandbox.py first.")
+    if not sandboxes_file.exists():
+        sandboxes_file.write_text("[]\n")
 
     for name in ("allowed_domains.conf", "allowed_ips.conf"):
         (network_rules_dir / "global_rules" / name).touch()
 
     subprocess.run(["podman", "rm", "-f", container], capture_output=True)
 
-    # Default podman network for upstream access, plus every existing agent network.
-    network_args = ["--network", "podman", *agent_network_args(agents_file, net_prefix)]
+    # Default podman network for upstream access, plus every existing sandbox network.
+    network_args = ["--network", "podman", *sandbox_network_args(sandboxes_file, net_prefix)]
 
     # The IPv6 sysctl only exists when the host kernel has IPv6 enabled.
     ipv6_args = []
@@ -213,7 +222,7 @@ def main() -> int:
 
     # Paths inside the container are unchanged; only the host folders moved.
     mounts = [
-        (gateway_dir / "agents.json", "/etc/egress/agents.json", "ro"),
+        (sandboxes_file, "/etc/egress/sandboxes.json", "ro"),
         (keys_dir, "/etc/egress/wg-keys", "ro"),
         (network_rules_dir / "global_rules", "/etc/egress/global_rules", "ro"),
         (network_rules_dir / "project_rules", "/etc/egress/project_rules", "ro"),
@@ -227,7 +236,7 @@ def main() -> int:
         "--hostname", container,
         "--cap-drop", "ALL",
         "--cap-add", "NET_ADMIN",
-        # sing-box answers the agents' DNS on port 53 of the gateway's tunnel address.
+        # sing-box answers the sandboxes' DNS on port 53 of the gateway's tunnel address.
         "--cap-add", "NET_BIND_SERVICE",
         "--device", "/dev/net/tun",
         "--tz=local",
@@ -237,7 +246,7 @@ def main() -> int:
         "-e", f"WG6_GATEWAY_IP={wg6_gateway_ip}",
         "-e", f"WG6_SUBNET={wg6_subnet}",
         "-e", f"SINGBOX_DNS_SERVER={dns_server}",
-        "-e", f"AGENT_NET_PREFIX={net_prefix}",
+        "-e", f"SANDBOX_NET_PREFIX={net_prefix}",
         "-e", f"WSL_HOST_IP={WSL_HOST}",
         "-e", f"WSL_HOST_NAME={WSL_HOST_NAME}",
         "-e", f"CONTAINER_HOST_IP={CONTAINER_HOST}",
@@ -253,7 +262,11 @@ def main() -> int:
     time.sleep(2)
     if not is_running(container):
         logs = subprocess.run(["podman", "logs", container], capture_output=True, text=True)
-        fail("Gateway container failed to start. Logs:\n" + logs.stdout + logs.stderr)
+        hint = ""
+        if "agents.json" in logs.stdout + logs.stderr:
+            hint = ("\nThe gateway image predates the rename to sandboxes.json. Rebuild it:\n"
+                    "  ~/agent-sandbox/image_build/egress/build.sh\n")
+        fail("Gateway container failed to start. Logs:\n" + logs.stdout + logs.stderr + hint)
 
     log(f"Running (rootless, DNS {dns_server})")
     for label, keyword, address, names in (
@@ -263,7 +276,7 @@ def main() -> int:
         if address:
             note = ""
             if address.startswith("169.254."):
-                note = ", agents see it as 198.18.0.2 (sing-box drops link-local addresses)"
+                note = ", sandboxes see it as 198.18.0.2 (sing-box drops link-local addresses)"
             log(f"{label}: {address} (DNS: {names}; allowlist keyword: {keyword}{note})")
         else:
             reason = "not WSL and not set in settings.conf" if keyword == "@wsl-host" else "address not found"

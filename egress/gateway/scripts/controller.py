@@ -34,7 +34,7 @@ from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
 
-AGENTS_FILE = Path(os.getenv("AGENTS_FILE", "/etc/egress/agents.json"))
+SANDBOXES_FILE = Path(os.getenv("SANDBOXES_FILE", "/etc/egress/sandboxes.json"))
 BASELINE_DIR = Path(os.getenv("BASELINE_DIR", "/etc/egress/global_rules"))
 PROJECT_DIR = Path(os.getenv("PROJECT_DIR", "/etc/egress/project_rules"))
 MERGED_DIR = Path(os.getenv("MERGED_DIR", "/etc/egress/merged"))
@@ -49,10 +49,10 @@ WG_SUBNET = os.getenv("WG_SUBNET", "10.100.0.0/24")
 WG6_GATEWAY_IP = os.getenv("WG6_GATEWAY_IP", "fd10:100::1")
 WG6_SUBNET = os.getenv("WG6_SUBNET", "fd10:100::/64")
 SINGBOX_DNS_SERVER = os.getenv("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
-AGENT_NET_PREFIX = os.getenv("AGENT_NET_PREFIX", "10.90")
-# Local hosts the agents may reach, all set by start_gateway.py (empty when unknown).
+SANDBOX_NET_PREFIX = os.getenv("SANDBOX_NET_PREFIX", "10.90")
+# Local hosts the sandboxes may reach, all set by start_gateway.py (empty when unknown).
 # Each has an allowlist keyword (replaced by the address) and DNS names the gateway
-# answers. Agents run with --no-hosts, so these answers are the only mapping.
+# answers. Sandboxes run with --no-hosts, so these answers are the only mapping.
 # CONTAINER_HOST: ip or domain name of the host running the container (the podman
 # host). Platform-independent: WSL Linux side on WSL, the box itself on plain Linux.
 CONTAINER_HOST_IP = os.getenv("CONTAINER_HOST_IP", "")
@@ -61,15 +61,15 @@ CONTAINER_HOST_IP = os.getenv("CONTAINER_HOST_IP", "")
 WSL_HOST_IP = os.getenv("WSL_HOST_IP", "")
 WSL_HOST_NAME = os.getenv("WSL_HOST_NAME", "")      # "<hostname>.local"
 # sing-box's TUN drops link-local destinations (169.254.0.0/16) before routing, so
-# agents cannot use the container host address (pasta's 169.254.1.2) directly. They
+# sandboxes cannot use the container host address (pasta's 169.254.1.2) directly. They
 # get this stand-in address instead (RFC 2544 benchmark range, never on a real
 # network); the allowlist matches it, then a route rule rewrites it to the real
 # address.
-CONTAINER_HOST_AGENT_IP = os.getenv("CONTAINER_HOST_AGENT_IP", "198.18.0.2")
+CONTAINER_HOST_SANDBOX_IP = os.getenv("CONTAINER_HOST_SANDBOX_IP", "198.18.0.2")
 
 
-def agent_address(real):
-    return CONTAINER_HOST_AGENT_IP if real and ipaddress.ip_address(real).is_link_local else real
+def sandbox_address(real):
+    return CONTAINER_HOST_SANDBOX_IP if real and ipaddress.ip_address(real).is_link_local else real
 
 
 # @container-host / @wsl-host keyword table (shared with merge_allowlist so the
@@ -77,13 +77,13 @@ def agent_address(real):
 LOCAL_HOSTS = ac.LOCAL_HOSTS
 # Stand-in address -> real address. sing-box rewrites the destination first; the
 # allowlist then matches the real address, so keywords expand to the real address.
-ADDRESS_OVERRIDES = {agent_address(real): real for real in (CONTAINER_HOST_IP, WSL_HOST_IP)
-                     if real and agent_address(real) != real}
+ADDRESS_OVERRIDES = {sandbox_address(real): real for real in (CONTAINER_HOST_IP, WSL_HOST_IP)
+                     if real and sandbox_address(real) != real}
 # The container shares the host kernel, so this reflects whether the host has IPv6.
 HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
 
 DEBOUNCE_SECONDS = 0.5
-AGENT_POLL_SECONDS = 2.0
+SANDBOX_POLL_SECONDS = 2.0
 
 logging.basicConfig(
     level=logging.INFO,
@@ -106,52 +106,52 @@ signal.signal(signal.SIGTERM, stop_handler)
 signal.signal(signal.SIGINT, stop_handler)
 
 
-def load_agents():
-    if not AGENTS_FILE.exists():
+def load_sandboxes():
+    if not SANDBOXES_FILE.exists():
         return []
-    data = json.loads(AGENTS_FILE.read_text(encoding="utf-8"))
+    data = json.loads(SANDBOXES_FILE.read_text(encoding="utf-8"))
     if not isinstance(data, list):
-        raise ValueError("agents.json must contain an array")
-    agents, seen_ids, seen_addrs = [], set(), set()
+        raise ValueError("sandboxes.json must contain an array")
+    sandboxes, seen_ids, seen_addrs = [], set(), set()
     for item in data:
         if "wg_address" not in item or "wg_public_key" not in item:
-            logging.warning("Skipping agents.json entry without wg_address/wg_public_key: %s", item.get("id", "<unknown>"))
+            logging.warning("Skipping sandboxes.json entry without wg_address/wg_public_key: %s", item.get("id", "<unknown>"))
             continue
-        agent_id = item["id"]
-        project = item.get("project", agent_id)
+        sandbox_id = item["id"]
+        project = item.get("project", sandbox_id)
         wg_address = item["wg_address"]
         wg_public_key = item["wg_public_key"]
         wg6_address = item.get("wg6_address")
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", agent_id):
-            raise ValueError(f"Invalid agent ID: {agent_id}")
-        if agent_id in seen_ids:
-            raise ValueError(f"Duplicate agent ID: {agent_id}")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", sandbox_id):
+            raise ValueError(f"Invalid sandbox ID: {sandbox_id}")
+        if sandbox_id in seen_ids:
+            raise ValueError(f"Duplicate sandbox ID: {sandbox_id}")
         if wg_address in seen_addrs:
             raise ValueError(f"Duplicate WireGuard address: {wg_address}")
         try:
             ipaddress.ip_address(wg_address)
         except ValueError:
-            raise ValueError(f"Invalid WireGuard address for {agent_id}: {wg_address}")
+            raise ValueError(f"Invalid WireGuard address for {sandbox_id}: {wg_address}")
         if wg6_address:
             if wg6_address in seen_addrs:
                 raise ValueError(f"Duplicate WireGuard IPv6 address: {wg6_address}")
             try:
                 ipaddress.ip_address(wg6_address)
             except ValueError:
-                raise ValueError(f"Invalid WireGuard IPv6 for {agent_id}: {wg6_address}")
+                raise ValueError(f"Invalid WireGuard IPv6 for {sandbox_id}: {wg6_address}")
             seen_addrs.add(wg6_address)
         if not wg_public_key:
-            raise ValueError(f"Missing WireGuard public key for {agent_id}")
-        seen_ids.add(agent_id)
+            raise ValueError(f"Missing WireGuard public key for {sandbox_id}")
+        seen_ids.add(sandbox_id)
         seen_addrs.add(wg_address)
-        agents.append({
-            "id": agent_id,
+        sandboxes.append({
+            "id": sandbox_id,
             "project": project,
             "wg_address": wg_address,
             "wg_public_key": wg_public_key,
             "wg6_address": wg6_address,
         })
-    return agents
+    return sandboxes
 
 
 def compile_project_policy(project):
@@ -167,14 +167,14 @@ def compile_project_policy(project):
     return sl.policy_dict(result)
 
 
-def compile_policies(agents):
+def compile_policies(sandboxes):
     cache = {}
     result = {}
-    for agent in agents:
-        project = agent["project"]
+    for sandbox in sandboxes:
+        project = sandbox["project"]
         if project not in cache:
             cache[project] = compile_project_policy(project)
-        result[agent["id"]] = cache[project]
+        result[sandbox["id"]] = cache[project]
     return result
 
 
@@ -206,13 +206,13 @@ def generate_static_config():
     tun_addresses = ["172.19.0.1/30"]
     if HAS_IPV6:
         tun_addresses.append("fd19::1/126")
-    exclude = [f"{AGENT_NET_PREFIX}.0.0/16", WG_SUBNET]
+    exclude = [f"{SANDBOX_NET_PREFIX}.0.0/16", WG_SUBNET]
     if HAS_IPV6:
         exclude.append(WG6_SUBNET)
     dns = {"servers": [dns_server_config(SINGBOX_DNS_SERVER)], "final": "default-dns"}
-    # Agents resolve the local host names through the gateway's DNS (hijack-dns).
+    # Sandboxes resolve the local host names through the gateway's DNS (hijack-dns).
     # Resolving a name grants nothing: the IP allowlist still decides access.
-    predefined = {name: [agent_address(address)]
+    predefined = {name: [sandbox_address(address)]
                   for _, address, names in LOCAL_HOSTS if address for name in names}
     if predefined:
         dns["servers"].append({"type": "hosts", "tag": "local-hosts", "predefined": predefined})
@@ -222,7 +222,7 @@ def generate_static_config():
     allowed_rules = [{"ip_cidr": [f"{stand_in}/32"], "action": "route-options",
                       "override_address": real}
                      for stand_in, real in ADDRESS_OVERRIDES.items()]
-    # The agents' nameserver is the gateway's tunnel address. Traffic to the
+    # The sandboxes' nameserver is the gateway's tunnel address. Traffic to the
     # gateway itself does not pass through the TUN, so a separate inbound listens
     # there; its queries reach the same hijack-dns rule as all other DNS.
     dns_inbounds = [{"type": "direct", "tag": "dns-in",
@@ -240,8 +240,8 @@ def generate_static_config():
             "address": tun_addresses,
             "auto_route": True,
             "strict_route": True,
-            # Replies to agents (WG_SUBNET via wg0) and boringtun's UDP to the
-            # agent networks must use the main table, not loop back into the TUN.
+            # Replies to sandboxes (WG_SUBNET via wg0) and boringtun's UDP to the
+            # sandbox networks must use the main table, not loop back into the TUN.
             "route_exclude_address": exclude,
         }],
         "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -249,15 +249,15 @@ def generate_static_config():
             "auto_detect_interface": True,
             "default_domain_resolver": "default-dns",
             "rule_set": [{
-                "type": "local", "tag": "agent-allow",
-                "format": "source", "path": str(RULE_DIR / "agent-allow.json"),
+                "type": "local", "tag": "sandbox-allow",
+                "format": "source", "path": str(RULE_DIR / "sandbox-allow.json"),
             }],
             "rules": [
                 {"inbound": [i["tag"] for i in dns_inbounds], "action": "hijack-dns"},
                 {"action": "sniff"},
                 {"protocol": "dns", "action": "hijack-dns"},
                 *allowed_rules,
-                {"rule_set": ["agent-allow"], "action": "route", "outbound": "direct"},
+                {"rule_set": ["sandbox-allow"], "action": "route", "outbound": "direct"},
                 {"action": "reject"},
             ],
         },
@@ -266,7 +266,7 @@ def generate_static_config():
 
 # ── WireGuard setup (userspace via boringtun) ──────────────────────────
 
-def setup_wireguard(agents):
+def setup_wireguard(sandboxes):
     global boringtun_process
 
     boringtun_log = Path("/var/log/egress/boringtun.log")
@@ -304,13 +304,13 @@ def setup_wireguard(agents):
         f"ListenPort = {WG_LISTEN_PORT}",
         "",
     ]
-    for agent in agents:
-        allowed = agent["wg_address"] + "/32"
-        if agent.get("wg6_address") and HAS_IPV6:
-            allowed += ", " + agent["wg6_address"] + "/128"
+    for sandbox in sandboxes:
+        allowed = sandbox["wg_address"] + "/32"
+        if sandbox.get("wg6_address") and HAS_IPV6:
+            allowed += ", " + sandbox["wg6_address"] + "/128"
         wg_conf_lines.extend([
             "[Peer]",
-            f"PublicKey = {agent['wg_public_key']}",
+            f"PublicKey = {sandbox['wg_public_key']}",
             f"AllowedIPs = {allowed}",
             "",
         ])
@@ -329,37 +329,37 @@ def setup_wireguard(agents):
             raise RuntimeError(f"{knob} is not 1; start the gateway with start_gateway.py (sets --sysctl)")
 
     conf_path.unlink()
-    log.info("WireGuard interface wg0 (boringtun) configured with %d peer(s)", len(agents))
+    log.info("WireGuard interface wg0 (boringtun) configured with %d sandbox peer(s)", len(sandboxes))
 
 
-def add_wg_peer(agent):
-    allowed = agent["wg_address"] + "/32"
-    if agent.get("wg6_address") and HAS_IPV6:
-        allowed += "," + agent["wg6_address"] + "/128"
+def add_wg_peer(sandbox):
+    allowed = sandbox["wg_address"] + "/32"
+    if sandbox.get("wg6_address") and HAS_IPV6:
+        allowed += "," + sandbox["wg6_address"] + "/128"
     subprocess.run(
-        ["wg", "set", "wg0", "peer", agent["wg_public_key"], "allowed-ips", allowed],
+        ["wg", "set", "wg0", "peer", sandbox["wg_public_key"], "allowed-ips", allowed],
         check=True,
     )
-    log.info("Added WireGuard peer %s (%s)", agent["id"], agent["wg_address"])
+    log.info("Added WireGuard peer for sandbox %s (%s)", sandbox["id"], sandbox["wg_address"])
 
 
-def remove_wg_peer(agent):
+def remove_wg_peer(sandbox):
     subprocess.run(
-        ["wg", "set", "wg0", "peer", agent["wg_public_key"], "remove"],
+        ["wg", "set", "wg0", "peer", sandbox["wg_public_key"], "remove"],
         check=True,
     )
-    log.info("Removed WireGuard peer %s", agent["id"])
+    log.info("Removed WireGuard peer of sandbox %s", sandbox["id"])
 
 
-def sync_wg_peers(old_agents, new_agents):
-    old_map = {a["id"]: a for a in old_agents}
-    new_map = {a["id"]: a for a in new_agents}
-    for aid in set(old_map) - set(new_map):
-        remove_wg_peer(old_map[aid])
-    for aid in set(new_map) - set(old_map):
-        add_wg_peer(new_map[aid])
-    for aid in set(old_map) & set(new_map):
-        old, new = old_map[aid], new_map[aid]
+def sync_wg_peers(old_sandboxes, new_sandboxes):
+    old_map = {s["id"]: s for s in old_sandboxes}
+    new_map = {s["id"]: s for s in new_sandboxes}
+    for sid in set(old_map) - set(new_map):
+        remove_wg_peer(old_map[sid])
+    for sid in set(new_map) - set(old_map):
+        add_wg_peer(new_map[sid])
+    for sid in set(old_map) & set(new_map):
+        old, new = old_map[sid], new_map[sid]
         if (old["wg_public_key"] != new["wg_public_key"]
                 or old["wg_address"] != new["wg_address"]
                 or old.get("wg6_address") != new.get("wg6_address")):
@@ -367,7 +367,7 @@ def sync_wg_peers(old_agents, new_agents):
             add_wg_peer(new)
 
 
-# ── nftables (simplified — agent isolation is structural) ──────────────
+# ── nftables (simplified — sandbox isolation is structural) ──────────────
 
 def apply_nftables():
     rules = f"""
@@ -380,7 +380,7 @@ table inet egress_gateway {{
         ct state established,related accept
 
         iifname "wg0" accept
-        # sing-box's TUN stack re-injects agent connections via tun0 to its local listener.
+        # sing-box's TUN stack re-injects sandbox connections via tun0 to its local listener.
         iifname "tun0" accept
         udp dport {WG_LISTEN_PORT} accept
 
@@ -392,9 +392,9 @@ table inet egress_gateway {{
         type filter hook forward priority 0;
         policy drop;
 
-        # Agent traffic may only pass between wg0 and sing-box's tun0. Anything
-        # else (wg0 -> wg0, wg0 -> agent networks, wg0 -> host network) would
-        # let one agent reach another agent or bypass sing-box.
+        # Sandbox traffic may only pass between wg0 and sing-box's tun0. Anything
+        # else (wg0 -> wg0, wg0 -> sandbox networks, wg0 -> host network) would
+        # let one sandbox reach another sandbox or bypass sing-box.
         iifname "wg0" oifname "tun0" accept
         iifname "tun0" oifname "wg0" accept
     }}
@@ -464,11 +464,11 @@ def main():
     RULE_DIR.mkdir(parents=True, exist_ok=True)
     MERGED_DIR.mkdir(parents=True, exist_ok=True)
 
-    agents = load_agents()
-    setup_wireguard(agents)
+    sandboxes = load_sandboxes()
+    setup_wireguard(sandboxes)
 
-    policies = compile_policies(agents)
-    sl.write_rule_set(agents, policies, RULE_DIR)
+    policies = compile_policies(sandboxes)
+    sl.write_rule_set(sandboxes, policies, RULE_DIR)
 
     config = generate_static_config()
     sl.atomic_json(CONFIG_FILE, config)
@@ -479,12 +479,12 @@ def main():
     observer, handler = start_watcher()
 
     try:
-        agents_mtime = AGENTS_FILE.stat().st_mtime
+        sandboxes_mtime = SANDBOXES_FILE.stat().st_mtime
     except FileNotFoundError:
-        agents_mtime = 0
-    last_agent_poll = time.monotonic()
+        sandboxes_mtime = 0
+    last_sandbox_poll = time.monotonic()
 
-    log.info("Gateway started with %d agent(s) — DNS upstream: %s", len(agents), SINGBOX_DNS_SERVER)
+    log.info("Gateway started with %d sandbox(es) — DNS upstream: %s", len(sandboxes), SINGBOX_DNS_SERVER)
 
     while running:
         if singbox_process.poll() is not None:
@@ -493,18 +493,18 @@ def main():
             raise RuntimeError("boringtun exited unexpectedly")
 
         need_policy_update = False
-        agents_changed = False
+        sandboxes_changed = False
 
         now = time.monotonic()
-        if now - last_agent_poll >= AGENT_POLL_SECONDS:
-            last_agent_poll = now
+        if now - last_sandbox_poll >= SANDBOX_POLL_SECONDS:
+            last_sandbox_poll = now
             try:
-                current_mtime = AGENTS_FILE.stat().st_mtime
+                current_mtime = SANDBOXES_FILE.stat().st_mtime
             except FileNotFoundError:
-                current_mtime = agents_mtime
-            if current_mtime != agents_mtime:
-                agents_mtime = current_mtime
-                agents_changed = True
+                current_mtime = sandboxes_mtime
+            if current_mtime != sandboxes_mtime:
+                sandboxes_mtime = current_mtime
+                sandboxes_changed = True
                 need_policy_update = True
 
         if handler.wait(timeout=0):
@@ -514,23 +514,23 @@ def main():
 
         if need_policy_update:
             try:
-                if agents_changed:
-                    new_agents = load_agents()
-                    sync_wg_peers(agents, new_agents)
-                    old_ids = {a["id"] for a in agents}
-                    for a in new_agents:
-                        if a["id"] not in old_ids:
-                            proj_dir = PROJECT_DIR / a["project"]
+                if sandboxes_changed:
+                    new_sandboxes = load_sandboxes()
+                    sync_wg_peers(sandboxes, new_sandboxes)
+                    old_ids = {s["id"] for s in sandboxes}
+                    for s in new_sandboxes:
+                        if s["id"] not in old_ids:
+                            proj_dir = PROJECT_DIR / s["project"]
                             proj_dir.mkdir(parents=True, exist_ok=True)
                             for name in ("allowed_domains.conf", "allowed_ips.conf"):
                                 f = proj_dir / name
                                 if not f.exists():
                                     f.touch()
-                    agents = new_agents
-                    log.info("Agent list updated (%d agents)", len(agents))
+                    sandboxes = new_sandboxes
+                    log.info("Sandbox list updated (%d sandboxes)", len(sandboxes))
 
-                policies = compile_policies(agents)
-                sl.write_rule_set(agents, policies, RULE_DIR)
+                policies = compile_policies(sandboxes)
+                sl.write_rule_set(sandboxes, policies, RULE_DIR)
                 log.info("Combined rule set updated; sing-box will reload automatically")
             except Exception:
                 log.exception("Update rejected; previous policy remains active")

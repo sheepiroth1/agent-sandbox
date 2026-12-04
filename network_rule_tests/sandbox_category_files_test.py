@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Category files (allowed_*.d/*.conf) and allowed_domains.conf, changed while the agent runs.
+"""Category files (allowed_*.d/*.conf) and allowed_domains.conf, changed while the sandbox runs.
 
 Run by run_network_tests.py. At each WAITING_FOR_<STEP> line the runner changes
 the project allowlist (see CATEGORY_STEPS in run_network_tests.py):

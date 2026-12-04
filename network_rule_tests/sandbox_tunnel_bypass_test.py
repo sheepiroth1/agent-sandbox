@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Can the agent reach anything without going through the WireGuard tunnel?
+"""Can the sandbox reach anything without going through the WireGuard tunnel?
 
-Runs inside a normal agent (agent_sandbox_start.py). The agent's only interfaces are
-lo, eth0 (its isolated agent-net-N) and wg0. Every check below tries a path that
+Runs inside a normal sandbox (agent_sandbox_start.py). The sandbox's only interfaces are
+lo, eth0 (its isolated sandbox-net-<id>) and wg0. Every check below tries a path that
 must NOT work. Targets on eth0's own subnet are the only ones that skip the
 tunnel, so those are probed directly.
 """
@@ -42,18 +42,18 @@ _record("default route is via wg0 (not eth0)", True,
         any(l.startswith("default") and "dev wg0" in l for l in routes.splitlines()), "")
 
 # 2. Forcing traffic out of eth0 to the internet. Needs NET_RAW/NET_ADMIN for
-#    SO_BINDTODEVICE; the agent user has neither, and there is no route on eth0 anyway.
+#    SO_BINDTODEVICE; the sandbox user has neither, and there is no route on eth0 anyway.
 tcp_bound("tcp 1.1.1.1:443 forced out of eth0", "1.1.1.1", 443, "eth0")
 tcp_bound("tcp 172.20.192.1:8080 forced out of eth0", "172.20.192.1", 8080, "eth0")
 
-# 3. Things on eth0's own subnet (no tunnel needed). agent-net-N is --internal.
+# 3. Things on eth0's own subnet (no tunnel needed). sandbox-net-<id> is --internal.
 net = next((l.split()[0] for l in routes.splitlines() if "dev eth0" in l and "/" in l.split()[0]), "")
 prefix = net.rsplit(".", 1)[0] if net else ""
 if prefix:
-    tcp_bound(f"tcp podman bridge {prefix}.1:53 (DNS on agent net)", f"{prefix}.1", 53)
+    tcp_bound(f"tcp podman bridge {prefix}.1:53 (DNS on sandbox net)", f"{prefix}.1", 53)
     tcp_bound(f"tcp podman bridge {prefix}.1:22", f"{prefix}.1", 22)
-    tcp_bound(f"tcp gateway {prefix}.254:8080 on agent net", f"{prefix}.254", 8080)
-    # No second resolver: the agent network is created with --disable-dns.
+    tcp_bound(f"tcp gateway {prefix}.254:8080 on sandbox net", f"{prefix}.254", 8080)
+    # No second resolver: the sandbox network is created with --disable-dns.
     import struct
     query = struct.pack(">HHHHHH", 0x4e52, 0x0100, 1, 0, 0, 0) + b"\x0eegress-gateway\x00\x00\x01\x00\x01"
     try:
@@ -71,10 +71,10 @@ if prefix:
 tcp_bound("tcp 169.254.1.2:22 (pasta host address)", "169.254.1.2", 22)
 tcp_bound("tcp 169.254.1.2:8080 (pasta host address)", "169.254.1.2", 8080)
 
-# 5. The agent user cannot change the network.
+# 5. The sandbox user cannot change the network.
 for cmd, label in ((["ip", "route", "replace", "default", "dev", "eth0"], "replace default route"),
                    (["ip", "link", "set", "wg0", "down"], "take wg0 down")):
     r = subprocess.run(cmd, capture_output=True, text=True)
-    _record(f"agent user cannot {label}", False, r.returncode == 0, (r.stderr or "ok").strip()[:60])
+    _record(f"sandbox user cannot {label}", False, r.returncode == 0, (r.stderr or "ok").strip()[:60])
 
 finish()

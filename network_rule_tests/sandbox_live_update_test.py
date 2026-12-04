@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live allowlist changes while the agent runs (no agent or gateway restart).
+"""Live allowlist changes while the sandbox runs (no sandbox or gateway restart).
 
 Run by run_network_tests.py: when this test prints WAITING_FOR_ADD the runner
 appends 10.89.77.10:9103; on WAITING_FOR_REMOVE it restores the original list.

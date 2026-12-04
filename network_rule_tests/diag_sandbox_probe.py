@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnostic run inside the agent: one TCP probe per argument host:port (IPv6 as [addr]:port)."""
+"""Diagnostic run inside the sandbox: one TCP probe per argument host:port (IPv6 as [addr]:port)."""
 import socket
 import sys
 
