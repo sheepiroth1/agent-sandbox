@@ -516,14 +516,14 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
   answers: an explicit `$AGENT_SANDBOX_PODMAN_SOCK` / `$CONTAINER_HOST`; the
   user's standard socket if podman.socket *already* runs (never enabled by
   us); otherwise a **private service the TUI starts itself**:
-  `podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman-<pid>.sock`
+  `podman system service --time=20 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman-<pid>.sock`
   (dir 0700, per-user tmpfs, wiped at logout/reboot; no systemd unit).
   - One service per TUI process: two open TUIs never share a socket, so one
     exiting can't stop the other's service. Socket files of dead TUI
     processes are swept when a TUI starts its service.
   - Started in the background at launch (~0.3 s); calls use the CLI until it
     answers, then switch to the API.
-  - Stopped on TUI exit (atexit). If the TUI is killed, it exits after 120 s
+  - Stopped on TUI exit (atexit). If the TUI is killed, it exits after 20 s
     idle. If it exits while the TUI is open, the next call falls back to the
     CLI and a new service is started.
 - Both paths return the same JSON shapes (verified identical results).
