@@ -26,6 +26,15 @@ async def _wheel(tbl, pilot, n, down=True):
 
 async def run(t: Checker) -> None:
     calls = no_side_effects()
+    # Seed a project rule in the TEMP rules copy for every sandbox, so the
+    # project-rule checks (delete confirm, colours) run whatever the user's
+    # real project rules are.
+    from harness import _rules
+    from tui import state
+    for prof in state.load():
+        f = _rules["rules_dir"] / "project_rules" / prof.id / "allowed_domains.conf"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text((f.read_text() if f.exists() else "") + "tui-seed.example.com:443\n")
     from tui.screens.network_rule_per_project import _CHILD_BG, _PARENT_BG, _SOURCE_COLOR, _rule_key
     from tui.screens.rule_form import RuleForm
     from tui.screens.sort_popup import SortScreen

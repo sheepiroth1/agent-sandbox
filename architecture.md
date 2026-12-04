@@ -96,7 +96,6 @@ Legend
 │
 ├─ egress/                                # Egress gateway: runtime files and folders
 │  ├─ gc_sandboxes.py                     # Manual garbage collection for stale sandboxes
-│  ├─ migrate_agent_to_sandbox.py         # One-time migration of live state from the old agent names
 │  ├─ gateway/                            # Shared by sing-box and WireGuard (GATEWAY_DIR)
 │  │  ├─ start_gateway.py
 │  │  ├─ stop_gateway.sh
@@ -297,7 +296,7 @@ Step by step:
 1. `image_build/egress/build.sh`
     - Builds the gateway image and creates the gateway WireGuard keypair in `egress/wireguard/keys/gateway.key` and , `egress/wireguard/keys/gateway.pub`
 2. `egress/gateway/start_gateway.py` 
-    - Starts the gateway container, joining the default podman network and the existing network (`net_name`) of each sandbox in `sandboxes.json`. It creates an empty `egress/gateway/sandboxes.json` if none exists, and refuses to start while the old `agents.json` / `instances/` are still there (run `egress/migrate_agent_to_sandbox.py`). The gateway entry point validates prerequisites and starts `controller.py`.
+    - Starts the gateway container, joining the default podman network and the existing network (`net_name`) of each sandbox in `sandboxes.json`. It creates an empty `egress/gateway/sandboxes.json` if none exists. The gateway entry point validates prerequisites and starts `controller.py`.
 3. `controller.py` 
     - Starts `boringtun-cli` to create the `wg0` interface, then configures WireGuard with any registered peers. If no sandboxes are registered yet, WireGuard starts with zero peers and sing-box starts with an empty rule set (default deny).
 4. `agent_sandbox_start.py`
@@ -470,7 +469,7 @@ agent_sandbox_start creates each sandbox network with
 `ensure_sandbox_network` reuses an existing network of the same name only
 if it has both options and the expected subnet; otherwise it removes it
 (if no container but the gateway uses it) and creates it again, or stops
-and tells the user to remove it. A stale `sandbox-net-*` or `agent-net-*`
+and tells the user to remove it. A stale `sandbox-net-*`
 network on the same subnet (left by a sandbox that did not clean up) is
 removed the same way first, because podman refuses a subnet in use; any
 other network on that subnet is an error.

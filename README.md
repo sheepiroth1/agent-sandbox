@@ -349,18 +349,6 @@ If a start script is killed or the host crashes, its registration (`egress/gatew
 ~/agent-sandbox/egress/gc_sandboxes.py
 ```
 
-### Migrating from the agent names (one time)
-
-Older versions called a running sandbox an "agent": the gateway state was `egress/gateway/agents.json` and `egress/gateway/instances/`, and each sandbox network was `agent-net-<N>`. Until you migrate, `agent_sandbox_start.py` and `start_gateway.py` refuse to start (they detect `agents.json` / `instances/`), and `gc_sandboxes.py` finds nothing. To migrate:
-
-1. Exit every sandbox container.
-2. Stop the gateway: `~/agent-sandbox/egress/gateway/stop_gateway.sh`.
-3. Preview: `~/agent-sandbox/egress/migrate_agent_to_sandbox.py` (same as `--dry-run`). It lists the steps and anything that blocks them.
-4. Apply: `~/agent-sandbox/egress/migrate_agent_to_sandbox.py --apply`. It renames `egress/gateway/instances/` to `sandboxes/` (in each folder `instance.json` becomes `sandbox.json`, `instance_id` becomes `sandbox_id`, and `net_name` becomes `sandbox-net-<id>`), renames `agents.json` to `sandboxes.json` (adding `net_name` to each entry), removes `.agents.lock` and `egress/sing-box/runtime/rules/agent-allow.json`, and removes the `agent-net-<N>` podman networks that no container uses (podman cannot rename networks). It is idempotent, and refuses while the gateway or a sandbox runs.
-5. Rebuild the gateway image (its scripts now read `/etc/egress/sandboxes.json` and `SANDBOX_NET_PREFIX`): `~/agent-sandbox/image_build/egress/build.sh`.
-6. Start the gateway: `~/agent-sandbox/egress/gateway/start_gateway.py`.
-7. Optional: rebuild the images (`~/agent-sandbox/image_build/build_sandbox_image.py --harness pi`, and `--project <folder>` for each project layer) to get `sandbox_wg_up`. Until then the start script uses the image's `agent_wg_up`.
-
 ### How to change the DNS upstream
 
 The gateway resolves all DNS queries. By default, it forwards them to Cloudflare (tls://1.1.1.1).

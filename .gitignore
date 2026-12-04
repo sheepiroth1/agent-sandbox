@@ -27,9 +27,6 @@ project_mounts/
 # =============================================================================
 egress/gateway/sandboxes.json
 egress/gateway/sandboxes/
-# names before egress/migrate_agent_to_sandbox.py (until it has run)
-egress/gateway/agents.json
-egress/gateway/instances/
 egress/gateway/logs/
 
 # WireGuard keys (secret, generated)
