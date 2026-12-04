@@ -165,6 +165,7 @@ class BuildImagesScreen(VerticalScroll):
         ("R", "rebuild_all_stale", "rebuild all stale"),
         ("l", "view_log", "view log"),
         ("t", "toggle_tree", "tree/flat"),
+        ("p", "app.image_prune", "prune"),
     ]
     _INDENT = 2  # columns per tree level
 

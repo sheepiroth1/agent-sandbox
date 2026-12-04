@@ -12,7 +12,7 @@ from textual.widgets import Static
 
 # Global commands, shown below the per-tab actions (no ?:help — the `?` key
 # still opens the help overlay, it just isn't advertised in the bar).
-_COMMON = "ctrl-c:exit  /:search  ::cmd  esc:back"
+_COMMON = "ctrl-c:exit  /:search  g:gateway  esc:back"
 
 
 class KeyBar(Vertical):

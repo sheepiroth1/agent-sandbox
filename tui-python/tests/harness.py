@@ -1,0 +1,130 @@
+"""Tiny dependency-free test harness for the TUI (headless Textual Pilot).
+
+Each suite module defines ``async def run(t: Checker)`` (and optionally
+``NEEDS_PODMAN = True`` for suites that create throwaway containers). Run
+everything with ``python tests/run.py`` (add ``--podman`` for the integration
+suite).
+
+Safety rule for every suite: never change the user's real state. Actions that
+would (stop/remove containers, register profiles, write rules, run gateway
+scripts) are monkeypatched or the popup is cancelled with esc.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+from contextlib import asynccontextmanager
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))  # tui-python/ (the `tui` package)
+
+
+class Checker:
+    def __init__(self, suite: str) -> None:
+        self.suite = suite
+        self.results: list[tuple[str, bool, str]] = []
+
+    def check(self, name: str, ok, detail="") -> bool:
+        ok = bool(ok)
+        self.results.append((name, ok, str(detail)))
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"   [{detail}]" if detail and not ok else ""))
+        return ok
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for _, ok, _ in self.results if not ok)
+
+
+@asynccontextmanager
+async def running_app(size=(150, 40), notifications=False, settle=1.2):
+    """Start the real app headless and wait for the first status load."""
+    from tui.app import AgentSandboxApp
+    app = AgentSandboxApp()
+    async with app.run_test(size=size, notifications=notifications) as pilot:
+        await pilot.pause(settle)
+        yield app, pilot
+
+
+def keybar(app) -> str:
+    from textual.widgets import Static
+    return str(app.query_one("#kb-left", Static).render())
+
+
+def name_of(w) -> str:
+    return f"{type(w).__name__}#{getattr(w, 'id', None)}" if w is not None else "None"
+
+
+def is_modal(app) -> bool:
+    from textual.screen import ModalScreen
+    return isinstance(app.screen, ModalScreen)
+
+
+async def goto_tab(app, pilot, tab: str) -> None:
+    from textual.widgets import TabbedContent
+    app.query_one("#top-tabs", TabbedContent).active = tab
+    await pilot.pause(0.3)
+
+
+async def focus_rules(app, pilot):
+    from tui.screens.main_layout import RightPane
+    from tui.screens.network_rule_per_project import NetworkRules
+    await goto_tab(app, pilot, "tab-sandboxes")
+    app.query_one(RightPane).active = "tab-rules"
+    await pilot.pause(0.3)
+    t = app.query_one(NetworkRules)
+    t.focus()
+    await pilot.pause(0.2)
+    return t
+
+
+async def focus_table(app, pilot, tab: str, selector: str):
+    from textual.widgets import DataTable
+    await goto_tab(app, pilot, tab)
+    t = app.query_one(selector, DataTable)
+    t.focus()
+    await pilot.pause(0.2)
+    return t
+
+
+def no_side_effects() -> list:
+    """Stub the lowest-level calls that would change real state, so the real
+    TUI flows (popups, confirms, notifications) still run. Returns the call log.
+    Call before starting the app; undo with restore_side_effects()."""
+    from tui import clipboard, state
+    from tui.controllers import admin, sandbox as sbc
+    from tui.screens import create_sandbox as cs
+    calls: list = []
+    _saved.update(stop=sbc.stop, remove=sbc.remove, copy=clipboard.copy_text,
+                  run=admin.run, register=cs.state.register)
+    sbc.stop = lambda prof: (calls.append(("stop", prof.project_name)), (True, "stopped (stub)"))[1]
+    sbc.remove = lambda prof: (calls.append(("remove", prof.project_name)), (True, "removed (stub)"))[1]
+    clipboard.copy_text = lambda text: (calls.append(("copy", text)), (True, "stub"))[1]
+    admin.run = lambda cmd: (calls.append(("admin", cmd.description)), (True, "ok (stub)"))[1]
+
+    def fake_register(path, harness, flags=None):
+        calls.append(("register", path, harness, flags))
+        return state.Profile(id="test-id", project_path=path, project_name="tmp-proj",
+                             harness=harness, flags=flags or {}, created="now")
+    cs.state.register = fake_register
+    return calls
+
+
+_saved: dict = {}
+
+
+def restore_side_effects() -> None:
+    from tui import clipboard
+    from tui.controllers import admin, sandbox as sbc
+    from tui.screens import create_sandbox as cs
+    if not _saved:
+        return
+    sbc.stop, sbc.remove = _saved["stop"], _saved["remove"]
+    clipboard.copy_text, admin.run = _saved["copy"], _saved["run"]
+    cs.state.register = _saved["register"]
+    _saved.clear()
+
+
+def timed():
+    s = time.perf_counter()
+    return lambda: (time.perf_counter() - s) * 1000
