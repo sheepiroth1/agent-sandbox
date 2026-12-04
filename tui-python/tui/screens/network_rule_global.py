@@ -1,218 +1,137 @@
-"""Network Rules (global) — baseline allowlist editor top tab."""
+"""Network Rules (Global) — baseline allowlist editor (top tab).
+
+Domains and IPs share one table (domains first); colour tells them apart.
+c:create · e:edit · d:delete · s:sort (popup) · click a heading to sort.
+After create/edit the saved rule is selected and centred in the view.
+"""
 from __future__ import annotations
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import DataTable, Input, Label, Select, Static
+from textual.containers import Vertical
+from textual.widgets import DataTable
 
 from ..controllers import allowlist as al
-from ..sorting import SortEngine, SortKey, apply_header_labels, header_click
-from ..widgets.navigable_table import NavigableDataTable
+from ..sorting import SortEngine, apply_header_labels
+from ..textutil import fit_columns, wrap_cell
+from ..widgets.banner import InlineBanner
 from ..widgets.filter_bar import FilterBar
-from ..widgets.popup import Popup
+from ..widgets.navigable_table import NavigableDataTable
+from .rule_form import RuleForm, split_raw
 
 
-class GlobalRuleFormScreen(Popup):
-    DEFAULT_CSS = """
-    GlobalRuleFormScreen { align: center middle; }
-    GlobalRuleFormScreen VerticalScroll { width: 64; height: auto; max-height: 80%; border: round $primary; padding: 1 2; }
-    """
-
-    def __init__(self, kind: str = "domain", entry: str = "", ports: str = "",
-                 category: str = "", editing: bool = False, on_save=None) -> None:
-        super().__init__()
-        self.kind = kind
-        self.entry = entry
-        self.ports = ports
-        self.category = category
-        self.editing = editing
-        self.on_save = on_save
-
-    def compose(self) -> ComposeResult:
-        with VerticalScroll() as v:
-            v.border_title = ("edit" if self.editing else "add") + " baseline rule"
-            yield Label("type: domain / ip / ip-cidr")
-            yield Input(value=self.kind, id="grf-kind")
-            yield Label("entry")
-            yield Input(value=self.entry, id="grf-entry")
-            yield Label("ports")
-            yield Input(value=self.ports, id="grf-ports")
-            yield Label("category (blank = catch-all; type a new name to create)")
-            yield Input(value=self.category, id="grf-category")
-            yield Label("", id="grf-status")
-            yield Static("[dim]enter:save   esc:cancel[/dim]")
-
-    def on_mount(self) -> None:
-        self.query_one("#grf-entry", Input).focus()
-
-    def _values(self) -> tuple[str, str, str, str]:
-        kind = self.query_one("#grf-kind", Input).value.strip().lower()
-        k = {"d": "domain", "i": "ip", "c": "ip-cidr"}.get(kind, kind)
-        entry = self.query_one("#grf-entry", Input).value.strip()
-        ports = self.query_one("#grf-ports", Input).value.strip()
-        cat = self.query_one("#grf-category", Input).value.strip()
-        return k, entry, ports, cat
-
-    def on_key(self, event) -> None:
-        if event.key == "enter":
-            self._save()
-
-    def _save(self) -> None:
-        k, entry, ports, cat = self._values()
-        if not entry:
-            self.app.notify("entry is empty", severity="warning")
-            return
-        full = f"{entry}:{ports}" if ports else entry
-        try:
-            if k in ("ip", "ip-cidr"):
-                al.parse_ip_port_entry(full)
-                kind = "ip"
-            else:
-                al.normalize_domain(entry)
-                kind = "domain"
-        except ValueError as e:
-            self.app.notify(f"invalid entry: {e}", severity="error")
-            return
-        # category: blank = catch-all (""); if non-empty and not existing, create it.
-        if cat:
-            existing = {c.name for c in al.baseline_category_files(kind)}
-            if cat not in existing:
-                try:
-                    al.create_category(cat)
-                except ValueError as e:
-                    self.app.notify(str(e), severity="error")
-                    return
-        if self.on_save:
-            self.on_save(kind, full, cat)
-        self.dismiss()
-
-
-class GlobalRulesScreen(VerticalScroll):
+class GlobalRulesScreen(Vertical):
     DEFAULT_CSS = "GlobalRulesScreen { padding: 0 1; }"
 
     BINDINGS = [
-        ("a", "add", "add"),
+        ("c", "create", "create"),
         ("e", "edit", "edit"),
         ("d", "delete", "delete"),
         ("s", "sort_popup", "sort"),
     ]
     _SORT_COLS = ["ENTRY", "PORTS", "FILE"]
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._cat_filter = ""
-        self._needle = ""
-        self._sort = SortEngine(
-            extractors={
-                "ENTRY": lambda r: r.host.lower(),
-                "PORTS": lambda r: r.ports or "",
-                "FILE": lambda r: al.file_for(r).lower(),
-            },
-            keys=[SortKey("ENTRY")],
-        )
-
-    # (key, kind, base_width[, weight]) — ENTRY + CATEGORY fill the screen.
+    # (key, kind, base_width[, weight]) — ENTRY + FILE fill the screen.
     _COL_SPECS = [
         ("ENTRY", "dynamic", 28, 2),
         ("PORTS", "fixed", 12),
         ("FILE", "dynamic", 20, 1),
     ]
+    # Domains and IPs share one table; colour tells them apart.
+    _KIND_COLOR = {"domain": "cyan", "ip": "medium_purple1"}
+    _PLACEHOLDER_COLOR = "orange1"  # @keywords (e.g. @wsl-host) aren't real IPs
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._needle = ""
+        self._rules: list[al.Rule] = []
+        self._fit_w = None
+        self._sort = SortEngine(extractors={
+            "ENTRY": lambda r: r.host.lower(),
+            "PORTS": lambda r: r.ports or "",
+            "FILE": lambda r: al.file_for(r).lower(),
+        })
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Network Rules (Global)[/b]", id="gr-title")
+        yield InlineBanner(id="gr-banner")
+        yield FilterBar(noun="rules", id="gr-filter")
         table = NavigableDataTable(id="gr-table", cursor_type="row")
         table.add_column("ENTRY", width=28, key="ENTRY")
         table.add_column("PORTS", width=12, key="PORTS")
         table.add_column("FILE", width=20, key="FILE")
-        yield FilterBar(noun="rules", id="gr-filter")
         yield table
 
+    @property
+    def table(self) -> NavigableDataTable:
+        return self.query_one("#gr-table", NavigableDataTable)
+
     def on_mount(self) -> None:
+        t = self.table
+        # UP/LEFT/RIGHT at an edge return focus to the top tab bar.
+        t.on_up = t.on_left = t.on_right = lambda: self.app._focus_top_tabs()
         self.refresh_table()
-        self._fit_columns()
-        # UP/LEFT/RIGHT at an edge return focus to the top tab bar (this table
-        # has no left/right actions of its own, so those arrows navigate).
-        try:
-            t = self.query_one("#gr-table", NavigableDataTable)
-            t.on_up = lambda: self.app._focus_top_tabs()
-            t.on_left = lambda: self.app._focus_top_tabs()
-            t.on_right = lambda: self.app._focus_top_tabs()
-        except Exception:
-            pass
 
     def _col_width(self, key: str) -> int:
-        try:
-            col = self.query_one("#gr-table", NavigableDataTable).columns.get(key)
-            if col is not None and col.width:
-                return col.width
-        except Exception:
-            pass
-        return {"ENTRY": 28, "PORTS": 12, "FILE": 20}.get(key, 20)
-
-    def _fit_columns(self) -> None:
-        from ..textutil import fit_columns
-        try:
-            table = self.query_one("#gr-table", NavigableDataTable)
-        except Exception:
-            return
-        w = table.size.width
-        if not w:
-            w = self.size.width
-        if not w:
-            return
-        fit_columns(table, w, self._COL_SPECS)
-        self.refresh_table()
+        col = self.table.columns.get(key)
+        return col.width if col is not None and col.width else 20
 
     def on_resize(self, event) -> None:
-        self._fit_columns()
-
-    # Domains and IPs share one table; colour tells them apart.
-    _KIND_COLOR = {"domain": "cyan", "ip": "medium_purple1"}
-    # @keywords (e.g. @wsl-host) are placeholders, not real IPs.
-    _PLACEHOLDER_COLOR = "orange1"
+        w = self.table.size.width or self.size.width
+        if not w or w == self._fit_w:
+            return
+        self._fit_w = w
+        fit_columns(self.table, w, self._COL_SPECS)
+        self.refresh_table()
 
     def _row_color(self, r) -> str:
         if r.host.startswith("@"):
             return self._PLACEHOLDER_COLOR
         return self._KIND_COLOR.get(r.kind, "white")
 
-    def _sort_rules(self, rules: list) -> list:
-        # Domains first, then IPs; within each, every sort column by priority.
-        return sorted(rules, key=lambda r: (r.kind != "domain",) + self._sort.key(r))
-
-    def refresh_table(self) -> None:
-        from ..textutil import wrap_cell
-        table = self.query_one("#gr-table", DataTable)
+    def refresh_table(self, select: al.Rule | None = None, center: bool = False) -> None:
+        """Rebuild rows, keeping the cursor + viewport (or selecting `select`,
+        optionally centred)."""
+        table = self.table
         cur = table.cursor_row
+        cur_rule = self._rules[cur] if self._rules and cur is not None and cur < len(self._rules) else None
+        prev_scroll = table.scroll_y
         apply_header_labels(table, self._sort, self._SORT_COLS)
         table.clear()
         rules = al.load_baseline()
         total = len(rules)
-        if self._cat_filter:
-            rules = [r for r in rules if r.category == self._cat_filter]
         if self._needle:
             rules = [r for r in rules if self._needle in r.host.lower()
                      or self._needle in al.file_for(r).lower()]
         self.query_one("#gr-filter", FilterBar).show(self._needle, len(rules), total)
-        # Domains first, then IPs; sorted by the active column within that.
-        self._rules = self._sort_rules(
-            [r for r in rules if r.kind == "domain"]
-            + [r for r in rules if r.kind != "domain"])
-        ew = self._col_width("ENTRY")
-        fw = self._col_width("FILE")
+        # Domains first, then IPs; within each, every sort column by priority.
+        self._rules = sorted(rules, key=lambda r: (r.kind != "domain",) + self._sort.key(r))
+        ew, fw = self._col_width("ENTRY"), self._col_width("FILE")
+        heights = []
         for r in self._rules:
             c = self._row_color(r)
             entry = wrap_cell(r.host, ew)
             file_cell = wrap_cell(al.file_for(r), fw)
-            height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
+            h = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
+            heights.append(h)
             entry_m = "\n".join(f"[{c}]{ln}[/{c}]" for ln in entry.split("\n"))
-            table.add_row(entry_m, f"[{c}]{r.ports or '-'}[/{c}]", file_cell, height=height)
-        if cur is not None and 0 <= cur < len(self._rules):
-            try:
-                table.move_cursor(row=cur)
-            except Exception:
-                pass
+            table.add_row(entry_m, f"[{c}]{r.ports or '-'}[/{c}]", file_cell, height=h)
+        if not self._rules:
+            return
+        want = select or cur_rule
+        target = next((i for i, r in enumerate(self._rules) if want is not None
+                       and (r.kind, r.raw.lower(), r.category) == (want.kind, want.raw.lower(), want.category)),
+                      None)
+        if target is None:
+            target = min(cur or 0, len(self._rules) - 1)
+        top = sum(heights[:target])
+        table.keep_scroll(prev_scroll, top, top + heights[target], center=center)
+        table.move_cursor(row=target, scroll=False)
+
+    def focus_rule(self, kind: str, raw: str, category: str = "") -> None:
+        """Select the rule (kind, raw[, category]) and centre it."""
+        self._needle = ""  # make sure it's visible
+        match = next((r for r in al.load_baseline() if r.kind == kind and r.raw.lower() == raw.lower()
+                      and (not category or r.category == category)), None)
+        self.refresh_table(select=match, center=True)
+        self.table.focus()
 
     def filter(self, needle: str) -> None:
         """`/` search: show rules whose entry or file contains needle."""
@@ -220,10 +139,15 @@ class GlobalRulesScreen(VerticalScroll):
         self.refresh_table()
         self._refocus_table()
 
-    def _after_crud(self) -> None:
-        """Baseline changed: reload this table and the per-project rules view
-        (it merges the baseline in)."""
-        self.refresh_table()
+    def _after_crud(self, kind: str | None = None, raw: str | None = None, cat: str = "") -> None:
+        """Baseline changed: reload this table (selecting + centring the saved
+        rule) and the per-project rules view (it merges the baseline in)."""
+        if raw is not None:
+            match = next((r for r in al.load_baseline() if r.kind == kind
+                          and r.raw.lower() == raw.lower() and r.category == (cat or r.category)), None)
+            self.refresh_table(select=match, center=True)
+        else:
+            self.refresh_table()
         try:
             from .network_rule_per_project import NetworkRules
             self.app.query_one(NetworkRules).refresh_rules()
@@ -231,79 +155,68 @@ class GlobalRulesScreen(VerticalScroll):
             pass
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
-        """Click a column heading to sort by it (toggle asc/desc)."""
         if event.column_key is None:
             return
         key = str(event.column_key.value)
-        if key not in self._SORT_COLS:
-            return
-        t = self.query_one("#gr-table", NavigableDataTable)
-        header_click(self._sort, key, getattr(t, "_click_mod", False))
-        self.refresh_table()
+        if key in self._SORT_COLS:
+            self._sort.promote(key)
+            self.refresh_table()
 
     def action_sort_popup(self) -> None:
         from .sort_popup import SortScreen
-        self.app.push_screen(SortScreen(self._sort, self._SORT_COLS,
-                                        on_change=self.refresh_table),
+        self.app.push_screen(SortScreen(self._sort, on_change=self.refresh_table),
                              callback=self._refocus_table)
 
-    def on_key(self, event) -> None:
-        # Let the table handle its own keys when focused.
-        pass
-
-    # ---- actions on the table ----
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        pass  # selection only
-
-    def _selected_kind(self) -> str:
-        table = self.query_one("#gr-table", DataTable)
-        idx = table.cursor_row
-        rules = getattr(self, "_rules", [])
-        if idx is not None and 0 <= idx < len(rules):
-            return rules[idx].kind
-        return "domain"
+    # ---- CRUD ----
+    def _selected(self) -> al.Rule | None:
+        idx = self.table.cursor_row
+        if idx is None or not 0 <= idx < len(self._rules):
+            return None
+        return self._rules[idx]
 
     def _refocus_table(self, result=None) -> None:
-        """Return focus to the table after a modal/action. Deferred to the next
-        refresh so it runs after the screen's own focus restoration settles."""
-        def _do():
-            try:
-                self.query_one("#gr-table", NavigableDataTable).focus()
-            except Exception:
-                pass
-        self.app.call_after_refresh(_do)
+        """Return focus to the table after a popup (deferred so it runs after
+        the screen's own focus restoration)."""
+        self.app.call_after_refresh(self.table.focus)
 
-    def action_add(self) -> None:
+    @staticmethod
+    def _ensure_category(kind: str, cat: str) -> None:
+        if cat and cat not in {c.name for c in al.baseline_category_files(kind)}:
+            al.create_category(cat)
+
+    def action_create(self) -> None:
+        sel = self._selected()
+
         def on_save(kind, full, cat):
+            self._ensure_category(kind, cat)
             al.add_baseline(cat, kind, full)
-            self._after_crud()
-            self.app.notify("baseline rule added")
-        self.app.push_screen(GlobalRuleFormScreen(kind=self._selected_kind(), on_save=on_save),
+            self._after_crud(kind, full, cat)
+            self.app.notify("baseline rule created")
+
+        self.app.push_screen(RuleForm("create baseline rule", kind=sel.kind if sel else "domain",
+                                      category="", on_save=on_save),
                              callback=self._refocus_table)
 
     def action_edit(self) -> None:
-        table = self.query_one("#gr-table", DataTable)
-        idx = table.cursor_row
-        if idx is None or idx < 0 or idx >= len(getattr(self, "_rules", [])):
+        r = self._selected()
+        if r is None:
             return
-        r = self._rules[idx]
+        entry, ports = split_raw(r.raw)
 
         def on_save(kind, full, cat):
+            self._ensure_category(kind, cat)
             al.edit_baseline(r.kind, r.raw, full, r.category, cat)
-            self._after_crud()
+            self._after_crud(kind, full, cat)
             self.app.notify("baseline rule updated")
-        parts = r.raw.split(":", 1)
-        self.app.push_screen(GlobalRuleFormScreen(kind=r.kind, entry=parts[0],
-                                                  ports=parts[1] if len(parts) == 2 else "",
-                                                  category=r.category, editing=True, on_save=on_save),
+
+        self.app.push_screen(RuleForm("edit baseline rule", kind=r.kind, entry=entry, ports=ports,
+                                      category=r.category, editing=True, on_save=on_save),
                              callback=self._refocus_table)
 
     def action_delete(self) -> None:
-        table = self.query_one("#gr-table", DataTable)
-        idx = table.cursor_row
-        if idx is None or idx < 0 or idx >= len(getattr(self, "_rules", [])):
+        r = self._selected()
+        if r is None:
             return
-        r = self._rules[idx]
         al.delete_baseline(r.kind, r.category, r.raw)
         self._after_crud()
         self.app.notify("baseline rule deleted")

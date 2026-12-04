@@ -19,11 +19,11 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 +------------------------------------------------------------------------+
 | [Sandboxes]   [Network Rules (Global)]   [Build & Images]              |  top tab bar (L0)
 +--------------------------+---------------------------------------------+
-| >  PROJECT        HARNESS |  Network Log  Network Rules  Mounts         |  right-pane sub-tabs
+| >  NAME           HARNESS |  Network Log  Network Rules  Mounts         |  right-pane sub-tabs
 |    photo_merge    pi      |                                             |
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
-| a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh |  per-tab actions
+| c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh |  per-tab actions
 | ctrl-c:exit  /:search  g:gateway  esc:back                             |  global commands
 +------------------------------------------------------------------------+
 ```
@@ -46,25 +46,44 @@ overlay (section 4).
   `watch_focused`).
 - Line 2: global commands `ctrl-c:exit  /:search  g:gateway  esc:back`.
 - **Per-tab keys are bound on that tab's widgets, never on the App**, so a
-  tab's actions can't fire from another tab (e.g. `x:stop` on the Global tab).
+  tab's actions can't fire from another tab (e.g. `space:start/stop` on the Global tab).
 - `?:help` is **not** shown in the bar, but `?` still opens the help popup.
 - `esc:back` is global (section 9).
 
 ### Contextual hints by location
 | Focus | Left hint |
 |---|---|
-| Sandbox list | `a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh` |
-| Right pane — Network Rules | `a:add  e:edit  d:delete  space:expand  A:expand all  s:sort` |
+| Sandbox list | `c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh` |
+| Right pane — Network Rules | `c:create  e:edit  d:delete  space:expand  A:expand all  s:sort` |
 | Right pane — Mounts | `/:filter` |
 | Right pane — Network Log | *(empty — placeholder)* |
 | Top tab bar / right-pane tab bar | *(empty)* |
-| Network Rules (Global) tab | `a:add  e:edit  d:delete  click header:sort` |
-| Build & Images tab | `b:build  r:rebuild  R:rebuild-all  l:log  t:tree/flat` |
+| Network Rules (Global) tab | `c:create  e:edit  d:delete  s:sort` |
+| Build & Images tab | `b:build  r:rebuild  R:rebuild-all  p:prune  l:log` |
+
+The sandbox-list hint is **the same whatever the selected sandbox's status**
+(`space` starts a stopped one, stops a running one), so the bar never jumps.
 
 ### CRUD keys are the same everywhere
-`a` add · `e` edit · `d` delete (with a confirm where destructive) — in the
-sandbox list (`a` = create sandbox, `d` = remove sandbox), both rules tables,
+`c` create · `e` edit · `d` delete (with a confirm where destructive) — in the
+sandbox list (`c` = create sandbox, `d` = remove sandbox), both rules tables,
 and anywhere CRUD applies. A key only works in the tab whose hint shows it.
+"add" was renamed "create" everywhere. Clashes resolved for `c`: the sandbox
+list's `c:clean` moved into the gateway popup; the sort popup's `c:clear` is
+now `r:reset`. `a` is unused.
+
+### Inline banner (disallowed actions) vs toast
+An action that **can't be done here** (edit a baseline rule from the project
+view, shell into a stopped sandbox, build an image with no build here, no
+sandbox selected…) shows a **persistent one-line banner directly above the
+table**, with the next step as a key:
+```
+ baseline rules are edited in Network Rules (Global)   o:open it there
+ <name> isn't running                                   space:start it
+```
+It stays until the user acts on it, presses `esc`, moves the cursor, or leaves
+the table. Failures (gateway script errors etc.) use the same banner in red.
+Toasts are only for fire-and-forget confirmations (`copied: …`, `stopped`).
 
 ### Filter indicator
 When `/` filters a table, a one-line bar appears **directly above that table**
@@ -87,12 +106,12 @@ Sandboxes the right-pane sub-tab if focus was there, else the sandbox list.
 ## 3. Sandbox list (left panel)
 
 ### Decision
-- Three columns: **icon**, **PROJECT**, **HARNESS**.
+- Three columns: **icon**, **NAME**, **HARNESS**.
 - Status is an **icon + row colour**, not a word:
   - `>` green = running
   - `○` yellow = creating  *(half-circle; pick a glyph your framework renders clearly)*
   - `■` red = stopped
-- The PROJECT and HARNESS text use the **same colour** as the icon, so the whole
+- The NAME and HARNESS text use the **same colour** as the icon, so the whole
   row reads as running/stopped/creating.
 - **No horizontal scroll.** Column widths are computed from the panel width and
   recomputed on resize; long names **wrap onto extra lines** instead of being
@@ -116,7 +135,14 @@ shows and the rest is clipped.
   |---|---|
   | `:gateway start/stop/restart` | `g` (anywhere) → gateway popup: status + `s` start · `x` stop · `r` restart (stop/restart confirm) |
   | `:image prune` | `p:prune` on Build & Images (confirm) |
-  | `:gc_instances` | `c:clean` on the sandbox list (confirm) |
+  | `:gc_instances` | `c` in the gateway popup: "clean up crashed sandboxes" (confirm) |
+- `gc_instances` removes the **gateway's registrations** (WireGuard peer,
+  per-instance rules) of sandboxes whose container no longer exists — e.g.
+  after a crash or `podman rm -f` outside the TUI. It doesn't rebuild or
+  remove anything else. It is **not run automatically**: a sandbox that's
+  starting registers before its container exists, so an automatic sweep could
+  race with a start and cut it off. It's a gateway concern, so it lives in the
+  gateway popup.
   | `:build …`, `:status` | dropped — Build & Images covers builds |
 - No bottom input line.
 
@@ -125,20 +151,18 @@ shows and the rest is clipped.
 ## 5. Sandbox actions: start, exec, remove
 
 ### Decision
-- `enter:start` and `s:shell` **copy a command to the clipboard**. The user
-  pastes it into their own console. The TUI does **not** launch/exec directly
-  and does **not** exit.
+- `space` toggles: on a stopped sandbox it **copies the start command**, on a
+  running one it stops it (in a worker; the UI doesn't block). `s:shell`
+  copies the `podman exec` command (banner `space:start it` if not running).
+  The user pastes commands into their own console. The TUI does **not**
+  launch/exec directly and does **not** exit. `enter`/`x` do nothing.
 - `d:delete` stops the container (if running), `podman rm -f`, unregisters the
   profile. Confirms first.
 
 ### start — step sequence
-1. Select a sandbox row, press `enter`.
-2. The `DataTable` consumes `enter` for row-select, so `action_start` is reached
-   via `on_data_table_row_selected`. *(In a Ratatui port, route enter-to-start
-   through the row-select/activation handler.)*
-3. If already running, copy the exec command instead.
-4. Otherwise build `cd '<project_path>' && python3 '<START_SCRIPT>' --harness <h> [--ipv6] [--bypass-egress]` and copy to clipboard.
-5. Notify: `copied (clip.exe): <command>`.
+1. Select a stopped sandbox row, press `space`.
+2. Build `cd '<project_path>' && python3 '<START_SCRIPT>' --harness <h> [--ipv6] [--bypass-egress]` and copy to clipboard.
+3. Notify (toast): `copied (clip.exe): <command>`.
 
 ### remove — step sequence
 1. Press `d` on a row.
@@ -159,7 +183,7 @@ allowlist as **collapsable bound units**.
 | Column | Width | Notes |
 |---|---|---|
 | arrow | 1 | `>` collapsed multi-bound; `v` expanded first member; ` ` otherwise |
-| SOURCE | 9 | `baseline` (dim) / `project` |
+| SOURCE | 9 | `baseline` / `project` — the **whole row's text** is coloured by source: baseline `grey66`, project `gold1` (also inside expanded rows) |
 | ENTRY | dynamic | host; wraps at dots; **common suffix bolded** in expanded members |
 | PORTS | 10 | port spec |
 | FILE | dynamic | `.conf` basename (no path) the rule came from |
@@ -195,26 +219,27 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
   word-wrapped multi-line rows. Colour + bold suffix is used instead.
 
 ### Sorting (both rules tables) — multi-column with priority
-- **Keyboard: `s` opens the sort popup.** It lists every column — active sort
-  columns first in priority order, then the unsorted ones:
+- **Every column always takes part** — there is no "off". Default: all asc,
+  in column order (ENTRY, SOURCE, PORTS, FILE).
+- **Keyboard: `s` opens the sort popup**, listing the columns in priority
+  order:
   ```
   ╭ sort ─────────────────────────╮
   │ ▶ 1  PORTS    ▼ desc          │
   │   2  ENTRY    ▲ asc           │
-  │   -  SOURCE   off             │
-  │   -  FILE     off             │
-  │ ↑/↓ select   space: off→asc→desc
-  │ +/- or shift+↑/↓: priority   c: clear
+  │   3  SOURCE   ▲ asc           │
+  │   4  FILE     ▲ asc           │
+  │                               │
+  │ space:asc/desc  shift+↑/↓:priority  r:reset
   ╰───────────────────────────────╯
   ```
-  `space`/`enter` cycles the selected column off → asc → desc → off (a newly
-  enabled column joins as the lowest priority); `+`/`-` (or shift+↑/↓) moves it
-  up/down in priority; `c` clears; `esc`/`s` closes. Changes apply live.
-- **Mouse:** click a heading = single-column sort (toggle asc/desc);
-  shift/ctrl-click = add/cycle it as the next (lower-priority) column.
-  *(Some terminals reserve shift-click for text selection — the popup is the
-  reliable path.)*
-- Headers show direction, plus priority when >1 column: `PORTS ▼1  ENTRY ▲2`.
+  `space` flips the selected column; shift+↑/↓ moves it in priority and **the
+  selection follows the column** (it never jumps to another row); `r` resets;
+  `esc`/`s` closes. Changes apply live. The action panel lists only actions —
+  no `↑/↓ select` / `esc close` hints.
+- **Mouse:** click a heading = that column becomes priority 1 (asc); clicking
+  the primary column again flips it.
+- Headers always show direction + priority: `ENTRY ▲1  SOURCE ▲2  PORTS ▲3  FILE ▲4`.
 - Bounds are ordered by their superset using all keys; members likewise.
 - Global table: domains first, then IPs; within each, the multi-column sort.
 - Alternatives considered for keyboard sort: `<`/`>` to cycle the sort column,
@@ -276,24 +301,48 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   - `@`-placeholders (e.g. `@wsl-host`) = **orange1** (not an IP)
 - Columns: ENTRY (dynamic) | PORTS (fixed 12) | FILE (dynamic). ENTRY + FILE
   fill the screen width; fixed columns stay fixed.
-- **Click a heading** to sort (ENTRY/PORTS/FILE); toggle asc/desc.
+- No panel title (the tab name says it). Sorting as in section 6 (`s` popup,
+  header click).
 - FILE column shows the `.conf` basename (no path).
-- Bottom hint: `a:add  e:edit  d:delete  click header:sort`.
+- Bottom hint: `c:create  e:edit  d:delete  s:sort`.
 - Baseline CRUD also refreshes the per-project rules view (it merges baseline).
-- `a:add` / `e:edit` open a form modal; on save the table refreshes and **focus
-  returns to the table** (not the tab bar).
+- `c:create` / `e:edit` open the rule form; on save the table refreshes, and
+  the created/edited rule is **selected and scrolled to the middle of the
+  view** (both rules tables; the per-project one expands its bound if
+  needed), with focus back on the table.
+
+### Rule form (create / edit, both tables)
+```
+╭ create rule ──────────────────────────────────────────────╮
+│ Type                      domain                        ▼ │
+│ Entry                     example.com                     │   type = ip:
+│ Ports                     443, 8000-8100                  │   [192.168.1.1     ] / [32]
+│ File                      ai-providers.conf             ▼ │   (Global only)
+│ ╭ error ────────────────────────────────────────────────╮ │
+│ │ not a valid IPv4 address                              │ │
+│ ╰───────────────────────────────────────────────────────╯ │
+│                                                           │
+│ enter:create  space:select type                           │
+╰───────────────────────────────────────────────────────────╯
+```
+- Type is a dropdown (`domain` / `ip`); no overlap line.
+- IP entry = a normal address box + `/` + a prefix box. The prefix shows a
+  faded `32` placeholder that is **display only** — an empty prefix writes
+  the bare address. Typing `/` in the address jumps to the prefix; backspace
+  in an empty prefix goes back. Non-IPv4 entries (`@wsl-host`) edit as plain
+  text.
 
 ### Column-fill rule (applies to all tables)
 - **Fixed** columns (SOURCE, PORTS, KIND, STATUS, HARNESS, arrow, STATE, SIZE,
   BUILT, SECTION, MODE, TYPE, PERSIST) keep a constant width.
-- **Dynamic** columns (PROJECT, ENTRY, FILE, CATEGORY, IMAGE, CONTAINER PATH,
+- **Dynamic** columns (NAME, ENTRY, FILE, CATEGORY, IMAGE, CONTAINER PATH,
   HOST SOURCE) expand to fill the remaining width, split by weight.
 - Recomputed on mount and on resize.
 
 ### Column inventory
 | Table | Columns (fixed/dynamic) |
 |---|---|
-| Sandbox | icon(f) PROJECT(d) HARNESS(f) |
+| Sandbox | icon(f) NAME(d) HARNESS(f) |
 | Per-project rules | arrow(f) SOURCE(f) ENTRY(d) PORTS(f) FILE(d) |
 | Global rules | ENTRY(d) PORTS(f) FILE(d) |
 | Build & Images | IMAGE(d, tree-indented) STATE(f) SIZE(f) BUILT(f) SECTION(f) |
@@ -347,39 +396,65 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
   binding is a *priority* binding on the popup so the key is consumed there —
   otherwise the same keypress also reaches the app's `esc:back` and moves focus
   to the tab bar. (An open dropdown closes first.)
-- In forms, `↑`/`↓` move between fields.
+- **One layout for every popup** (`widgets/form.py`): width 80; one row per
+  field with a fixed 26-col label column (label highlighted when its row has
+  focus) and a blank line between rows; then an **error panel** (red rounded
+  box titled `error`, plain text, no ✗/✓ glyphs; hidden when empty); a blank
+  line; then the **action panel** in the keybar's style (`enter:create
+  space:select type`) — actions only, no `esc`/`↑↓`/`tab` hints.
+- `↑`/`↓` move between rows (skipping hidden fields); with nothing focused,
+  `↓`/`↑` focus the first field. `tab` cycles the fields and **wraps** to the
+  first.
+- Dropdowns: `space` opens and `space` selects (closes); `enter` never opens
+  them (enter = submit); ←/→ do nothing.
 - The keybar isn't touched while a popup is open (focus returns to the same
   widget on close, and that restore fires no new focus event).
 
 ### Create sandbox
 ```
-╭ create sandbox ───────────────────────────────────────────────╮
-│ Project folder   /home/user/agent-sandbox/                    │
-│                  __pycache__/  container-home/  egress/  …    │  <- one reserved line:
-│ Harness          pi                                       ▼   │     error (red) >
-│ Egress gateway   [x] route traffic via the gateway + rules    │     matching folders >
-│ IPv6             [ ]                                          │     dim hint
-│ enter create · esc cancel · ↑/↓ field · tab/→ complete · …    │
-╰───────────────────────────────────────────────────────────────╯
+╭ create sandbox ───────────────────────────────────────────────────────────╮
+│ Project folder            /home/user/agent-sandbox/tu                     │
+│                           ┌ tui-design/ ┐  <- folder dropdown (overlay)   │
+│                           │ tui-go/     │                                 │
+│                           └ tui-python/ ┘                                 │
+│ Harness                   pi                                            ▼ │
+│ Route via Egress Gateway  [x]                                             │
+│ Enable IPv6               [ ]                                             │
+│ ╭ error ──────────────────────────────────────────────────────────────╮   │
+│ │ /nonexistent: not a directory                                       │   │
+│ ╰─────────────────────────────────────────────────────────────────────╯   │
+│                                                                           │
+│ enter:create  space:toggle/select                                         │
+╰───────────────────────────────────────────────────────────────────────────╯
 ```
-- Fixed label column; the focused row's label is highlighted.
-- The line under the folder shows an error, the matching folders, or a hint —
-  never a separate error box, and the dialog never resizes.
-- tab/→ accepts the inline completion; harness: → opens, ← chooses; space
-  toggles a checkbox (enter always means create).
+- Folder placeholder is the home dir (`/home/user`); `tab` in the empty box
+  fills it in; otherwise `tab` accepts the inline completion.
+- Matching sub-folders appear in a dropdown under the box: `↓` enters it,
+  `space` picks one (fills the path, closes the list, cursor back in the box
+  at the end — the user keeps typing and the list reopens for the new text).
+  `↑` on the first item returns to the box; `esc` closes only the list.
+- No hint text; checkbox labels carry no description.
 - **Create copies the start command to the clipboard** (same as starting an
   existing sandbox) and refreshes the list. The TUI does not exit.
 
 ## 8d. Build & Images tree
 
-Images show the layering as an indented tree (`t` toggles flat):
+Images show the layering as a tree with box-drawing connectors (no flat mode,
+no panel title):
 ```
 localhost/sandbox-base:latest
-  localhost/pi:latest                       (FROM sandbox-base)
-    localhost/pi/<project>:<tag>            (FROM ${AGENT_IMAGE} = harness)
+├─ localhost/pi:latest                      (FROM sandbox-base)
+│  └─ localhost/pi/<project>:<tag>          (FROM ${AGENT_IMAGE} = harness)
+└─ localhost/claude:latest
 localhost/egress-gateway:latest             (independent root, FROM debian)
 ```
-Long refs wrap; continuation lines keep the indent.
+Long refs wrap; continuation lines continue the `│` guides.
+- Project images are built with `build_project_image.py --project=<id>`
+  (the id starts with `--`, so it must use the `=` form or argparse reads it
+  as an option — this was the "project image build error").
+- The build log popup shows failures (exit code + last output line) in the
+  error panel; its action panel (`esc:cancel build`) clears when the build ends.
+- Builds of images with child images confirm first, listing the children.
 
 ## 9. Focus after actions
 
@@ -441,16 +516,16 @@ skipped. Replaced with `isinstance(self.screen, ModalScreen)`.
   answers: an explicit `$AGENT_SANDBOX_PODMAN_SOCK` / `$CONTAINER_HOST`; the
   user's standard socket if podman.socket *already* runs (never enabled by
   us); otherwise a **private service the TUI starts itself**:
-  `podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman.sock`
+  `podman system service --time=120 unix://$XDG_RUNTIME_DIR/agent-sandbox/podman-<pid>.sock`
   (dir 0700, per-user tmpfs, wiped at logout/reboot; no systemd unit).
+  - One service per TUI process: two open TUIs never share a socket, so one
+    exiting can't stop the other's service. Socket files of dead TUI
+    processes are swept when a TUI starts its service.
   - Started in the background at launch (~0.3 s); calls use the CLI until it
     answers, then switch to the API.
   - Stopped on TUI exit (atexit). If the TUI is killed, it exits after 120 s
     idle. If it exits while the TUI is open, the next call falls back to the
     CLI and a new service is started.
-  - Multiple TUI instances share one service: spawning holds a `flock` until
-    the service is ready, so a second instance waits and reuses it instead of
-    removing its socket.
 - Both paths return the same JSON shapes (verified identical results).
 - Every podman / `clip.exe` / admin-script call runs in a worker thread
   (`App.run_bg`); the UI updates when it returns. Stop/remove/admin show a
@@ -497,9 +572,13 @@ scroll natively and would be the right choice.
 |---|---|
 | `tui/app.py` | App shell, bindings, contextual keybar, arrow-nav dispatch, async refresh, sandbox actions, overlay wiring |
 | `tui/widgets/keybar.py` | Two-segment bottom hint bar |
-| `tui/widgets/navigable_table.py` | `NavigableDataTable` — arrow focus hand-off at table edges |
-| `tui/screens/main_layout.py` | `SandboxList` (icon/PROJECT/HARNESS, wrapped) + `RightPane` (sub-tab bar with LEFT-exit) |
-| `tui/screens/overlays.py` | `SearchOverlay` / `CommandOverlay` / `HelpOverlay` popups |
+| `tui/widgets/navigable_table.py` | `NavigableDataTable` — arrow focus hand-off at table edges, scroll keep / centre |
+| `tui/widgets/form.py` | Shared popup layout: `row()`, `ErrorPanel`, `ActionPanel`, `PlainCheckbox`, `SpaceSelect`, `IPv4Field` |
+| `tui/widgets/popup.py` | `Popup` base: priority esc, enter = submit, ↑/↓ row navigation |
+| `tui/widgets/banner.py` | `InlineBanner` — persistent "can't do that here" line with a next-step key |
+| `tui/screens/rule_form.py` | Create/edit rule form (both rules tables) |
+| `tui/screens/main_layout.py` | `SandboxList` (icon/NAME/HARNESS, wrapped) + `RightPane` (sub-tab bar with LEFT-exit) |
+| `tui/screens/overlays.py` | `SearchOverlay` / `HelpOverlay` / `GatewayPopup` popups |
 | `tui/screens/network_rule_per_project.py` | Rules DataTable: bounds, expand/collapse, scroll-preserve, sort, wrapping, highlight |
 | `tui/screens/network_rule_global.py` | Global rules DataTable (FILE, sort, colours, placeholder) |
 | `tui/screens/build_images.py` | Build images table |

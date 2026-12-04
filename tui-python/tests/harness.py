@@ -92,15 +92,23 @@ def no_side_effects() -> list:
     TUI flows (popups, confirms, notifications) still run. Returns the call log.
     Call before starting the app; undo with restore_side_effects()."""
     from tui import clipboard, state
-    from tui.controllers import admin, sandbox as sbc
+    from tui.controllers import admin, allowlist as al, sandbox as sbc
     from tui.screens import create_sandbox as cs
+    from tui.screens.build_images import BuildImagesScreen
     calls: list = []
     _saved.update(stop=sbc.stop, remove=sbc.remove, copy=clipboard.copy_text,
-                  run=admin.run, register=cs.state.register)
+                  run=admin.run, register=cs.state.register,
+                  build=BuildImagesScreen._run_build, rebuild_all=BuildImagesScreen._rebuild_all,
+                  **{f"al_{n}": getattr(al, n) for n in _AL_WRITES})
     sbc.stop = lambda prof: (calls.append(("stop", prof.project_name)), (True, "stopped (stub)"))[1]
     sbc.remove = lambda prof: (calls.append(("remove", prof.project_name)), (True, "removed (stub)"))[1]
     clipboard.copy_text = lambda text: (calls.append(("copy", text)), (True, "stub"))[1]
     admin.run = lambda cmd: (calls.append(("admin", cmd.description)), (True, "ok (stub)"))[1]
+    # Never start a real image build or write the user's rule files.
+    BuildImagesScreen._run_build = lambda self, ref, rebuild: calls.append(("build", ref, rebuild))
+    BuildImagesScreen._rebuild_all = lambda self, refs: calls.append(("rebuild_all", refs))
+    for n in _AL_WRITES:
+        setattr(al, n, (lambda name: lambda *a, **k: calls.append((name, *a)))(n))
 
     def fake_register(path, harness, flags=None):
         calls.append(("register", path, harness, flags))
@@ -111,17 +119,24 @@ def no_side_effects() -> list:
 
 
 _saved: dict = {}
+_AL_WRITES = ("add_project", "edit_project", "delete_project",
+              "add_baseline", "edit_baseline", "delete_baseline", "create_category")
 
 
 def restore_side_effects() -> None:
     from tui import clipboard
-    from tui.controllers import admin, sandbox as sbc
+    from tui.controllers import admin, allowlist as al, sandbox as sbc
     from tui.screens import create_sandbox as cs
+    from tui.screens.build_images import BuildImagesScreen
     if not _saved:
         return
     sbc.stop, sbc.remove = _saved["stop"], _saved["remove"]
     clipboard.copy_text, admin.run = _saved["copy"], _saved["run"]
     cs.state.register = _saved["register"]
+    BuildImagesScreen._run_build = _saved["build"]
+    BuildImagesScreen._rebuild_all = _saved["rebuild_all"]
+    for n in _AL_WRITES:
+        setattr(al, n, _saved[f"al_{n}"])
     _saved.clear()
 
 

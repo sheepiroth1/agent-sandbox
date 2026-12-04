@@ -1,45 +1,48 @@
-"""Build & Images top tab."""
+"""Build & Images top tab: image inventory as the layering tree + builds."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 
+from rich.markup import escape
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import DataTable, Label, RichLog, Static
+from textual.containers import Vertical
+from textual.widgets import DataTable, RichLog, Static
 
 from ..controllers import images as imgc
-from ..widgets.navigable_table import NavigableDataTable
+from ..widgets.banner import InlineBanner
 from ..widgets.filter_bar import FilterBar
+from ..widgets.form import ActionPanel, ErrorPanel
+from ..widgets.navigable_table import NavigableDataTable
 from ..widgets.popup import Popup
 
 
 class BuildLogScreen(Popup):
-    """Popup that streams one or more build subprocesses in sequence.
+    """Streams one or more builds in sequence (one job per argv; "rebuild all
+    stale" = many). A failed job is reported in the error panel (exit code +
+    the last output line). esc cancels the running build (and skips the rest)."""
 
-    Pass a list of jobs (each an argv). Single build -> one job. "rebuild all
-    stale" -> many jobs, run in order. `esc` terminates the current build and
-    skips the rest, then closes the popup.
-    """
-
+    FIELD_NAV = False  # ↑/↓ scroll the log
     DEFAULT_CSS = """
-    BuildLogScreen { align: center bottom; }
-    BuildLogScreen VerticalScroll { width: 90; height: 18; border: round cyan; padding: 0 1; }
+    BuildLogScreen .popup-box { width: 100; height: 80%; }
+    BuildLogScreen #bl-log { height: 1fr; border: none; }
+    BuildLogScreen #bl-status { height: auto; margin-top: 1; }
     """
 
-    def __init__(self, jobs: list[list[str]], title: str = "BUILD LOG") -> None:
+    def __init__(self, jobs: list[list[str]], title: str = "build") -> None:
         super().__init__()
         self._jobs = jobs
         self._title = title
         self._proc: asyncio.subprocess.Process | None = None
         self._abort = False
+        self._done = False
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll() as v:
+        with Vertical(classes="popup-box") as v:
             v.border_title = self._title
-            yield RichLog(id="bl-log")
-            yield Static("[dim]esc: cancel / close[/dim]")
+            yield RichLog(id="bl-log", wrap=True, markup=False)
+            yield Static("", id="bl-status")
+            yield ErrorPanel(id="bl-error")
+            yield ActionPanel(("esc", "cancel build"), id="bl-actions")
 
     def _write(self, msg: str) -> None:
         try:
@@ -47,24 +50,26 @@ class BuildLogScreen(Popup):
         except Exception:
             pass
 
+    def _status(self, msg: str) -> None:
+        self.query_one("#bl-status", Static).update(msg)
+
     def on_mount(self) -> None:
         self.run_worker(self._stream_all(), exclusive=True)
 
     async def _stream_all(self) -> None:
         total = len(self._jobs)
+        failures: list[str] = []
         for i, argv in enumerate(self._jobs, 1):
             if self._abort:
-                self._write("[yellow]cancelled — remaining jobs skipped[/yellow]")
                 break
-            self._write(f"[b]job {i}/{total}[/b]: " + " ".join(argv))
+            self._status(f"building {i} of {total}…")
+            self._write(f"$ {' '.join(argv)}")
+            last = ""
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *argv,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
+                    *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             except Exception as e:
-                self._write(f"[red]failed to start: {e}[/red]")
+                failures.append(f"job {i} couldn't start: {e}")
                 continue
             self._proc = proc
             assert proc.stdout is not None
@@ -72,49 +77,59 @@ class BuildLogScreen(Popup):
                 async for line in proc.stdout:
                     if self._abort:
                         break
-                    self._write(line.decode(errors="replace").rstrip())
+                    text = line.decode(errors="replace").rstrip()
+                    if text.strip():
+                        last = text.strip()
+                    self._write(text)
             except Exception as e:
-                self._write(f"[red]stream error: {e}[/red]")
+                failures.append(f"job {i}: output stream error: {e}")
             if self._abort:
                 try:
                     proc.terminate()
                 except Exception:
                     pass
             await proc.wait()
-            if proc.returncode == 0:
-                self._write("[dim]ok[/dim]")
-            else:
-                self._write(f"[red]exit {proc.returncode}[/red]")
             self._proc = None
-            if self._abort:
-                self._write("[yellow]cancelled — remaining jobs skipped[/yellow]")
-                break
-        self._write("[dim]done[/dim]")
+            if proc.returncode != 0 and not self._abort:
+                failures.append(f"job {i} of {total} failed (exit {proc.returncode})"
+                                + (f": {last}" if last else ""))
+        self._done = True
+        if self._abort:
+            self._status("cancelled — remaining jobs skipped")
+        elif failures:
+            self._status(f"finished with {len(failures)} failure(s)")
+            self.query_one(ErrorPanel).show("\n".join(failures))
+        else:
+            self._status(f"[green]done — {total} build(s) succeeded[/green]")
+        self.query_one("#bl-actions", ActionPanel).set_pairs()
         try:
             self.app.query_one(BuildImagesScreen).refresh_table()
         except Exception:
             pass
 
-    FIELD_NAV = False  # ↑/↓ scroll the log
-
     def on_escape(self) -> None:
-        # Cancel the running build (and skip the remaining jobs), then close.
-        self._abort = True
-        proc = self._proc
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        # Running: cancel the build (and skip the remaining jobs). Done: close.
+        if not self._done:
+            self._abort = True
+            proc = self._proc
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
         self.dismiss()
 
 
 class ConfirmScreen(Popup):
-    """Cascade confirmation: lists affected images, y/n."""
+    """Yes/no confirmation, optionally listing affected items (e.g. the child
+    images a rebuild invalidates)."""
 
+    FIELD_NAV = False
     DEFAULT_CSS = """
-    ConfirmScreen { align: center middle; }
-    ConfirmScreen VerticalScroll { width: 70; height: auto; max-height: 80%; border: round yellow; padding: 1 2; }
+    ConfirmScreen .popup-box { width: 76; border: round $warning; }
+    ConfirmScreen .c-header { margin-bottom: 1; }
+    ConfirmScreen .c-list { margin-bottom: 1; color: $text-muted; }
+    ConfirmScreen .c-footer { margin-bottom: 1; color: $text-muted; }
     """
 
     def __init__(self, title: str, affected: list[str], on_confirm,
@@ -128,23 +143,23 @@ class ConfirmScreen(Popup):
         self._footer = footer
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll() as v:
+        with Vertical(classes="popup-box") as v:
             v.border_title = self._title
-            yield Label(self._header)
-            for a in self._affected:
-                yield Label(f"  - {a}")
-            if self._footer:
-                yield Label(self._footer)
-            yield Label("")
-            yield Label("[b]y[/b]: yes    [b]n[/b]/esc: no")
-
-    FIELD_NAV = False
+            if self._header:
+                yield Static(escape(self._header), classes="c-header")
+            if self._affected:
+                yield Static("\n".join(f"  {escape(a)}" for a in self._affected), classes="c-list")
+            if self._footer and self._affected:
+                yield Static(escape(self._footer), classes="c-footer")
+            yield ActionPanel(("y", "yes"), ("n", "no"))
 
     def on_key(self, event) -> None:
         if event.key == "y":
+            event.stop()
             self.dismiss()
             self._on_confirm()
         elif event.key == "n":
+            event.stop()
             self.dismiss()
 
 
@@ -156,7 +171,7 @@ def _order_for_queue(refs: list[str]) -> list[str]:
     ))
 
 
-class BuildImagesScreen(VerticalScroll):
+class BuildImagesScreen(Vertical):
     DEFAULT_CSS = "BuildImagesScreen { padding: 0 1; }"
 
     BINDINGS = [
@@ -164,10 +179,8 @@ class BuildImagesScreen(VerticalScroll):
         ("r", "rebuild", "rebuild"),
         ("R", "rebuild_all_stale", "rebuild all stale"),
         ("l", "view_log", "view log"),
-        ("t", "toggle_tree", "tree/flat"),
         ("p", "app.image_prune", "prune"),
     ]
-    _INDENT = 2  # columns per tree level
 
     # (key, kind, base_width[, weight]) — IMAGE fills the screen.
     _COL_SPECS = [
@@ -179,13 +192,13 @@ class BuildImagesScreen(VerticalScroll):
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static("[b]Build & Images[/b]", id="bi-title")
         table = NavigableDataTable(id="bi-table", cursor_type="row")
         table.add_column("IMAGE", width=42, key="IMAGE")
         table.add_column("STATE", width=8, key="STATE")
         table.add_column("SIZE", width=10, key="SIZE")
         table.add_column("BUILT", width=14, key="BUILT")
         table.add_column("SECTION", width=10, key="SECTION")
+        yield InlineBanner(id="bi-banner")
         yield FilterBar(noun="images", id="bi-filter")
         yield table
 
@@ -236,26 +249,18 @@ class BuildImagesScreen(VerticalScroll):
         self._render_rows()
         self.query_one("#bi-table", DataTable).focus()
 
-    def _tree(self) -> bool:
-        return getattr(self, "_tree_view", True)
-
-    def action_toggle_tree(self) -> None:
-        """`t`: layering tree (default) <-> flat list."""
-        self._tree_view = not self._tree()
-        self._render_rows()
-        self.app.notify("tree view" if self._tree() else "flat view")
-
     def _visible(self) -> list[tuple]:
-        """[(row, depth)] in display order (tree order + depth, or flat)."""
+        """[(row, connector_prefix, continuation_prefix)] in tree order."""
         rows = getattr(self, "_rows", [])
-        pairs = imgc.tree_order(rows) if self._tree() else [(r, 0) for r in rows]
+        pairs = imgc.tree_order(rows)
         needle = getattr(self, "_needle", "")
+        prefixed = _tree_prefixes(pairs)
         if needle:
-            pairs = [(r, d) for r, d in pairs if needle in r.name.lower()]
-        return pairs
+            prefixed = [x for x in prefixed if needle in x[0].name.lower()]
+        return prefixed
 
     def _visible_rows(self) -> list:
-        return [r for r, _ in self._visible()]
+        return [r for r, _, _ in self._visible()]
 
     def _render_rows(self) -> None:
         from ..textutil import wrap_lines
@@ -269,12 +274,12 @@ class BuildImagesScreen(VerticalScroll):
         visible = self._visible()
         self.query_one("#bi-filter", FilterBar).show(
             getattr(self, "_needle", ""), len(visible), len(getattr(self, "_rows", [])))
-        for r, depth in visible:
-            # Children are indented under their parent image; long refs wrap
-            # (continuation lines keep the indent) instead of being cut off.
-            pad = " " * (self._INDENT * depth)
-            lines = wrap_lines(r.name, max(img_w - len(pad), 8))
-            name = "\n".join(pad + ln for ln in lines)
+        for r, pre, cont in visible:
+            # Parent-child links drawn with box characters; long refs wrap and
+            # continuation lines keep the tree guide.
+            lines = wrap_lines(r.name, max(img_w - len(pre), 8))
+            name = "\n".join((pre if i == 0 else cont) + ln for i, ln in enumerate(lines))
+            name = escape(name)
             state = (
                 "[green]current[/green]" if r.state == "current"
                 else "[red]stale[/red]" if r.state == "stale"
@@ -295,21 +300,24 @@ class BuildImagesScreen(VerticalScroll):
     def _run_build(self, ref: str, rebuild: bool) -> None:
         argv = imgc.build_argv(ref, rebuild)
         if argv is None:
-            self.app.notify("no build command for this image", severity="warning")
+            self.app.show_banner(
+                f"{escape(ref)} isn't built from here"
+                + (" — the egress gateway is built by egress/build.sh." if ref == imgc.GATEWAY
+                   else " — no project folder under image_build/project_layer produces it."))
             return
-        self.app.push_screen(BuildLogScreen([argv], title=f"{'REBUILD' if rebuild else 'BUILD'} - {ref}"))
+        self.app.push_screen(BuildLogScreen([argv], title=f"{'rebuild' if rebuild else 'build'} — {ref}"))
 
     def action_build(self) -> None:
         row = self._selected()
         if not row:
-            self.app.notify("no image selected", severity="warning")
+            self.app.show_banner("No image selected.")
             return
         self._with_cascade(row.name, rebuild=False)
 
     def action_rebuild(self) -> None:
         row = self._selected()
         if not row:
-            self.app.notify("no image selected", severity="warning")
+            self.app.show_banner("No image selected.")
             return
         self._with_cascade(row.name, rebuild=True)
 
@@ -318,7 +326,7 @@ class BuildImagesScreen(VerticalScroll):
         def done(affected):
             if affected:
                 self.app.push_screen(ConfirmScreen(
-                    f"confirm {'rebuild' if rebuild else 'build'} - {ref}",
+                    f"{'rebuild' if rebuild else 'build'} {ref}",
                     affected,
                     lambda: self._run_build(ref, rebuild),
                 ))
@@ -350,11 +358,42 @@ class BuildImagesScreen(VerticalScroll):
             else:
                 jobs.append(argv)
         if not jobs:
-            self.app.notify("no rebuildable stale images", severity="warning")
+            self.app.show_banner("None of the stale images can be rebuilt from here.")
             return
         if skipped:
-            self.app.notify(f"skipped (no build command): {', '.join(skipped)}", severity="warning")
-        self.app.push_screen(BuildLogScreen(jobs, title="REBUILD ALL STALE"))
+            self.app.show_banner(f"Skipped (not built from here): {escape(', '.join(skipped))}")
+        self.app.push_screen(BuildLogScreen(jobs, title="rebuild all stale"))
 
     def action_view_log(self) -> None:
         self.app.notify("run a build (b/r/R) to open the log", severity="information")
+
+
+def _tree_prefixes(pairs: list[tuple]) -> list[tuple]:
+    """[(row, depth)] in tree order -> [(row, prefix, continuation)] with box
+    characters:  ├─ child   └─ last child   │  guide for an ancestor that
+    has more children below."""
+    out = []
+    n = len(pairs)
+    for i, (r, d) in enumerate(pairs):
+        if d == 0:
+            out.append((r, "", ""))
+            continue
+
+        def has_next_sibling(level: int, start: int) -> bool:
+            for j in range(start + 1, n):
+                dj = pairs[j][1]
+                if dj < level:
+                    return False
+                if dj == level:
+                    return True
+            return False
+
+        guides = ""
+        for level in range(1, d):
+            # the ancestor at `level` for row i: last row before i with depth == level
+            anc = max(j for j in range(i) if pairs[j][1] == level)
+            guides += "│  " if has_next_sibling(level, anc) else "   "
+        last = not has_next_sibling(d, i)
+        out.append((r, guides + ("└─ " if last else "├─ "),
+                    guides + ("   " if last else "│  ")))
+    return out

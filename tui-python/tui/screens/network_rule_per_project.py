@@ -1,36 +1,33 @@
-"""Network Rules — per-project right tab + add/edit form.
+"""Network Rules — per-project right tab.
 
 Renders the merged baseline∪project allowlist as **collapsable bound units**:
 overlapping rules group into a bound; collapsed shows only the most-permissive
-(superset) rule with a `>` gutter arrow; `→` expands to show the members
-(also sorted by the active column); `←` collapses. Sorting orders units by
-their superset's value; a bound never splits across the table.
+(superset) rule with a ▶ gutter arrow; space expands/collapses (A: all). The
+parent stays first when expanded. Sorting (s popup / header click) orders units
+by their superset; a bound never splits across the table.
+
+Text colour tells the source apart (baseline muted, project gold); an expanded
+bound additionally gets whole-row backgrounds (parent stronger, members subtle).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from textual.app import ComposeResult
-from textual.containers import VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import DataTable, Input, Label, Static
-
 from rich.style import Style
+from textual.widgets import DataTable
+
 from ..controllers import allowlist as al
-from ..sorting import SortEngine, SortKey, apply_header_labels, header_click
+from ..sorting import SortEngine, apply_header_labels
 from ..textutil import wrap_cell, wrap_lines
 from ..widgets.navigable_table import NavigableDataTable
-from ..widgets.popup import Popup
+from .rule_form import RuleForm, split_raw
 
 
 COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
 
-# Expanded bound: the WHOLE row gets a background (only while expanded) —
-# the parent (superset) a stronger indigo, its members a subtle dark indigo —
-# so the group reads as one block and the parent stands out. Indigo, not blue,
-# so neither is mistaken for the (blue) cursor row. Text colours sit on top.
-_PARENT_COLOR = "bold bright_white"
-_CHILD_COLOR = "light_steel_blue1"
+# Source = text colour (always). Expanded bound = row background (only then);
+# indigo, not blue, so it's never mistaken for the (blue) cursor row.
+_SOURCE_COLOR = {"baseline": "grey66", "project": "gold1"}
 _PARENT_BG = Style(bgcolor="#4b3f8f")
 _CHILD_BG = Style(bgcolor="#262044")
 
@@ -89,101 +86,11 @@ class _DisplayRow:
 
 
 
-class RuleFormScreen(Popup):
-    """Add/edit a project rule. type = domain | ip | ip-cidr."""
-
-    DEFAULT_CSS = """
-    RuleFormScreen { align: center middle; }
-    RuleFormScreen VerticalScroll { width: 64; height: auto; max-height: 80%; border: round cyan; padding: 1 2; }
-    """
-
-    def __init__(self, project_id: str, kind: str = "domain", entry: str = "", ports: str = "",
-                 editing: bool = False, on_save=None) -> None:
-        super().__init__()
-        self.project_id = project_id
-        self.kind = kind
-        self.entry = entry
-        self.ports = ports
-        self.editing = editing
-        self.on_save = on_save
-
-    def compose(self) -> ComposeResult:
-        with VerticalScroll() as v:
-            v.border_title = ("edit" if self.editing else "add") + " rule - project"
-            yield Label("type    (d)omain  (i)p  (c)idr")
-            yield Input(value=self.kind, id="rf-kind")
-            yield Label("entry")
-            yield Input(value=self.entry, id="rf-entry")
-            yield Label("ports")
-            yield Input(value=self.ports, id="rf-ports")
-            yield Label("", id="rf-overlap")
-            yield Static("[dim]enter:save   esc:cancel[/dim]")
-
-    def on_mount(self) -> None:
-        self.query_one("#rf-entry", Input).focus()
-
-    def _current_entry(self) -> tuple[str, str, str]:
-        kind = self.query_one("#rf-kind", Input).value.strip().lower()
-        k = {"d": "domain", "i": "ip", "c": "ip-cidr"}.get(kind, kind)
-        entry = self.query_one("#rf-entry", Input).value.strip()
-        ports = self.query_one("#rf-ports", Input).value.strip()
-        return k, entry, ports
-
-    def _update_overlap(self) -> None:
-        k, entry, ports = self._current_entry()
-        if not entry:
-            self.query_one("#rf-overlap", Label).update("overlap: -")
-            return
-        full = f"{entry}:{ports}" if ports else entry
-        rules = al.merged_view(self.project_id)
-        try:
-            if k in ("ip", "ip-cidr"):
-                net, pset, _ = al.parse_ip_port_entry(full)
-                from ..reuse import format_port_spec
-                r = al.Rule("project", "ip", full, str(net), format_port_spec(pset) if pset else "")
-            else:
-                # normalize_domain returns (kind, domain): kind 'suffix' = *.X
-                dkind, dom = al.normalize_domain(entry)
-                host = f"*.{dom}" if dkind == "suffix" else dom
-                r = al.Rule("project", "domain", full, host, ports)
-        except ValueError as e:
-            self.query_one("#rf-overlap", Label).update(f"[red]invalid: {e}[/red]")
-            return
-        ov = al.overlap_for(r, rules)
-        self.query_one("#rf-overlap", Label).update(f"overlap: {ov}")
-
-    def on_input_changed(self, event: Input.Changed) -> None:
-        self._update_overlap()
-
-    def on_key(self, event) -> None:
-        if event.key == "enter":
-            self._save()
-
-    def _save(self) -> None:
-        k, entry, ports = self._current_entry()
-        if not entry:
-            self.app.notify("entry is empty", severity="warning")
-            return
-        full = f"{entry}:{ports}" if ports else entry
-        try:
-            if k in ("ip", "ip-cidr"):
-                al.parse_ip_port_entry(full)
-            else:
-                al.normalize_domain(entry)
-        except ValueError as e:
-            self.app.notify(f"invalid entry: {e}", severity="error")
-            return
-        kind = "ip" if k in ("ip", "ip-cidr") else "domain"
-        if self.on_save:
-            self.on_save(kind, full)
-        self.dismiss()
-
-
 class NetworkRules(NavigableDataTable):
     """Per-project merged allowlist with collapsable bound units."""
 
     BINDINGS = [
-        ("a", "add_rule", "add"),
+        ("c", "create_rule", "create"),
         ("e", "edit_rule", "edit"),
         ("d", "delete_rule", "delete"),
         ("space", "toggle_expand", "expand/collapse"),
@@ -197,20 +104,15 @@ class NetworkRules(NavigableDataTable):
         self._bounds: list[al.Bound] = []
         self._row_map: list[_DisplayRow] = []
         self._expanded: set[str] = set()
-        self._sort = SortEngine(
-            extractors={
-                "SOURCE": lambda r: r.source,
-                "ENTRY": lambda r: r.host.lower(),
-                "PORTS": lambda r: r.ports or "",
-                "FILE": lambda r: al.file_for(r).lower(),
-            },
-            keys=[SortKey("ENTRY")],
-        )
+        # Default priority: ENTRY, SOURCE, PORTS, FILE (all ascending).
+        self._sort = SortEngine(extractors={
+            "ENTRY": lambda r: r.host.lower(),
+            "SOURCE": lambda r: r.source,
+            "PORTS": lambda r: r.ports or "",
+            "FILE": lambda r: al.file_for(r).lower(),
+        })
         self._rendering = False  # re-entrancy guard for refresh_rules → render
         self._row_heights: list[int] = []
-        # (prev_scroll, reveal_top, reveal_bottom) applied once the table has
-        # recomputed its dimensions after a re-render (see _update_dimensions).
-        self._pending_scroll: tuple[float, int, int] | None = None
         self._fit_w: int | None = None
         self._needle = ""
 
@@ -284,43 +186,18 @@ class NetworkRules(NavigableDataTable):
     def _all_rules(self) -> list[al.Rule]:
         return [r for b in self._bounds for r in b.members]
 
-    # ---- scroll preservation ----
-    # DataTable.clear() zeroes BOTH scroll_y and scroll_target_y, and the mouse
-    # wheel scrolls relative to scroll_target_y — so restoring only scroll_y
-    # made the first wheel tick jump to the top. New row dimensions (and so
-    # max_scroll_y) are only computed later, in _update_dimensions on idle, so
-    # the restore happens there; the cursor's own auto-scroll is suppressed
-    # until then.
-
-    def _scroll_cursor_into_view(self, animate: bool = False) -> None:
-        # getattr: DataTable.__init__ calls this before our __init__ body runs.
-        if getattr(self, "_pending_scroll", None) is not None:
-            return
-        super()._scroll_cursor_into_view(animate)
-
-    def _update_dimensions(self, new_rows) -> None:
-        super()._update_dimensions(new_rows)
-        if self._pending_scroll is None:
-            return
-        prev, top, bottom = self._pending_scroll
-        self._pending_scroll = None
-        header = self.header_height if self.show_header else 0
-        view = max(self.scrollable_content_region.height - header, 1)
-        y = prev
-        if bottom > y + view:   # reveal the block's end (e.g. all expanded rows)
-            y = bottom - view
-        if top < y:             # ...but never push its first row off the top
-            y = top
-        self.scroll_target_y = y
-        self.scroll_y = y
-
-    def _render(self, keep=None, reveal_bound: bool = False) -> None:
+    def _render(self, keep=None, reveal_bound: bool = False, center: bool = False,
+                keep_index: int | None = None) -> None:
         """Rebuild rows, keeping the cursor on ``keep`` = (bound_id, rule_key)
-        (defaults to the current row). The viewport stays where it was; it only
-        moves the minimum needed to show the cursor row — or, with
-        ``reveal_bound``, the whole bound under the cursor (used on expand)."""
+        (defaults to the current row; ``keep_index`` is the fallback row when
+        that rule is gone, e.g. after a delete). The viewport stays where it
+        was and only moves as needed to show the cursor row — or, with
+        ``reveal_bound``, the whole bound (expand); ``center`` centres the
+        cursor row (after create/edit)."""
         if keep is None:
             keep = self._current_key()
+        if keep_index is None:
+            keep_index = self.cursor_row
         keep_bid, keep_rule = keep if keep else (None, None)
         prev_scroll = self.scroll_y
         self._row_heights = []
@@ -347,11 +224,9 @@ class NetworkRules(NavigableDataTable):
                 # Common portion = the superset's base (without the *. prefix),
                 # bolded in each member so the linkage is visible.
                 highlight = b.superset.host[2:] if b.superset.host.startswith("*.") else b.superset.host
-                self._add_row(bi, b, b.superset, "▼", all_rules,
-                              color=_PARENT_COLOR, group="parent")
+                self._add_row(bi, b, b.superset, "▼", all_rules, group="parent")
                 for r in others:
-                    self._add_row(bi, b, r, " ", all_rules, highlight=highlight,
-                                  color=_CHILD_COLOR, group="child")
+                    self._add_row(bi, b, r, " ", all_rules, highlight=highlight, group="child")
             else:
                 arrow = "▶" if b.is_multi else " "
                 self._add_row(bi, b, b.superset, arrow, all_rules)
@@ -362,7 +237,10 @@ class NetworkRules(NavigableDataTable):
                         target_row = i
                         break
         if target_row is None:
-            target_row = bound_row if bound_row is not None else 0
+            if bound_row is not None:
+                target_row = bound_row
+            else:
+                target_row = min(keep_index or 0, max(len(self._row_map) - 1, 0))
         self._update_filter_bar()
         if self._row_map:
             offs = [0]
@@ -374,31 +252,20 @@ class NetworkRules(NavigableDataTable):
                 bi = self._row_map[target_row].bound_idx
                 while end < len(self._row_map) and self._row_map[end].bound_idx == bi:
                     end += 1
-            self._pending_scroll = (prev_scroll, top, offs[end])
+            self.keep_scroll(prev_scroll, top, offs[end], center=center)
             self.move_cursor(row=target_row, scroll=False)
 
     def _add_row(self, bi: int, b: al.Bound, r: al.Rule, arrow: str,
-                 all_rules: list[al.Rule], highlight: str = "",
-                 color: str = "", group: str = "") -> None:
-        if color:
-            src = f"[{color}]{r.source}[/{color}]"
-        else:
-            src = f"[dim]{r.source}[/dim]"
-        entry_w = self._col_width("ENTRY")
-        file_w = self._col_width("FILE")
-        entry = _wrap_host(r.host, entry_w, highlight=highlight)
-        file_cell = wrap_cell(al.file_for(r), file_w)
-        if color:
-            # Group colour (parent darker, members lighter) so an expanded
-            # bound reads as a block; the bold common suffix still stands out.
-            entry = f"[{color}]{entry}[/{color}]"
-            file_cell = f"[{color}]{file_cell}[/{color}]"
-            ports = f"[{color}]{r.ports or '-'}[/{color}]"
-            arrow = f"[{color}]{arrow}[/{color}]"
-        else:
-            ports = r.ports or "-"
+                 all_rules: list[al.Rule], highlight: str = "", group: str = "") -> None:
+        c = _SOURCE_COLOR.get(r.source, "")
+        if group == "parent":
+            c = f"bold {c}"
+        paint = (lambda t: f"[{c}]{t}[/]") if c else (lambda t: t)
+        entry = _wrap_host(r.host, self._col_width("ENTRY"), highlight=highlight)
+        file_cell = wrap_cell(al.file_for(r), self._col_width("FILE"))
         height = max(entry.count("\n") + 1, file_cell.count("\n") + 1, 1)
-        self.add_row(arrow, src, entry, ports, file_cell, height=height)
+        self.add_row(paint(arrow), paint(r.source), paint(entry), paint(r.ports or "-"),
+                     paint(file_cell), height=height)
         self._row_heights.append(height)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow, group=group))
 
@@ -506,12 +373,12 @@ class NetworkRules(NavigableDataTable):
         key = str(event.column_key.value)
         if key not in COLS:
             return
-        header_click(self._sort, key, self._click_mod)
+        self._sort.promote(key)
         self._render()
 
     def action_sort_popup(self) -> None:
         from .sort_popup import SortScreen
-        self.app.push_screen(SortScreen(self._sort, COLS, on_change=self._render),
+        self.app.push_screen(SortScreen(self._sort, on_change=self._render),
                              callback=self._refocus)
 
     # ---- CRUD (project rows only) ----
@@ -524,46 +391,70 @@ class NetworkRules(NavigableDataTable):
                 pass
         self.app.call_after_refresh(_do)
 
-    def action_add_rule(self) -> None:
-        if not self._project_id:
-            self.app.notify("select a sandbox first", severity="warning")
+    def _need_project(self) -> bool:
+        if self._project_id:
+            return True
+        self.app.show_banner("No sandbox selected.",
+                             [("o", "open the sandbox list", self.app._focus_table)])
+        return False
+
+    def _baseline_redirect(self, r: al.Rule) -> None:
+        self.app.show_banner("Baseline rules are edited in [b]Network Rules (Global)[/b].",
+                             [("o", "open it there", lambda: self.app.open_global_rule(r))])
+
+    def focus_rule(self, kind: str, raw: str, center: bool = True) -> None:
+        """Reload, then put the cursor on the project rule `raw` (expanding its
+        bound if needed) and centre it in the view."""
+        self._bounds = al.bounds_for(self._project_id)
+        for b in self._bounds:
+            r = next((m for m in b.members if m.source == "project" and m.kind == kind
+                      and m.raw.lower() == raw.lower()), None)
+            if r is not None:
+                if b.is_multi and r is not b.superset:
+                    self._expanded.add(b.id)
+                self._render(keep=(b.id, _rule_key(r)), center=center)
+                return
+        self._render()
+
+    def action_create_rule(self) -> None:
+        if not self._need_project():
             return
 
-        def on_save(kind, full):
+        def on_save(kind, full, _cat):
             al.add_project(self._project_id, kind, full)
-            self.refresh_rules()
-            self.app.notify("rule added")
+            self.focus_rule(kind, full)
+            self.app.notify("rule created")
 
-        self.app.push_screen(RuleFormScreen(self._project_id, on_save=on_save),
-                             callback=self._refocus)
+        self.app.push_screen(RuleForm("create rule", on_save=on_save), callback=self._refocus)
 
     def action_edit_rule(self) -> None:
         r = self.selected_rule()
-        if r is None or r.source != "project":
-            self.app.notify("edit baseline rules in [b]Network Rules (Global)[/b]",
-                            severity="warning")
+        if r is None:
             return
-        kind = r.kind
-        parts = r.raw.split(":", 1)
-        entry = parts[0]
-        ports = parts[1] if len(parts) == 2 else ""
+        if r.source != "project":
+            self._baseline_redirect(r)
+            return
+        entry, ports = split_raw(r.raw)
         old = r.raw
 
-        def on_save(k, full):
-            al.edit_project(self._project_id, k, old, full)
-            self.refresh_rules()
+        def on_save(kind, full, _cat):
+            al.edit_project(self._project_id, kind, old, full)
+            self.focus_rule(kind, full)
             self.app.notify("rule updated")
 
-        self.app.push_screen(RuleFormScreen(self._project_id, kind=kind, entry=entry,
-                                            ports=ports, editing=True, on_save=on_save),
+        self.app.push_screen(RuleForm("edit rule", kind=r.kind, entry=entry, ports=ports,
+                                      editing=True, on_save=on_save),
                              callback=self._refocus)
 
     def action_delete_rule(self) -> None:
         r = self.selected_rule()
-        if r is None or r.source != "project":
-            self.app.notify("edit baseline rules in [b]Network Rules (Global)[/b]",
-                            severity="warning")
+        if r is None:
             return
+        if r.source != "project":
+            self._baseline_redirect(r)
+            return
+        idx = self.cursor_row
         al.delete_project(self._project_id, r.kind, r.raw)
-        self.refresh_rules()
+        self._bounds = al.bounds_for(self._project_id)
+        self._render(keep_index=idx)
         self.app.notify("rule deleted")

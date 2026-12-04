@@ -100,6 +100,44 @@ class AgentSandboxApp(App):
     # `watch_focused` on the App never fires — listen for focus events instead.
     def on_descendant_focus(self, event) -> None:
         self.call_after_refresh(self._update_keybar_for_focus)
+        # Leaving the table a banner is about dismisses it.
+        b = self._active_banner
+        if b is not None and not isinstance(self.screen, ModalScreen) and \
+                b.owner is not None and self.focused is not b.owner:
+            b.hide()
+
+    # The one persistent inline banner currently shown (widgets/banner.py).
+    _active_banner = None
+
+    def on_data_table_row_highlighted(self, event) -> None:
+        # Moving the cursor in the banner's table means the user moved on.
+        b = self._active_banner
+        if b is not None and b.owner is event.data_table and \
+                getattr(b, "_row", None) is not None and event.cursor_row != b._row:
+            b.hide()
+
+    def show_banner(self, message: str, actions=(), error: bool = False) -> None:
+        """Persistent inline banner above the table the user is in (instead of
+        a toast) — for disallowed actions (with a key that takes them to the
+        right place) and for failed operations."""
+        banner_id = {"tab-global": "#gr-banner", "tab-build": "#bi-banner"}.get(
+            self.query_one("#top-tabs", TabbedContent).active, "#sb-banner")
+        try:
+            rp = self.query_one(MainLayout).query_one(RightPane)
+            if banner_id == "#sb-banner" and self._focused_within(rp) and rp.active == "tab-rules":
+                banner_id = "#rules-banner"
+        except Exception:
+            pass
+        try:
+            b = self.query_one(banner_id)
+        except Exception:
+            self.notify(message, severity="error" if error else "warning")
+            return
+        owner = self.focused if isinstance(self.focused, DataTable) else None
+        if self._active_banner is not None and self._active_banner is not b:
+            self._active_banner.hide()
+        b.show(message, actions, owner=owner, error=error)
+        b._row = owner.cursor_row if owner is not None else None
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         # Top tab or right-pane sub-tab changed → refresh the contextual keybar.
@@ -131,10 +169,10 @@ class AgentSandboxApp(App):
             kb.set_left("")
             return
         if active_top == "tab-build":
-            kb.set_left("b:build  r:rebuild  R:rebuild-all  p:prune  l:log  t:tree/flat")
+            kb.set_left("b:build  r:rebuild  R:rebuild-all  p:prune  l:log")
             return
         if active_top == "tab-global":
-            kb.set_left("a:add  e:edit  d:delete  s:sort")
+            kb.set_left("c:create  e:edit  d:delete  s:sort")
             return
         # Sandboxes top tab — depends on focus + right-pane sub-tab.
         try:
@@ -151,13 +189,13 @@ class AgentSandboxApp(App):
         if rp_tabs is not None and self.focused is rp_tabs:
             kb.set_left("")
         elif in_right and right_active == "tab-rules":
-            kb.set_left("a:add  e:edit  d:delete  space:expand  A:expand all  s:sort")
+            kb.set_left("c:create  e:edit  d:delete  space:expand  A:expand all  s:sort")
         elif in_right and right_active == "tab-mounts":
             kb.set_left("/:filter")
         elif in_right:
             kb.set_left("")
         else:
-            kb.set_left("a:add  d:delete  enter:start  x:stop  s:shell  i:info  c:clean  r:refresh")
+            kb.set_left("c:create  d:delete  space:start/stop  s:shell  i:info  r:refresh")
 
     # ---- focus helpers ----
     def action_back(self) -> None:
@@ -165,6 +203,10 @@ class AgentSandboxApp(App):
         (forms/overlays/confirm) handle their own escape (close), so this only
         fires when no modal is open."""
         if isinstance(self.screen, ModalScreen):
+            return
+        # A banner is showing: esc dismisses it first.
+        if self._active_banner is not None:
+            self._active_banner.hide()
             return
         # A filtered view: the first esc clears the filter (focus stays).
         f = self.focused
@@ -282,6 +324,10 @@ class AgentSandboxApp(App):
         # Don't intercept / while typing in an Input (form/overlay).
         if isinstance(self.focused, Input):
             return
+        # Action keys offered by the inline banner (e.g. o:open it there).
+        if self._active_banner is not None and self._active_banner.handle_key(event.key):
+            event.prevent_default(); event.stop()
+            return
         # Compare the character (version-stable vs the "slash" key name).
         ch = event.character
         if ch == "/":
@@ -392,14 +438,27 @@ class AgentSandboxApp(App):
         except Exception:
             return None
 
-    def action_start(self) -> None:
+    def _need_sandbox(self):
         row = self._selected()
-        if not row:
-            self.notify("no sandbox selected", severity="warning")
+        if row is None:
+            self.show_banner("No sandbox yet.", [("c", "create one", self.action_new_sandbox)])
+        return row
+
+    def action_toggle_sandbox(self) -> None:
+        """space: stopped -> copy the start command; running -> stop it."""
+        row = self._need_sandbox()
+        if row is None:
             return
-        # If already running, copy the exec command instead (clipboard path).
+        if self._active_banner is not None:
+            self._active_banner.hide()
         if row.status == sbc.RUNNING:
-            self.action_exec_sandbox()
+            self.action_stop()
+        else:
+            self.action_start()
+
+    def action_start(self) -> None:
+        row = self._need_sandbox()
+        if row is None:
             return
         argv = sbc.start_argv(row.profile)
         self._copy_cmd(f"cd {shlex.quote(str(row.profile.project_path))} && " + shlex.join(argv))
@@ -411,24 +470,25 @@ class AgentSandboxApp(App):
         self._refresh_status()
 
     def action_stop(self) -> None:
-        row = self._selected()
-        if not row:
-            self.notify("no sandbox selected", severity="warning")
+        row = self._need_sandbox()
+        if row is None:
             return
 
         def done(res):
             ok, msg = res
-            self.notify(msg or ("stopped" if ok else "failed"),
-                        severity="information" if ok else "error")
+            if ok:
+                self.notify(f"stopped {row.profile.project_name}")
+            else:
+                self.show_banner(f"Couldn't stop {row.profile.project_name}: {msg or 'unknown error'}",
+                                 error=True)
             self._reload_sandboxes()
 
         self.run_bg(lambda: sbc.stop(row.profile), done,
                     start_msg=f"stopping {row.profile.project_name}…")
 
     def action_exec_sandbox(self) -> None:
-        row = self._selected()
-        if not row:
-            self.notify("no sandbox selected", severity="warning")
+        row = self._need_sandbox()
+        if row is None:
             return
 
         # Look up the live container, then copy `podman exec` to the clipboard;
@@ -443,7 +503,9 @@ class AgentSandboxApp(App):
         def done(res):
             cmd, copied = res
             if cmd is None:
-                self.notify("no running container to exec into", severity="warning")
+                self.show_banner(f"[b]{row.profile.project_name}[/b] isn't running — "
+                                 "a shell needs a running sandbox.",
+                                 [("space", "start it", self.action_toggle_sandbox)])
                 return
             ok, tool = copied
             if ok:
@@ -454,9 +516,8 @@ class AgentSandboxApp(App):
         self.run_bg(find_and_copy, done)
 
     def action_info(self) -> None:
-        row = self._selected()
-        if not row:
-            self.notify("no sandbox selected", severity="warning")
+        row = self._need_sandbox()
+        if row is None:
             return
         self.run_bg(lambda: sbc.info(row.profile),
                     lambda info: self.push_screen(SandboxInfoScreen(info)))
@@ -465,16 +526,17 @@ class AgentSandboxApp(App):
         self.push_screen(CreateSandboxScreen())
 
     def action_remove(self) -> None:
-        row = self._selected()
-        if not row:
-            self.notify("no sandbox selected", severity="warning")
+        row = self._need_sandbox()
+        if row is None:
             return
         name = row.profile.project_name
 
         def done(res):
             ok, msg = res
-            self.notify(msg or ("removed" if ok else "failed"),
-                        severity="information" if ok else "error")
+            if ok:
+                self.notify(f"deleted {name}")
+            else:
+                self.show_banner(f"Couldn't delete {name}: {msg or 'unknown error'}", error=True)
             self._reload_sandboxes()
             self._focus_table()
 
@@ -586,6 +648,15 @@ class AgentSandboxApp(App):
         else:
             gw.add_class("stopped")
 
+    def open_global_rule(self, rule) -> None:
+        """Jump to Network Rules (Global) with `rule` selected + centred."""
+        self.query_one("#top-tabs", TabbedContent).active = "tab-global"
+
+        def go():
+            g = self.query_one(GlobalRulesScreen)
+            g.focus_rule(rule.kind, rule.raw, rule.category)
+        self.call_after_refresh(go)
+
     # ---- maintenance actions (were the `:` command line) ----
     def action_gateway(self) -> None:
         """`g`: gateway popup (start / stop / restart)."""
@@ -594,12 +665,8 @@ class AgentSandboxApp(App):
         from .controllers import admin as adm
         status = str(self.query_one("#gw", Static).render()).removeprefix("gateway: ")
         cmds = {"start": adm.gateway_start, "stop": adm.gateway_stop,
-                "restart": adm.gateway_restart}
+                "restart": adm.gateway_restart, "clean": adm.gc_instances}
         self.push_screen(GatewayPopup(status, lambda a: self._admin(cmds[a]())))
-
-    def action_gc_instances(self) -> None:
-        from .controllers import admin as adm
-        self._admin(adm.gc_instances())
 
     def action_image_prune(self) -> None:
         from .controllers import admin as adm
@@ -617,8 +684,11 @@ class AgentSandboxApp(App):
         def run():
             def done(res):
                 ok, out = res
-                self.notify(out[:200] or ("done" if ok else "failed"),
-                            severity="information" if ok else "error")
+                if ok:
+                    self.notify(f"{cmd.description}: done")
+                else:
+                    last = (out or "failed").strip().splitlines()[-1][:160]
+                    self.show_banner(f"{cmd.description} failed: {last}", error=True)
                 self._refresh_gateway_async()
                 self._refresh_status()
                 if after:
@@ -628,6 +698,8 @@ class AgentSandboxApp(App):
         from .controllers.admin import run as adm_run
         if cmd.confirm:
             from .screens.build_images import ConfirmScreen
-            self.push_screen(ConfirmScreen(f"{cmd.description}?", [], run, header="", footer=""))
+            self.push_screen(ConfirmScreen(cmd.description, [], run,
+                                           header=f"{cmd.description[0].upper()}{cmd.description[1:]}?",
+                                           footer=""))
         else:
             run()
