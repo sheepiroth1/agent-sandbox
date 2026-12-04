@@ -15,6 +15,7 @@ from textual.widgets import DataTable, TabbedContent, TabPane
 
 from ..controllers import sandbox as sbc
 from ..widgets.navigable_table import NavigableDataTable
+from ..widgets.filter_bar import FilterBar
 from .mounts import MountsTable
 from .network_log import NetworkLog
 from .network_rule_per_project import NetworkRules
@@ -76,9 +77,10 @@ class SandboxList(VerticalScroll):
     # Row actions only apply while focus is in the sandbox list (enter=start
     # arrives via on_data_table_row_selected, since the DataTable eats enter).
     BINDINGS = [
+        ("a", "app.new_sandbox", "add"),     # CRUD keys are the same in
+        ("d", "app.remove", "delete"),       # every tab: a add, e edit, d delete
         ("x", "app.stop", "stop"),
         ("e", "app.exec_sandbox", "exec"),
-        ("D", "app.remove", "remove"),
         ("i", "app.info", "info"),
     ]
 
@@ -92,6 +94,7 @@ class SandboxList(VerticalScroll):
         table.add_column(" ", width=_ICON_W, key="icon")
         table.add_column("PROJECT", width=_PROJECT_MIN, key="project")
         table.add_column("HARNESS", width=_HARNESS_MIN, key="harness")
+        yield FilterBar(noun="sandboxes", id="sb-filter")
         yield table
 
     def on_mount(self) -> None:
@@ -136,8 +139,14 @@ class SandboxList(VerticalScroll):
         except Exception:
             pass
         table.clear()
+        try:
+            self.query_one("#sb-filter", FilterBar).show(
+                needle, len(self._rows), len(self._all_rows))
+        except Exception:
+            pass
         if not self._rows:
-            table.add_row("", "[dim]no sandboxes — press n[/dim]", "")
+            msg = "no matches" if needle else "no sandboxes — press a to add"
+            table.add_row("", f"[dim]{msg}[/dim]", "")
             return
         for r in self._rows:
             proj = _wrap_lines(r.profile.project_name, project_w)
@@ -200,26 +209,15 @@ class RightPane(TabbedContent):
         self.call_after_refresh(self._install_left_exit)
 
     def _install_left_exit(self) -> None:
+        """No wrap-around at either end; ← on the first sub-tab (Network Log)
+        exits to the sandbox list instead."""
         try:
             from textual.widgets._tabbed_content import ContentTabs
-            tabs = self.query_one(ContentTabs)
+            tabs = self.get_child_by_type(ContentTabs)
         except Exception:
             return
-        orig_prev = type(tabs).action_previous_tab
-
-        def previous_tab(_tabs=tabs):
-            # `self` is the RightPane (TabbedContent); its `active` is the TabPane
-            # id (e.g. "tab-netlog"), unlike `_tabs.active` (an internal id).
-            if self.active == self._FIRST_TAB:
-                # Leftmost: LEFT exits to the sandbox table.
-                try:
-                    self.app._focus_table()
-                except Exception:
-                    pass
-            else:
-                orig_prev(_tabs)
-
-        tabs.action_previous_tab = previous_tab
+        from ..widgets.tabs_nowrap import install_no_wrap
+        install_no_wrap(tabs, on_first_left=lambda: self.app._focus_table())
 
 
 class MainLayout(Horizontal):
@@ -234,7 +232,6 @@ class MainLayout(Horizontal):
 
     # Sandboxes-tab-wide keys (not active on the other top tabs).
     BINDINGS = [
-        ("n", "app.new_sandbox", "new"),
         ("r", "app.refresh", "refresh"),
     ]
 
@@ -244,8 +241,10 @@ class MainLayout(Horizontal):
             with TabPane("Network Log", id="tab-netlog"):
                 yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
+                yield FilterBar(noun="rules", id="rules-filter")
                 yield NetworkRules()
             with TabPane("Mounts", id="tab-mounts"):
+                yield FilterBar(noun="mounts", id="mounts-filter")
                 yield MountsTable()
 
     @property

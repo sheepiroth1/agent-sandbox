@@ -9,21 +9,21 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
-from textual.screen import ModalScreen
+from ..widgets.popup import Popup
 from textual.widgets import Input, Static
 
 
 _HELP = """[b]Sandboxes[/b]
-  enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh
+  a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh
 
 [b]Global rules[/b]
   a:add  e:edit  d:delete  s:sort
 
 [b]Build[/b]
-  b:build  r:rebuild  R:rebuild-all  l:log
+  b:build  r:rebuild  R:rebuild-all  l:log  t:tree/flat
 
 [b]Right-pane rules[/b]
-  a:add  e:edit  d:delete  space:toggle  A:toggle all  s:sort
+  a:add  e:edit  d:delete  space:expand  A:expand all  s:sort
 
 [b]Sorting (rules tables)[/b]
   s: sort popup (multi-column, priority)
@@ -34,7 +34,7 @@ _HELP = """[b]Sandboxes[/b]
 """
 
 
-class _Overlay(ModalScreen):
+class _Overlay(Popup):
     """Shared styling for the centered, bordered popups."""
 
     DEFAULT_CSS = """
@@ -42,6 +42,7 @@ class _Overlay(ModalScreen):
     _Overlay VerticalScroll { width: 64; height: auto; max-height: 80%;
                               border: round $primary; padding: 1 2; }
     """
+    FIELD_NAV = False
 
 
 class SearchOverlay(_Overlay):
@@ -60,12 +61,9 @@ class SearchOverlay(_Overlay):
         self.query_one("#ov-search", Input).focus()
 
     def on_key(self, event) -> None:
-        if event.key == "escape":
-            self.app.pop_screen()
-            return
         if event.key == "enter":
             val = self.query_one("#ov-search", Input).value
-            self.app.pop_screen()
+            self.dismiss()
             if self._on_submit is not None:
                 self._on_submit(val)
 
@@ -91,12 +89,9 @@ class CommandOverlay(_Overlay):
         self.query_one("#ov-cmd", Input).focus()
 
     def on_key(self, event) -> None:
-        if event.key == "escape":
-            self.app.pop_screen()
-            return
         if event.key == "enter":
             val = self.query_one("#ov-cmd", Input).value
-            self.app.pop_screen()
+            self.dismiss()
             if self._on_submit is not None:
                 self._on_submit(val)
 
@@ -110,5 +105,6 @@ class HelpOverlay(_Overlay):
             yield Static(_HELP)
 
     def on_key(self, event) -> None:
-        # Any key (including escape) closes the help overlay.
-        self.app.pop_screen()
+        # Any key closes the help overlay (escape via the Popup binding).
+        event.stop()
+        self.dismiss()

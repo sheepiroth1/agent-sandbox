@@ -13,13 +13,15 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.screen import ModalScreen
+from ..widgets.popup import Popup
 from textual.widgets import Static
 
 from ..sorting import SortEngine
 
 
-class SortScreen(ModalScreen):
+class SortScreen(Popup):
+    FIELD_NAV = False  # ↑/↓ select a column
+
     DEFAULT_CSS = """
     SortScreen { align: center middle; }
     SortScreen Vertical { width: 46; height: auto; border: round $primary; padding: 0 1; }
@@ -73,7 +75,7 @@ class SortScreen(ModalScreen):
         order = self._order()
         col = order[self._sel] if order else None
         handled = True
-        if key in ("escape", "s", "q"):
+        if key in ("s", "q"):
             self.dismiss()
         elif key == "up":
             self._sel = max(0, self._sel - 1); self._paint()

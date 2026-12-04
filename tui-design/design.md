@@ -23,7 +23,7 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 |    photo_merge    pi      |                                             |
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
-| enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh        |  per-tab actions
+| a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh        |  per-tab actions
 | ctrl-c:exit  /:search  ::cmd  esc:back                                 |  global commands
 +------------------------------------------------------------------------+
 ```
@@ -53,13 +53,31 @@ overlay (section 4).
 ### Contextual hints by location
 | Focus | Left hint |
 |---|---|
-| Sandbox list | `enter:start  x:stop  e:exec  D:remove  i:info  n:new  r:refresh` |
-| Right pane — Network Rules | `a:add  e:edit  d:delete  space:toggle  A:toggle all  click header:sort` |
+| Sandbox list | `a:add  d:delete  enter:start  x:stop  e:exec  i:info  r:refresh` |
+| Right pane — Network Rules | `a:add  e:edit  d:delete  space:expand  A:expand all  s:sort` |
 | Right pane — Mounts | `/:filter` |
 | Right pane — Network Log | *(empty — placeholder)* |
-| Top tab bar / right-pane tab bar | `←/→:switch tab  ↓:enter` |
+| Top tab bar / right-pane tab bar | *(empty)* |
 | Network Rules (Global) tab | `a:add  e:edit  d:delete  click header:sort` |
-| Build & Images tab | `b:build  r:rebuild  R:rebuild-all  l:log` |
+| Build & Images tab | `b:build  r:rebuild  R:rebuild-all  l:log  t:tree/flat` |
+
+### CRUD keys are the same everywhere
+`a` add · `e` edit · `d` delete (with a confirm where destructive) — in the
+sandbox list (`a` = create sandbox, `d` = remove sandbox), both rules tables,
+and anywhere CRUD applies. A key only works in the tab whose hint shows it.
+
+### Filter indicator
+When `/` filters a table, a one-line bar appears **directly above that table**
+(hidden otherwise):
+```
+ FILTER  "docker"  ·  8 of 196 rules  ·  esc clears  ·  / changes
+```
+It sits on the data it affects, so it's seen and can't be confused with another
+tab. `esc` on a filtered table clears the filter first; a second `esc` goes back.
+
+### Notifications
+Lower-centre, just above the keybar (not Textual's bottom-right), and markup
+is allowed — e.g. `edit baseline rules in **Network Rules (Global)**`.
 
 `/` search filters the frame the user is in: the active top tab, or on
 Sandboxes the right-pane sub-tab if focus was there, else the sandbox list.
@@ -112,7 +130,7 @@ shows and the rest is clipped.
 - `enter:start` and `e:exec` **copy a command to the clipboard**. The user
   pastes it into their own console. The TUI does **not** launch/exec directly
   and does **not** exit.
-- `D:remove` stops the container (if running), `podman rm -f`, unregisters the
+- `d:delete` stops the container (if running), `podman rm -f`, unregisters the
   profile. Confirms first.
 
 ### start — step sequence
@@ -125,7 +143,7 @@ shows and the rest is clipped.
 5. Notify: `copied (clip.exe): <command>`.
 
 ### remove — step sequence
-1. Press `D` on a row.
+1. Press `d` on a row.
 2. Confirm modal.
 3. On confirm: stop + `podman rm -f` + `state.remove(id)`. Refresh the list.
 
@@ -280,7 +298,7 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
 | Sandbox | icon(f) PROJECT(d) HARNESS(f) |
 | Per-project rules | arrow(f) SOURCE(f) ENTRY(d) PORTS(f) FILE(d) |
 | Global rules | ENTRY(d) PORTS(f) FILE(d) |
-| Build & Images | IMAGE(d) STATE(f) SIZE(f) BUILT(f) SECTION(f) |
+| Build & Images | IMAGE(d, tree-indented) STATE(f) SIZE(f) BUILT(f) SECTION(f) |
 | Mounts | CONTAINER PATH(d) HOST SOURCE(d) MODE(f) TYPE(f) PERSIST(f) |
 
 ---
@@ -317,6 +335,53 @@ Principle: **arrows are logical and hierarchical; never randomly jump focus.**
   elsewhere → top tab bar. (Already on the top tab bar → nothing.)
 
 ---
+
+## 8b. Tab bars don't wrap
+
+← on the first tab and → on the last do nothing (Textual's `Tabs` wraps by
+default). Exception: ← on the right pane's first sub-tab (Network Log) exits to
+the sandbox list.
+
+## 8c. Popups
+
+Every popup (forms, search, command, help, confirm, info, sort) shares one base:
+- `esc` closes it and returns to **exactly the same tab + widget**. The escape
+  binding is a *priority* binding on the popup so the key is consumed there —
+  otherwise the same keypress also reaches the app's `esc:back` and moves focus
+  to the tab bar. (An open dropdown closes first.)
+- In forms, `↑`/`↓` move between fields.
+- The keybar isn't touched while a popup is open (focus returns to the same
+  widget on close, and that restore fires no new focus event).
+
+### Create sandbox
+```
+╭ create sandbox ───────────────────────────────────────────────╮
+│ Project folder   /home/user/agent-sandbox/                    │
+│                  __pycache__/  container-home/  egress/  …    │  <- one reserved line:
+│ Harness          pi                                       ▼   │     error (red) >
+│ Egress gateway   [x] route traffic via the gateway + rules    │     matching folders >
+│ IPv6             [ ]                                          │     dim hint
+│ enter create · esc cancel · ↑/↓ field · tab/→ complete · …    │
+╰───────────────────────────────────────────────────────────────╯
+```
+- Fixed label column; the focused row's label is highlighted.
+- The line under the folder shows an error, the matching folders, or a hint —
+  never a separate error box, and the dialog never resizes.
+- tab/→ accepts the inline completion; harness: → opens, ← chooses; space
+  toggles a checkbox (enter always means create).
+- **Create copies the start command to the clipboard** (same as starting an
+  existing sandbox) and refreshes the list. The TUI does not exit.
+
+## 8d. Build & Images tree
+
+Images show the layering as an indented tree (`t` toggles flat):
+```
+localhost/sandbox-base:latest
+  localhost/pi:latest                       (FROM sandbox-base)
+    localhost/pi/<project>:<tag>            (FROM ${AGENT_IMAGE} = harness)
+localhost/egress-gateway:latest             (independent root, FROM debian)
+```
+Long refs wrap; continuation lines keep the indent.
 
 ## 9. Focus after actions
 

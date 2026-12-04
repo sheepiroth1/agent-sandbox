@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
-from textual.screen import ModalScreen
+from ..widgets.popup import Popup
 from textual.widgets import Static
 
 
-class SandboxInfoScreen(ModalScreen):
+class SandboxInfoScreen(Popup):
     DEFAULT_CSS = """
     SandboxInfoScreen { align: center middle; }
     SandboxInfoScreen VerticalScroll {
@@ -33,6 +33,3 @@ class SandboxInfoScreen(ModalScreen):
             yield Static("")
             yield Static("[dim]esc: back[/dim]")
 
-    def on_key(self, event) -> None:
-        if event.key == "escape":
-            self.app.pop_screen()

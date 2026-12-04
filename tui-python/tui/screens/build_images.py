@@ -11,9 +11,11 @@ from textual.widgets import DataTable, Label, RichLog, Static
 
 from ..controllers import images as imgc
 from ..widgets.navigable_table import NavigableDataTable
+from ..widgets.filter_bar import FilterBar
+from ..widgets.popup import Popup
 
 
-class BuildLogScreen(ModalScreen):
+class BuildLogScreen(Popup):
     """Popup that streams one or more build subprocesses in sequence.
 
     Pass a list of jobs (each an argv). Single build -> one job. "rebuild all
@@ -93,19 +95,21 @@ class BuildLogScreen(ModalScreen):
         except Exception:
             pass
 
-    def on_key(self, event) -> None:
-        if event.key == "escape":
-            self._abort = True
-            proc = self._proc
-            if proc is not None and proc.returncode is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-            self.app.pop_screen()
+    FIELD_NAV = False  # ↑/↓ scroll the log
+
+    def on_escape(self) -> None:
+        # Cancel the running build (and skip the remaining jobs), then close.
+        self._abort = True
+        proc = self._proc
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        self.dismiss()
 
 
-class ConfirmScreen(ModalScreen):
+class ConfirmScreen(Popup):
     """Cascade confirmation: lists affected images, y/n."""
 
     DEFAULT_CSS = """
@@ -134,12 +138,14 @@ class ConfirmScreen(ModalScreen):
             yield Label("")
             yield Label("[b]y[/b]: yes    [b]n[/b]/esc: no")
 
+    FIELD_NAV = False
+
     def on_key(self, event) -> None:
         if event.key == "y":
-            self.app.pop_screen()
+            self.dismiss()
             self._on_confirm()
-        elif event.key in ("n", "escape"):
-            self.app.pop_screen()
+        elif event.key == "n":
+            self.dismiss()
 
 
 def _order_for_queue(refs: list[str]) -> list[str]:
@@ -158,7 +164,9 @@ class BuildImagesScreen(VerticalScroll):
         ("r", "rebuild", "rebuild"),
         ("R", "rebuild_all_stale", "rebuild all stale"),
         ("l", "view_log", "view log"),
+        ("t", "toggle_tree", "tree/flat"),
     ]
+    _INDENT = 2  # columns per tree level
 
     # (key, kind, base_width[, weight]) — IMAGE fills the screen.
     _COL_SPECS = [
@@ -177,6 +185,7 @@ class BuildImagesScreen(VerticalScroll):
         table.add_column("SIZE", width=10, key="SIZE")
         table.add_column("BUILT", width=14, key="BUILT")
         table.add_column("SECTION", width=10, key="SECTION")
+        yield FilterBar(noun="images", id="bi-filter")
         yield table
 
     def on_mount(self) -> None:
@@ -226,22 +235,51 @@ class BuildImagesScreen(VerticalScroll):
         self._render_rows()
         self.query_one("#bi-table", DataTable).focus()
 
-    def _visible_rows(self) -> list:
-        needle = getattr(self, "_needle", "")
+    def _tree(self) -> bool:
+        return getattr(self, "_tree_view", True)
+
+    def action_toggle_tree(self) -> None:
+        """`t`: layering tree (default) <-> flat list."""
+        self._tree_view = not self._tree()
+        self._render_rows()
+        self.app.notify("tree view" if self._tree() else "flat view")
+
+    def _visible(self) -> list[tuple]:
+        """[(row, depth)] in display order (tree order + depth, or flat)."""
         rows = getattr(self, "_rows", [])
-        return [r for r in rows if needle in r.name.lower()] if needle else rows
+        pairs = imgc.tree_order(rows) if self._tree() else [(r, 0) for r in rows]
+        needle = getattr(self, "_needle", "")
+        if needle:
+            pairs = [(r, d) for r, d in pairs if needle in r.name.lower()]
+        return pairs
+
+    def _visible_rows(self) -> list:
+        return [r for r, _ in self._visible()]
 
     def _render_rows(self) -> None:
+        from ..textutil import wrap_lines
         table = self.query_one("#bi-table", DataTable)
         cur = table.cursor_row
         table.clear()
-        for r in self._visible_rows():
+        try:
+            img_w = table.columns["IMAGE"].width or 42
+        except Exception:
+            img_w = 42
+        visible = self._visible()
+        self.query_one("#bi-filter", FilterBar).show(
+            getattr(self, "_needle", ""), len(visible), len(getattr(self, "_rows", [])))
+        for r, depth in visible:
+            # Children are indented under their parent image; long refs wrap
+            # (continuation lines keep the indent) instead of being cut off.
+            pad = " " * (self._INDENT * depth)
+            lines = wrap_lines(r.name, max(img_w - len(pad), 8))
+            name = "\n".join(pad + ln for ln in lines)
             state = (
                 "[green]current[/green]" if r.state == "current"
                 else "[red]stale[/red]" if r.state == "stale"
                 else "[red]missing[/red]"
             )
-            table.add_row(r.name, state, r.size, r.built, r.section)
+            table.add_row(name, state, r.size, r.built, r.section, height=len(lines))
         if cur is not None and 0 <= cur < table.row_count:
             table.move_cursor(row=cur)
 

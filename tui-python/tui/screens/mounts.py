@@ -72,11 +72,16 @@ class MountsTable(NavigableDataTable):
         prof = next((p for p in state.load() if p.id == self._profile_id), None)
         if prof is None:
             return
-        for m in mc.mounts_for(prof):
+        mounts = mc.mounts_for(prof)
+        for m in mounts:
             row = (m.container, m.host, m.mode, m.type, "*" if m.persist else "")
             if self._needle and self._needle not in m.container.lower() \
                     and self._needle not in m.host.lower():
                 continue
             self.add_row(*row)
+        try:
+            self.app.query_one("#mounts-filter").show(self._needle, self.row_count, len(mounts))
+        except Exception:
+            pass
         if cur and 0 < cur < self.row_count:
             self.move_cursor(row=cur)
