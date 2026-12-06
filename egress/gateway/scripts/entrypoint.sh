@@ -27,6 +27,11 @@ if ! command -v wg >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! command -v dnsmasq >/dev/null 2>&1; then
+    echo "ERROR: dnsmasq is not installed (per-sandbox DNS filter). Rebuild the gateway image." >&2
+    exit 1
+fi
+
 if ! command -v sing-box >/dev/null 2>&1; then
     echo "ERROR: sing-box is not installed." >&2
     exit 1
