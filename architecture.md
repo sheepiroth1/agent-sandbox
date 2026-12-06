@@ -4,24 +4,6 @@ Two rootless containers work together: a **sandbox container** runs the coding a
 - The **egress gateway** is a router and firewall. It uses WireGuard to tell sandboxes apart and sing-box to enforce the network allowlist.
 - The **sandbox container** runs the agent. `agent_sandbox_start.py` generates WireGuard keys, mounts the project, and starts the container.
 - Each sandbox reaches the gateway through its own isolated network (`sandbox-net-<id>`, where `<id>` is the sandbox id). Sandboxes cannot talk to each other, and a sandbox can reach the internet only through the gateway.
-
-The connection:
-```
-Sandbox container                        Gateway container
-┌──────────────────┐                     ┌──────────────────────────────┐
-│  boringtun-cli   │    WireGuard UDP    │  boringtun-cli (wg0)         │
-│  (userspace)     │◄──────────────────► │  10.100.0.1/24               │
-│  10.100.0.N/32   │ via isolated net    │  fd10:100::1/64 (IPv6)       │
-│  fd10:100::N/128 │ (10.90.N.0/24)      │                              │
-│  (if --ipv6)     │                     │  sing-box (TUN inbound)      │
-│                  │                     │  combined rule set           │
-│  default route   │                     │  → source_ip_cidr per sandbox│
-│  → wg0           │                     │  → default deny              │
-└──────────────────┘                     │                              │
-                                         │  nftables (traffic filter)   │
-                                         └──────────────────────────────┘
-```
-
 # Main Considerations
 ## Rootless
 Both containers run rootless. Increases security as compromise of container runs as user
@@ -170,31 +152,113 @@ Legend
 │     └─ <project-id>/                      
 ```
 
-# Network addressing
-## WireGuard tunnel addresses
-- WireGuard IPv4 subnet: `10.100.0.0/24`
-- WireGuard IPv6 subnet: `fd10:100::/64` (used when a sandbox is started with `--ipv6`)
-- Gateway WireGuard IP: `10.100.0.1` / `fd10:100::1`
-- Sandbox IPs: `10.100.0.2`, `10.100.0.3`, ... (assigned per sandbox)
-- Sandbox IPv6 IPs: `fd10:100::2`, `fd10:100::3`, ... (when `--ipv6`)
-- WireGuard UDP port: `51820`
+# Network Architecture
+## Overview
+To ensure all outbound traffic routes through the egress gateway, each sandbox is deployed on a dedicated and isolated Podman network connected exclusively to the gateway, with cross-container DNS resolution disabled via `--disable-dns`.
+To provide cryptographic source identification of the sandbox for per-project network allowlist enforcement, WireGuard is used to achieve this objective
+> [!NOTE]
+> Technically we can use IP-MAC as the identity also. E.g., during startup, we can setup project-A-pi to use `X.Y.1.Z` and project-B-pi to use `X.Y.2.Z`. If the agent managed to modify that IP, it can't route. But IP is not meant to identify the source. Hence, WireGuard is used instead. 
 
-## Isolated podman networks
-- Network prefix: `10.90.0.0/16` (configured via `SANDBOX_NET_PREFIX`)
-- Per-sandbox network: `sandbox-net-<id>`, named by the sandbox id; the name is stored as `net_name` in the sandbox's `sandboxes.json` entry (and `sandbox.json`)
-- Per-sandbox subnet: `10.90.N.0/24`, where `N` is the last octet of the sandbox's WireGuard IP (`10.100.0.N`)
-- Gateway IP on each sandbox network: `10.90.N.254`
-- Sandbox IP on its network: `10.90.N.2`
-- Sandbox WireGuard endpoint: `10.90.N.254:51820` (gateway's IP on the sandbox's isolated network)
+Hence, there are two layers to this network setup
+1. The first layer is the eth layer for connectivity
+2. The second layer is the tunnel layer for identification
+
+The diagram below illustrates the layers
+```
+TRANSPORT LAYER: podman networks, one per sandbox, carry only encrypted WireGuard UDP
+─────────────────────────────────────────────────────────────────────────────────────
+SANDBOX-A                                           EGRESS GATEWAY
+eth0 10.90.2.2  ── sandbox-net-A  10.90.2.0/24 ──►  10.90.2.254:51820
+                                                           │
+SANDBOX-B                                                  │
+eth0 10.90.3.2  ── sandbox-net-B  10.90.3.0/24 ──►  10.90.3.254:51820
+                                                           │
+SANDBOX-C                                                  │
+eth0 10.90.4.2  ── sandbox-net-C  10.90.4.0/24 ──►  10.90.4.254:51820
+                                                           │
+                                                           ▼
+                                                    boringtun decrypts
+                                                           │
+                                                           ▼
+TUNNEL LAYER: WireGuard, runs inside the UDP above, all tunnels end at one address
+─────────────────────────────────────────────────────────────────────────────────────
+SANDBOX-A
+wg0 10.100.0.2/32 ── PEER-A ──┐
+                              │
+SANDBOX-B                     │ 
+wg0 10.100.0.3/32 ── PEER-B ──┼──> gateway wg0
+                              │    10.100.0.1/24
+SANDBOX-C                     │         │
+wg0 10.100.0.4/32 ── PEER-C ──┘         │ DNS: 53
+                                        │ 
+                                        ▼
+                                   tun0 sing-box
+                                        │
+                                        ▼
+                                   eth0 podman default network ──► internet                                                           
+```
+
+## IP Convention
+This setup uses the following IP convention
+- Podman isolated network – `sandbox-net-ID` where `ID` is same as the container ID
+- Isolated network IP convention – `10.90.N.0/24` where `N` is a subnet allocated to each active container. So, total supported active instances is 253
+    - `10.90.N.2` – sandbox eth IP
+    - `10.90.N.254` – egress gateway eth IP
+    - `fd10:100::/64` – sandbox eth IPv6 if `--ipv6`
+- WireGuard network IP convention – `10.100.0.N/24` where `N` is the subnet allocated to the agent-egress isolated network
+    - `10.100.0.1` – egress gateway WireGuard IP
+    - `10.100.0.N` – sandbox WireGuard IP where `N` is the subnet allocated to the the agent sandbox
+    - `fd10:100::N` – sandbox WireGuard IP if `--ipv6`
+
+The diagram below illustrates the zoomed-in configuration
+ ```
+ SANDBOX-N                                          EGRESS GATEWAY
+ ┌──────────────────────┐                           ┌────────────────────────────────────────┐
+ │ eth0  10.90.N.2      │── sandbox-net-<id> ───────│ ethK  10.90.N.254    (one per sandbox) │
+ │                      │   10.90.N.0/24, internal  │                                        │
+ │ wg0   10.100.0.N     │═══ WireGuard UDP ═════════│ wg0   10.100.0.1/24                    │
+ │ default route:  wg0  │    to 10.90.N.254:51820   │                                        │
+ │ DNS:   10.100.0.1    │                           │ tun0  sing-box                         │
+ └──────────────────────┘                           │ eth0  podman default network ──────────┼──→ internet
+                                                    └────────────────────────────────────────┘
+ ```
 
 ## Other addresses
-- Sing-box TUN interface: `tun0` (`172.19.0.1/30`, `fd19::1/126`)
-- DNS upstream: configurable via `SINGBOX_DNS_SERVER` (default `tls://1.1.1.1`)
-- Container host (where podman runs): `169.254.1.2`, the address pasta maps to it. Sandboxes see it as `198.18.0.2` and reach it by the names `host.containers.internal` / `host.docker.internal` (see Local host access).
-- WSL host (the Windows machine hosting WSL): the WSL default gateway in WSL2 NAT mode (for example `172.20.192.1`). Sandboxes reach it by `<hostname>.local`, for example `openet-pc.local` (see Local host access).
-Network constants (`WG_LISTEN_PORT`, `SANDBOX_NET_PREFIX`, `WG6_SUBNET`, `WG6_GATEWAY_IP`) are in `paths.env`. User-tunable settings (`SINGBOX_DNS_SERVER`, `CONTAINER_HOST_IP`, `WSL_HOST_IP`, `WSL_HOST_NAME`) are in `settings.conf`. `@container-host` is detected by `start_gateway.py` on any host where pasta is present (WSL or plain Linux); `@wsl-host` is detected only under WSL (`is_wsl()` checks the kernel release for `microsoft`), and on plain Linux it is skipped unless `WSL_HOST_IP` is set explicitly. The last three are detected by `start_gateway.py` when not set.
+- Sing-box TUN interface – `tun0` (`172.19.0.1/30`, `fd19::1/126`)
+- Upstream DNS for sing-box – `tls://1.1.1.1`. Configurable via `SINGBOX_DNS_SERVER`. 
+Network constants are in `paths.env`
+- `WG_LISTEN_PORT`
+- `SANDBOX_NET_PREFIX`
+- `WG6_SUBNET`
+- `WG6_GATEWAY_IP` 
+User-tunable settings are in `settings.conf`.
+- `SINGBOX_DNS_SERVER` 
+- `CONTAINER_HOST_IP` – IP of host that is running the container. Autodetected. If set, override autodetected value
+- `WSL_HOST_IP` – IP of WSL host. Autodetected by checking kernel release for `microsoft`. If set, override autodetected value
+- `WSL_HOST_NAME` – Hostname of WSL host. Autodetected by checking kernel release for `microsoft`. If set, override autodetected value
 
 # Network Policy
+`@container-host` is detected by `start_gateway.py` on any host where pasta is present (WSL or plain Linux)
+`@wsl-host` is detected only under WSL by checking kernel release for `microsoft`. On plain Linux, it is skipped unless `WSL_HOST_IP` is set explicitly
+The last three are detected by `start_gateway.py` when not set.
+
+Sing-box is the main software that enforces the IP and Domain allowlist separately. To allow sing-box to enforce Domain allowlist, this setup uses it as the DNS server for the sandbox
+The enforcement of IP allowlist is straightforward – if it is in the IP allowlist, then the connection passes. If not, then dropped
+The enforcement of DNS allowlist is more complex and is protocol dependent. The main task is to get the domain name. 
+1. A sniffer on sing-box gets the real domain name from TLS SNI and QUIC SNI. If unable to get it or not present (e.g., HTTP only), then it uses the HTTP Host
+2. If there is no domain name from step-1, then sing-box uses the DNS resolution (reverse_mapping) to identify the remote server
+3. The domain name from step-1 and step-2 will be used to evaluate against the Domain allowlist
+If there's no domain name for the connection, then it uses IP allowlist. If have, then it uses Domain allowlist. Hence, separate enforcement
+
+
+4. Sing-box get the domain name that the sandbox wants to connect via a few ways. 
+    - TLIS SNI
+    - Host header
+    - DNS query
+5. If the domain is not in allowlist, xx – to confirm what happens
+Gaps
+- If the sandbox uses TLS ECH, then it can't sniff the TLS SNI as this setup did not configure sing-box as a MitM as it breaks websites that uses TLS pinning.
+
 The network policy uses two files: `allowed_domains.conf` and `allowed_ips.conf`.
 - `allowed_domains.conf` applies when the agent connects to the server by domain name.
 - `allowed_ips.conf` applies when the agent connects to the server by IP address.
