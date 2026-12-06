@@ -6,6 +6,7 @@ Ports are required: an entry without ports must allow nothing.
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -27,7 +28,7 @@ sys.modules["watchdog.events"].FileSystemEventHandler = object
 os.environ.update({
     "BASELINE_DIR": str(tmp / "base"), "PROJECT_DIR": str(tmp / "proj"),
     "MERGED_DIR": str(tmp / "merged"), "RUNTIME_DIR": str(tmp / "rt"),
-    "WSL_HOST_IP": "172.20.192.1",
+    "WSL_HOST_IP": "172.20.192.1", "WSL_HOST_NAME": "wsl.nrt.local",
 })
 spec = importlib.util.spec_from_file_location("controller", ROOT / "egress/gateway/scripts/controller.py")
 c = importlib.util.module_from_spec(spec)
@@ -60,7 +61,14 @@ for kind in ("domains", "ips"):
 sandboxes = [{"id": "sandbox1", "project": "sandbox1", "wg_address": "10.100.0.9", "wg_public_key": "x", "wg6_address": None}]
 policies = c.compile_policies(sandboxes)
 c.sl.write_rule_set(sandboxes, policies, tmp / "rt" / "rules")
-rules = json.loads((tmp / "rt/rules/sandbox-allow.json").read_text())["rules"]
+domain_rules = json.loads((tmp / f"rt/rules/{c.sl.DOMAIN_RULE_SET}.json").read_text())["rules"]
+# The IP allowlist is enforced by nftables (address_check.py): read it from the plan.
+plan = c.addr.build_plan(
+    sandboxes[0], policies["sandbox1"], host_names_by_network=c.host_names_by_network(),
+    stand_in_by_real={})
+ip_rules = [{"ip_cidr": [n if "/" in n else f"{n}/32" for n in v4 + v6], "port": sorted(ports)}
+            for ports, v4, v6 in plan.ip_groups.values()]
+rules = domain_rules + ip_rules
 for r in rules:
     print(json.dumps(r))
 
@@ -107,6 +115,107 @@ checks = [
     ("ip 192.0.2.7 (no port -> nothing)", ip_ports("192.0.2.7/32"), []),
     ("ip [2001:db8::7] (no port -> nothing)", ip_ports("2001:db8::7/128"), []),
     ("every rule has a port condition", all("port" in r for r in rules), True),
+    # Separate checks: no IP condition in a domain rule; no IP rule set file for sing-box.
+    ("domain rule set has no ip_cidr", any("ip_cidr" in r for r in domain_rules), False),
+    ("no sing-box IP rule set file", (tmp / "rt/rules/sandbox-allow-ip.json").exists(), False),
+    # @wsl-host:8080 also allows the WSL host name (clients connect by name).
+    ("@wsl-host name allowed as a domain", domain_ports("wsl.nrt.local"), [8080, 8081]),
+    # Names are rejected when not allowed; IP literals sniffed from HTTP Host are not names.
+    ("regex: name", bool(re.fullmatch(c.DOMAIN_NAME_REGEX, "example.com")), True),
+    ("regex: IPv4 literal", bool(re.fullmatch(c.DOMAIN_NAME_REGEX, "10.89.77.10")), False),
+    ("regex: IPv6 literal", bool(re.fullmatch(c.DOMAIN_NAME_REGEX, "fd00::10")), False),
+    ("regex: name with digits", bool(re.fullmatch(c.DOMAIN_NAME_REGEX, "1password.com")), True),
+]
+
+# ── shared plan, dnsmasq config, built-in filter, nftables script ─────────
+sys.path.insert(0, str(ROOT / "egress/gateway/scripts"))
+import dns_filter_dnsmasq as fd
+import dns_filter_builtin as fb
+conf = fd.dnsmasq_conf(plan, listen4="10.100.0.1", listen6=None, has_ipv6=False).splitlines()
+up = f"127.0.0.1#{c.addr.DNS_UPSTREAM_PORT}"
+
+
+def key_ports(key):
+    g = plan.key_groups.get(key)
+    return sorted(plan.dns_groups[g]) if g else []
+
+
+def group_ports(name):
+    g = plan.group_for(name)
+    return sorted(plan.dns_groups[g]) if g else []
+
+
+checks += [
+    # Name rules the built-in filter uses (plan.resolves) - same as the dnsmasq lines below.
+    ("plan: exact name resolves", plan.resolves("github.com"), True),
+    ("plan: subdomain of exact-only name does not", plan.resolves("a.single.nrt.test"), False),
+    ("plan: wildcard subdomain resolves", plan.resolves("a.wild.nrt.test"), True),
+    ("plan: deeper wildcard subdomain resolves", plan.resolves("x.a.wild.nrt.test"), True),
+    ("plan: wildcard apex does not", plan.resolves("wild.nrt.test"), False),
+    ("plan: no-port entry does not", plan.resolves("noport.nrt.test"), False),
+    ("plan: unlisted does not", plan.resolves("example.com"), False),
+    ("plan: @wsl-host name resolves", plan.resolves("wsl.nrt.local"), True),
+    ("plan: set for a wildcard subdomain", group_ports("a.wild.nrt.test"), [9470]),
+    ("plan: set for an exact name", group_ports("github.com"), [443, 8080, 8443]),
+    ("dnsmasq: port 5300 + WireGuard index", fd.dns_port(plan), 5309),
+    ("dnsmasq: cache off (every lookup re-adds)", "cache-size=0" in conf, True),
+    ("dnsmasq: everything else NXDOMAIN, last line", conf[-1], "address=/#/"),
+    ("dnsmasq: exact name forwarded", f"server=/github.com/{up}" in conf, True),
+    ("dnsmasq: exact-only name refuses subdomains", "address=/*.single.nrt.test/" in conf, True),
+    ("dnsmasq: wildcard forwards subdomains only", f"server=/*.wild.nrt.test/{up}" in conf, True),
+    ("dnsmasq: wildcard apex not forwarded", any(l.startswith("server=/wild.nrt.test/") for l in conf), False),
+    ("dnsmasq: no-port entry not forwarded", any("noport.nrt.test" in l for l in conf), False),
+    ("dnsmasq: @wsl-host name forwarded", f"server=/wsl.nrt.local/{up}" in conf, True),
+    ("nftset ports github.com", key_ports("github.com"), [443, 8080, 8443]),
+    ("nftset ports wildcard key wild.nrt.test", key_ports("wild.nrt.test"), [9470]),
+    ("nftset ports @wsl-host name", key_ports("wsl.nrt.local"), [8080, 8081]),
+    ("nftset line per key, both into the group's set",
+     sum(1 for l in conf if l.startswith("nftset=/")), len(plan.key_groups)),
+]
+script = c.addr.sandbox_script(plan, None, has_ipv6=False, set_timeout=3600)
+dispatch = c.addr.dispatch_script({"sandbox1": plan}, {"sandbox1": 5309}, has_ipv6=False)
+builtin_dispatch = c.addr.dispatch_script({"sandbox1": plan}, {"sandbox1": fb.BUILTIN_PORT},
+                                        has_ipv6=False)
+
+
+def dns_msg(name, qtype=1, qid=0x1234):
+    import struct as _s
+    q = _s.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\x00"
+    return q + _s.pack(">HH", qtype, 1)
+
+
+def cname_reply(query, cname_target, address):
+    """Reply: CNAME to target, then target's A record (owner = target)."""
+    import struct as _s
+    def enc(n):
+        return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\x00"
+    head = query[:2] + b"\x81\x80" + _s.pack(">HHHH", 1, 2, 0, 0) + query[12:]
+    rr1 = b"\xc0\x0c" + _s.pack(">HHIH", 5, 1, 60, len(enc(cname_target))) + enc(cname_target)
+    rr2 = enc(cname_target) + _s.pack(">HHIH", 1, 1, 60, 4) + bytes(map(int, address.split(".")))
+    return head + rr1 + rr2
+
+
+q = dns_msg("files.example.test")
+qname, qtype, qend = fb.parse_question(q)
+nx = fb.nxdomain(q, qend)
+checks += [
+    ("builtin: parse question", (qname, qtype), ("files.example.test", 1)),
+    ("builtin: NXDOMAIN keeps id and question", (nx[:2], nx[3] & 0x0F, nx[12:]), (q[:2], 3, q[12:])),
+    ("builtin: CNAME chain addresses",
+     fb.answer_addresses(cname_reply(q, "edge.cdn.test", "151.101.0.223")), ["151.101.0.223"]),
+    ("nft: builtin mode redirects to the shared port",
+     f"th dport 53 redirect to :{fb.BUILTIN_PORT}" in builtin_dispatch, True),
+]
+checks += [
+    ("nft: chain ends with drop", script.strip().splitlines()[-1], "add rule inet egress_gateway sb_sandbox1 drop"),
+    ("nft: DNS sets refresh on use", "update @d_sandbox1_" in script, True),
+    ("nft: DNS sets dynamic,timeout", "flags dynamic,timeout; timeout 3600s" in script, True),
+    ("nft: IP set holds 198.51.100.1", "198.51.100.1" in script, True),
+    ("nft: no-port IP entry absent", "192.0.2.7" in script, False),
+    ("nft: DNS redirect to the sandbox's dnsmasq",
+     'ip saddr 10.100.0.9 meta l4proto { tcp, udp } th dport 53 redirect to :5309' in dispatch, True),
+    ("nft: sandbox dispatch by source", "10.100.0.9 : jump sb_sandbox1" in dispatch, True),
 ]
 ok = True
 for name, got, want in checks:
