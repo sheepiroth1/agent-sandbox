@@ -15,11 +15,13 @@ Steps:
   3. Run each test; print a summary.
   4. Remove the remote container, disconnect the gateway, restore the allowlist.
 
-Usage: run_network_tests.py [--keep] [--multi] [TEST_FILE ...]
+Usage: run_network_tests.py [--keep] [--multi] [--dns-filter dnsmasq|builtin] [TEST_FILE ...]
+  --dns-filter: run the gateway with this DNS filter (default: settings.conf)
   default: all sandbox_*_test.py, then the multi-sandbox check (2 sandboxes at once)
   --multi: only the multi-sandbox check
 """
 import json
+import os
 import re
 import shlex
 import shutil
@@ -49,9 +51,17 @@ SERVERS = [
     ["remote_server_tcp.py", "9101-9103", "9109-9113", "9120-9124", "9130", "9190",
      "9201-9203", "9209-9213", "9220-9222", "9230", "9299"],
     ["remote_server_udp.py", "9101-9102", "9110", "9113", "9190", "9201-9202"],
-    ["remote_server_https.py", "9443-9444", "9449-9453", "9460-9462"],
-    ["remote_server_http.py", "9463"],
+    ["remote_server_https.py", "9443-9444", "9449-9453", "9460-9462", "9470-9472"],
+    ["remote_server_http.py", "9463", "9473"],
 ]
+# Emulated CDN edge (sandbox_cdn_test.py): its own address, several sites on it.
+# Started separately (remote_server_cdn.py uses --tls/--http, not a port list).
+CDN4 = "10.89.77.20"
+CDN_TLS_PORT, CDN_HTTP_PORT = 9480, 9481
+CDN_NAMES = ["cdn-allowed.nrt.test", "cdn-other.nrt.test"]
+# "Attacker" address: the same servers, never returned by DNS for any name and in
+# no IP allowlist (sandbox_address_check_test.py, sandbox_sni_spoof_test.py).
+ATTACKER4 = "10.89.77.30"
 
 
 def sh(*cmd, check=True):
@@ -61,6 +71,55 @@ def sh(*cmd, check=True):
 def gateway_running():
     out = sh("podman", "ps", "--filter", f"name=^{GATEWAY}$", "--format", "{{.Names}}", check=False)
     return out.stdout.strip() == GATEWAY
+
+
+# The gateway lets a name reach only an address its DNS returned for that name, so
+# the test names must resolve to the remote container. The gateway reads
+# extra_hosts (controller.py) at start; start_gateway() restarts it to load them.
+EXTRA_HOSTS = SINGBOX / "runtime" / "extra_hosts"
+TEST_NAMES = [
+    "single.nrt.test", "sub.single.nrt.test", "other.nrt.test", "unlisted.nrt.test",
+    "a.wild.nrt.test", "wild.nrt.test", "range.nrt.test", "multi.nrt.test", "http.nrt.test",
+    "noport.nrt.test", "a.noport-wild.nrt.test", "catfile.nrt.test", "maintxt.nrt.test",
+    "sep-dom.nrt.test", "sep-unlisted.nrt.test",
+    "xl-allowed.nrt.test", "xl-denied.nrt.test", "cname-target.nrt.test",
+    "ssh.nrt.test-target", "dnsf.nrt.test", "sub.dnsf.nrt.test", "dnsf-wild.nrt.test",
+    "a.dnsf-wild.nrt.test",
+]
+# Names answered with a CNAME to a test name (sandbox_cdn_test.py,
+# sandbox_address_check_test.py).
+TEST_CNAMES = {"cname.nrt.test": "cname-target.nrt.test",
+               "ssh.nrt.test": "ssh.nrt.test-target"}
+
+
+def run_start_gateway(dns_filter=None, check=True):
+    """start_gateway.py; dns_filter overrides settings.conf's DNS_FILTER."""
+    env = dict(os.environ)
+    if dns_filter:
+        env["DNS_FILTER"] = dns_filter
+    else:
+        env.pop("DNS_FILTER", None)
+    result = subprocess.run([sys.executable, str(GATEWAY_DIR / "start_gateway.py")],
+                            text=True, capture_output=True, env=env)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"start_gateway.py failed:\n{result.stdout}{result.stderr}")
+
+
+def start_gateway(dns_filter=None):
+    EXTRA_HOSTS.write_text("".join(f"{name} {REMOTE4}\n" for name in TEST_NAMES)
+                           + "".join(f"{name} {CDN4}\n" for name in CDN_NAMES)
+                           + "".join(f"{name} CNAME {target}\n" for name, target in TEST_CNAMES.items()))
+    sh("bash", str(GATEWAY_DIR / "stop_gateway.sh"), check=False)
+    run_start_gateway(dns_filter)
+
+
+def stop_gateway_test_hosts():
+    """Remove the test names and restart the gateway without them, with the
+    DNS filter from settings.conf."""
+    if EXTRA_HOSTS.exists():
+        EXTRA_HOSTS.unlink()
+        sh("bash", str(GATEWAY_DIR / "stop_gateway.sh"), check=False)
+        run_start_gateway(check=False)
 
 
 GATEWAY_SETTLE = 5  # seconds for the gateway to poll sandboxes.json + compile rules + sing-box reload
@@ -89,15 +148,19 @@ def start_remote():
         binds = ("0.0.0.0", "::") if server[0] in ("remote_server_tcp.py", "remote_server_udp.py") else ("0.0.0.0",)
         for bind in binds:
             cmds.append(f"python3 /srv/{server[0]} --bind {bind} {' '.join(server[1:])} &")
+    cmds.append(f"python3 /srv/remote_server_cdn.py --bind {CDN4} "
+                f"--tls {CDN_TLS_PORT} --http {CDN_HTTP_PORT} &")
+    # The CDN server binds to CDN4, so that address must exist before it starts.
     sh("podman", "run", "-d", "--name", REMOTE, "--cap-add", "NET_ADMIN",
        "--network", f"{NET}:ip={REMOTE4},ip6={REMOTE6}",
        "-v", f"{HERE}:/srv:ro", "--entrypoint", "sh", "localhost/egress-gateway:latest",
-       "-c", " ".join(cmds) + " wait")
+       "-c", f"ip addr add {CDN4}/24 dev eth0; " + " ".join(cmds) + " wait")
     # Servers bind to the wildcard addresses, so they also answer on the second pair.
     # UDP servers on "::" reply from the kernel's preferred source address. Mark the
     # extra IPv6 address deprecated (preferred_lft 0) so replies keep coming from
     # REMOTE6; otherwise the client drops them as coming from the wrong address.
     sh("podman", "exec", REMOTE, "ip", "addr", "add", f"{NOPORT4}/24", "dev", "eth0", check=False)
+    sh("podman", "exec", REMOTE, "ip", "addr", "add", f"{ATTACKER4}/24", "dev", "eth0", check=False)
     sh("podman", "exec", REMOTE, "ip", "-6", "addr", "add", f"{NOPORT6}/64", "dev", "eth0", "nodad",
        "preferred_lft", "0", check=False)
     sh("podman", "network", "connect", NET, GATEWAY, check=False)
@@ -301,13 +364,57 @@ def run_multi_sandbox():
     return results
 
 
+CROSS_SANDBOXES = [  # (folder, role, allowed_domains.conf)
+    ("cross_lookup_resolver", "resolver", "xl-allowed.nrt.test:9470\nxl-denied.nrt.test:9470\n"),
+    ("cross_lookup_user", "user", "xl-allowed.nrt.test:9470\n"),
+]
+CROSS_PROBE = "sandbox_cross_lookup_probe.py"
+
+
+def run_cross_lookup():
+    """The gateway's DNS cache (address -> name) is shared by all sandboxes. One
+    sandbox looks names up; a second one that never looks them up connects to the
+    addresses. The second must get nothing beyond its own allowlist."""
+    procs = []
+    for name, role, domains in CROSS_SANDBOXES:
+        folder = HERE / name
+        folder.mkdir(exist_ok=True)
+        shutil.copy(HERE / "nrt_common.py", folder)
+        shutil.copy(HERE / CROSS_PROBE, folder)
+        allow = NETWORK_RULES / "project_rules" / multi_project_id(name)
+        allow.mkdir(parents=True, exist_ok=True)
+        (allow / "allowed_domains.conf").write_text(domains)
+        (allow / "allowed_ips.conf").write_text("")
+    results = []
+    resolver = subprocess.Popen(
+        [*START, "--exec", f"sleep {GATEWAY_SETTLE} && exec python3 {CROSS_PROBE} resolver"],
+        cwd=HERE / CROSS_SANDBOXES[0][0], text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    out = []
+    for line in resolver.stdout:            # wait until the names are in the cache
+        out.append(line)
+        if line.startswith("RESOLVED"):
+            break
+    user = start_sandbox_in(HERE / CROSS_SANDBOXES[1][0], f"python3 {CROSS_PROBE} user")
+    results.append(("user", user.returncode, user.stdout))
+    rest, _ = resolver.communicate(timeout=120)
+    results.insert(0, ("resolver", resolver.returncode, "".join(out) + rest))
+    return results
+
+
+def start_sandbox_in(folder, command):
+    return subprocess.run(
+        [*START, "--exec", f"sleep {GATEWAY_SETTLE} && exec {command}"],
+        cwd=folder, text=True, capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def clean_up_files():
     """Removes every file and folder a test run creates on the host, so the run
     does not leave anything behind in the sandbox folders or in this folder."""
     # The gateway rewrites merged/<project> until it has seen the sandboxes leave
     # sandboxes.json (it polls every 2 s). Wait for that so nothing is recreated.
     time.sleep(GATEWAY_SETTLE)
-    for name, _, _ in MULTI_SANDBOXES:
+    for name, _, _ in MULTI_SANDBOXES + CROSS_SANDBOXES:
         project = multi_project_id(name)
         for path in (HERE / name,
                      NETWORK_RULES / "project_rules" / project,
@@ -401,13 +508,19 @@ def validate_dispatch():
 def main():
     args = sys.argv[1:]
     keep = "--keep" in args
+    dns_filter = None
+    if "--dns-filter" in args:
+        i = args.index("--dns-filter")
+        dns_filter = args[i + 1]
+        del args[i:i + 2]
     names = [a for a in args if a not in ("--keep", "--multi")]
     tests = names if names else ([] if "--multi" in args else sorted(p.name for p in HERE.glob("sandbox_*_test.py")))
     validate_dispatch()  # fail fast on dispatch/filename drift before starting anything
     container_host_servers = start_container_host_servers()
     try:
-        if not gateway_running():
-            sh(sys.executable, str(GATEWAY_DIR / "start_gateway.py"))
+        start_gateway(dns_filter)
+        if dns_filter:
+            print(f"[runner] gateway DNS filter: {dns_filter}", flush=True)
         start_remote()
         install_allowlist()
 
@@ -456,6 +569,13 @@ def main():
                 print(f"--- {name}\n" + "\n".join(lines))
                 result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
                 summary.append((f"multi-sandbox: {name}", code == 0, result))
+            print("\n===== shared DNS cache across sandboxes", flush=True)
+            for name, code, out in run_cross_lookup():
+                lines = [l for l in out.splitlines()
+                         if not l.startswith("[sandbox]") and not l.startswith("sandbox-net")]
+                print(f"--- {name}\n" + "\n".join(lines))
+                result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
+                summary.append((f"cross-lookup: {name}", code == 0, result))
         print("\n===== SUMMARY")
         for test, ok, result in summary:
             print(f"{'PASS' if ok else 'FAIL'}  {test:<36} {result}")
@@ -465,6 +585,7 @@ def main():
         if not keep:
             clean_up_files()
             stop_remote()
+            stop_gateway_test_hosts()
 
 
 if __name__ == "__main__":
