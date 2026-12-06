@@ -348,7 +348,7 @@ The gateway answers these names for the sandbox:
 | `host.docker.internal`, `host.containers.internal` | The container host, where podman runs | `@container-host:<port>` |
 | `<hostname>.local`, for example `openet-pc.local` | The WSL host (Windows) | `@wsl-host:<port>` |
 
-A name does not give access. The sandbox can connect only to the ports in the IP allowlist. For example, the baseline allowlist contains `@wsl-host:8080`. Pi uses this URL for a local LLM inference engine on port 8080 of the WSL host (Windows):
+A name resolves only if the sandbox can use it: an `@wsl-host` or `@container-host` entry in the IP allowlist also permits the host's names, on the same ports. The sandbox can connect only to the ports in the IP allowlist. For example, the baseline allowlist contains `@wsl-host:8080`. Pi uses this URL for a local LLM inference engine on port 8080 of the WSL host (Windows):
 
 ```
 http://openet-pc.local:8080/v1
@@ -392,7 +392,7 @@ If a start script is killed or the host crashes, its registration (`egress/gatew
 
 ### How to change the DNS upstream
 
-The gateway resolves all DNS queries. By default, it forwards them to Cloudflare (tls://1.1.1.1).
+The gateway resolves all DNS queries. It answers only the names in the sandbox's domain allowlist (see "How the gateway enforces the allowlists"). It forwards those queries to Cloudflare (tls://1.1.1.1) by default.
 
 To use the host's DNS resolver (for example, for VPN domains), edit `settings.conf`:
 
@@ -401,6 +401,21 @@ SINGBOX_DNS_SERVER="udp://10.88.0.1:53"
 ```
 
 Set the address to the host's resolver IP as seen from the gateway container (typically the podman bridge gateway IP). Restart the gateway after this change.
+
+### How to select the DNS filter
+
+The DNS filter answers the sandbox's DNS queries and tells the firewall which addresses the allowed names resolve to. There are two DNS filters. They apply the same rules and pass the same tests. Set one in `settings.conf`:
+
+```
+DNS_FILTER="dnsmasq"
+```
+
+| Value | What runs | Memory |
+|---|---|---|
+| `dnsmasq` (default) | One dnsmasq program for each running sandbox. The gateway starts and stops it with the sandbox. | About 5 MB for each sandbox |
+| `builtin` | One DNS filter in the gateway controller, for all sandboxes. This is the project's own code. | Does not increase with the number of sandboxes |
+
+Restart the gateway after this change. For the design, see `allowlist_rework_plan.md`.
 
 ## Network policies
 
@@ -424,7 +439,30 @@ network_rules/project_rules/<project-id>/allowed_domains.conf
 network_rules/project_rules/<project-id>/allowed_ips.conf
 ```
 
-The effective policy is the union of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is sing-box-agnostic logic in `helper_scripts/merge_allowlist.py`; `singbox_loader.py` formats the merged result into the rule set sing-box enforces; `controller.py` is the gateway daemon that watches the allowlist files and reruns merge→load on change. The `agent-sandbox` TUI (see "Start the TUI") and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+The effective policy is the union of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is in `helper_scripts/merge_allowlist.py`. `controller.py` is the gateway daemon. It watches the allowlist files and, after each change, merges them again and updates the DNS filter, the nftables sets and the sing-box rule set. The `agent-sandbox` TUI (see "Start the TUI") and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+
+### How the gateway enforces the allowlists
+
+The domain allowlist and the IP allowlist are separate. Everything that is not permitted is blocked.
+
+1. DNS. The gateway answers only the names in the sandbox's domain allowlist. Other names get "no such domain" (NXDOMAIN). This also applies to DNS queries to other servers, for example `1.1.1.1:53`: the gateway answers them. The gateway does not return HTTPS or SVCB records, so clients do not use Encrypted Client Hello (ECH) and send the real name in the TLS SNI.
+2. Destination address (nftables). A new connection must go to an address that the gateway's DNS returned to this sandbox for an allowed name, on a port of that name. Or it must go to an address and port in the sandbox's IP allowlist. Other connections are dropped.
+3. Name in the connection (sing-box). If the connection contains a name (TLS SNI, HTTP Host header, QUIC SNI), the name must be in the domain allowlist, on that port. A connection without a name (for example SSH) was already checked in step 2.
+
+Examples:
+
+| Connection | Result |
+|---|---|
+| `curl https://github.com` (`github.com:443` listed) | Permitted |
+| `ssh git@github.com` (`github.com:22` listed) | Permitted. Step 2 uses the address that the DNS lookup returned. |
+| `curl https://example.com` (not listed) | Blocked. The name does not resolve. |
+| `curl -k --resolve github.com:443:203.0.113.50 https://github.com` | Blocked. The gateway's DNS did not return `203.0.113.50` for `github.com`. |
+| `curl https://1.0.0.1` (`1.0.0.1:443` in the IP allowlist) | Permitted |
+| Name not listed, sent to an address in the IP allowlist | Blocked. Step 3 checks the name. |
+
+A sandbox can use only the addresses of its own DNS lookups. An address that another sandbox looked up is not permitted. An address stays permitted for one hour after the last lookup of its name or the last new connection to it (`DNS_SET_TIMEOUT`).
+
+The gateway does not decrypt traffic. Certificate pinning works. Because of this, the gateway cannot see the encrypted HTTP Host header. A client can send a permitted name in the SNI and another site's name in the Host header to a CDN that serves both (domain fronting). Many CDNs refuse this, but not all.
 
 ### Category files
 
@@ -469,9 +507,10 @@ By default, IPv6 is disabled inside sandbox containers. The agent cannot use IPv
 
 When you start a sandbox with `--ipv6`, IPv6 traffic goes through the WireGuard tunnel. The gateway applies the same rules to IPv6 as to IPv4:
 
-- Domain traffic (identified by SNI): checked against the domain allowlist.
-- Direct IPv6 address traffic: checked against the IP allowlist.
-- Unmatched traffic: rejected.
+- DNS: AAAA queries get answers only for names in the domain allowlist.
+- Destination address: an address that the gateway's DNS returned for an allowed name, or an address in the IP allowlist.
+- Name in the connection (SNI, Host header): checked against the domain allowlist.
+- Unmatched traffic: blocked.
 
 ### Domain allowlist format
 
@@ -486,9 +525,11 @@ example.com:80,443            # Exact domain, two ports
 
 You must specify the ports. The gateway permits only the ports that you specify. An entry without ports (for example `example.com`) permits nothing: the gateway ignores it and writes a warning to its log. IP entries use the same rule.
 
-A wildcard entry (`*.example.com`) does not include the domain itself (`example.com`). Add a separate entry for it.
+A wildcard entry (`*.example.com`) does not include the domain itself (`example.com`). Add a separate entry for it. An exact entry (`example.com`) does not include its subdomains. The subdomains do not resolve.
 
-The gateway identifies the domain from the TLS SNI (HTTPS) or the HTTP Host header. A connection without a domain name, for example a raw TCP connection, must match the IP allowlist.
+A domain entry permits the name for all protocols. For HTTPS and HTTP, the gateway also checks the name in the TLS SNI or the HTTP Host header. For other protocols (for example SSH), the gateway permits the addresses that the DNS lookup of the name returned. This also works for names that resolve through a CNAME.
+
+If an allowed site sends the client to another host name (a redirect or a download from a CDN), add that host name too. For example, `pypi.org` sends package downloads to `files.pythonhosted.org`.
 
 ### IP allowlist format
 
@@ -506,7 +547,7 @@ Put one entry on each line in `allowed_ips.conf`.
 
 You must specify the ports. An entry without ports (for example `192.168.1.1` or `2001:db8::1`) permits nothing.
 
-The IP rules apply to TCP and UDP.
+The IP rules apply to TCP and UDP. An IP entry does not permit a name: a connection that sends a name (SNI, Host header) that is not in the domain allowlist is blocked, also to an address in the IP allowlist.
 
 `@wsl-host` and `@container-host` are the addresses of the WSL host (Windows) and the container host. The gateway finds these addresses when it starts. See "How to reach the container host and the WSL host".
 
@@ -517,6 +558,7 @@ The `network_rule_tests/` folder contains automated tests for the allowlists. Se
 ```bash
 cd ~/agent-sandbox/network_rule_tests
 python3 run_network_tests.py
+python3 run_network_tests.py --dns-filter builtin   # test the other DNS filter
 ```
 
 ### Live updates
@@ -549,9 +591,12 @@ podman logs egress-gateway
 
 ### A domain is blocked
 
+A blocked name shows as "could not resolve host" (the name is not in the domain allowlist). A blocked connection shows as "connection reset by peer" or a timeout (the address, the port or the name in the connection is not permitted).
+
 1. Check the merged allowlist: `cat egress/sing-box/merged/<project-id>/allowed_domains.conf`
-2. Add the domain to the project allowlist.
+2. Add the domain to the project allowlist, with the port.
 3. Wait one second for the change to take effect.
+4. If the first request works and a later one fails, the site probably sends the client to another host name. Add that name too.
 
 ### An allowlist change does not apply
 
@@ -563,6 +608,19 @@ podman logs egress-gateway
 ```bash
 podman exec egress-gateway nft list ruleset
 ```
+
+The sets `d_<sandbox-id>_*` contain the addresses that the gateway's DNS returned to the sandbox. The sets `i_<sandbox-id>_*` contain the IP allowlist.
+
+### Show the DNS filter log
+
+With `DNS_FILTER="dnsmasq"`, each sandbox has a log file and a config file:
+
+```bash
+ls ~/agent-sandbox/egress/gateway/logs/dnsmasq-*.log
+podman exec egress-gateway cat /var/lib/egress/dnsmasq/<sandbox-id>.conf
+```
+
+With `DNS_FILTER="builtin"`, the DNS filter writes to the gateway log (`podman logs egress-gateway`).
 
 ### Show the sing-box config
 
