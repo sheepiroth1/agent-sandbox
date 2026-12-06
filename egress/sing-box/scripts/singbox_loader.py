@@ -3,7 +3,7 @@
 The only module that knows sing-box's rule/file schema. Turns a
 ``merge_allowlist.MergedResult`` into:
 - the merged allowlist ``.conf`` files (``write_merged_files``), and
-- the ``sandbox-allow.json`` rule set sing-box watches (``write_rule_set``).
+- the ``sandbox-allow-domain.json`` rule set sing-box watches (``write_rule_set``).
 
 Sing-box-agnostic merge logic lives in ``merge_allowlist``; if another stack
 were used it would get its own loader. ``controller.py`` (the daemon) calls
@@ -109,10 +109,32 @@ def sandbox_source_cidrs(sandbox):
     return cidrs
 
 
-def build_all_rules(sandboxes, policies) -> list:
-    """Turn per-sandbox policies into sing-box rule objects (one per distinct
-    port set per sandbox). Mirrors the original controller.py construction."""
-    all_rules = []
+# The rule set sing-box loads: the name check. A connection that carries a name
+# (sniffed TLS SNI / HTTP Host / QUIC SNI) must match the sandbox's domain
+# allowlist on that port. The destination address and port (domain names via
+# the sandbox's own DNS lookups, and the IP allowlist) are checked earlier by
+# nftables (egress/gateway/scripts/address_check.py, allowlist_rework_plan.md).
+DOMAIN_RULE_SET = "sandbox-allow-domain"
+
+
+def local_host_names():
+    """Address -> host names the gateway's DNS gives sandboxes for that address
+    (@container-host, @wsl-host). An IP entry for one of these addresses also
+    allows its names: a client that connects by name (e.g. Pi's
+    http://<hostname>.local:8080) sends the name, so only domain rules apply."""
+    names = {}
+    for _, address, host_names in ac.LOCAL_HOSTS:
+        if address and host_names:
+            network = str(ipaddress.ip_network(address))
+            names.setdefault(network, []).extend(host_names)
+    return names
+
+
+def build_rules(sandboxes, policies) -> list:
+    """Turn per-sandbox policies into sing-box domain rules (one per distinct
+    port set per sandbox)."""
+    domain_rules = []
+    host_names = local_host_names()
     for sandbox in sandboxes:
         policy = policies[sandbox["id"]]
         source = sandbox_source_cidrs(sandbox)
@@ -121,23 +143,21 @@ def build_all_rules(sandboxes, policies) -> list:
             domain_groups.setdefault(tuple(sorted(ports)), ([], []))[0].append(d)
         for d, ports in policy["domain_suffixes"].items():
             domain_groups.setdefault(tuple(sorted(ports)), ([], []))[1].append("." + d)
+        for network, ports in policy["ip_port_entries"]:
+            for name in host_names.get(network, []):
+                domain_groups.setdefault(tuple(sorted(ports)), ([], []))[0].append(name)
         for ports, (exact, suffixes) in sorted(domain_groups.items()):
             rule = {"source_ip_cidr": source, "port": list(ports)}
             if exact:
-                rule["domain"] = sorted(exact)
+                rule["domain"] = sorted(set(exact))
             if suffixes:
-                rule["domain_suffix"] = sorted(suffixes)
-            all_rules.append(rule)
-        port_groups = {}
-        for network, ports in policy["ip_port_entries"]:
-            port_groups.setdefault(tuple(ports), []).append(network)
-        for ports, networks in sorted(port_groups.items()):
-            all_rules.append({"source_ip_cidr": source,
-                              "ip_cidr": sorted(networks), "port": list(ports)})
-    return all_rules
+                rule["domain_suffix"] = sorted(set(suffixes))
+            domain_rules.append(rule)
+    return domain_rules
 
 
 def write_rule_set(sandboxes, policies, rule_dir: Path):
-    rules = build_all_rules(sandboxes, policies)
-    write_watched_json(Path(rule_dir) / "sandbox-allow.json",
-                       {"version": 3, "rules": rules})
+    write_watched_json(Path(rule_dir) / f"{DOMAIN_RULE_SET}.json",
+                       {"version": 3, "rules": build_rules(sandboxes, policies)})
+    # The IP allowlist is enforced by nftables now; remove the old rule set file.
+    (Path(rule_dir) / "sandbox-allow-ip.json").unlink(missing_ok=True)

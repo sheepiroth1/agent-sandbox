@@ -172,6 +172,11 @@ def main() -> int:
     container = env.get("GATEWAY_CONTAINER", "egress-gateway")
     net_prefix = env.get("SANDBOX_NET_PREFIX", "10.90")
     dns_server = env.get("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
+    # DNS filter variant (controller.py): dnsmasq (one per sandbox) or builtin (one
+    # process). The shell environment overrides paths.env.
+    dns_filter = os.environ.get("DNS_FILTER") or env.get("DNS_FILTER", "dnsmasq")
+    if dns_filter not in ("dnsmasq", "builtin"):
+        fail(f"DNS_FILTER must be 'dnsmasq' or 'builtin', not '{dns_filter}'")
     wg6_gateway_ip = env.get("WG6_GATEWAY_IP", "fd10:100::1")
     wg6_subnet = env.get("WG6_SUBNET", "fd10:100::/64")
     WSL_HOST = detect_wsl_host(env)
@@ -233,7 +238,6 @@ def main() -> int:
         "--hostname", container,
         "--cap-drop", "ALL",
         "--cap-add", "NET_ADMIN",
-        # sing-box answers the sandboxes' DNS on port 53 of the gateway's tunnel address.
         "--cap-add", "NET_BIND_SERVICE",
         "--device", "/dev/net/tun",
         "--tz=local",
@@ -243,6 +247,7 @@ def main() -> int:
         "-e", f"WG6_GATEWAY_IP={wg6_gateway_ip}",
         "-e", f"WG6_SUBNET={wg6_subnet}",
         "-e", f"SINGBOX_DNS_SERVER={dns_server}",
+        "-e", f"DNS_FILTER={dns_filter}",
         "-e", f"SANDBOX_NET_PREFIX={net_prefix}",
         "-e", f"WSL_HOST_IP={WSL_HOST}",
         "-e", f"WSL_HOST_NAME={WSL_HOST_NAME}",
@@ -261,7 +266,7 @@ def main() -> int:
         logs = subprocess.run(["podman", "logs", container], capture_output=True, text=True)
         fail("Gateway container failed to start. Logs:\n" + logs.stdout + logs.stderr)
 
-    log(f"Running (rootless, DNS {dns_server})")
+    log(f"Running (rootless, DNS {dns_server}, DNS filter {dns_filter})")
     for label, keyword, address, names in (
         ("WSL host", "@wsl-host", WSL_HOST, WSL_HOST_NAME),
         ("Container host", "@container-host", CONTAINER_HOST, "host.containers.internal, host.docker.internal"),

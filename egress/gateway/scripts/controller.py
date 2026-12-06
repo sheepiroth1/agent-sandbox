@@ -29,6 +29,7 @@ for _sub in (os.path.join(_REPO, "helper_scripts"),
         sys.path.insert(0, _sub)
 import merge_allowlist as ac
 import singbox_loader as sl
+import address_check as addr
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -84,6 +85,15 @@ HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
 
 DEBOUNCE_SECONDS = 0.5
 SANDBOX_POLL_SECONDS = 2.0
+# How long an address returned by a sandbox's DNS stays allowed after the last
+# lookup of its name or new connection to it (address_check.py).
+DNS_SET_TIMEOUT = int(os.getenv("DNS_SET_TIMEOUT", "3600"))
+# Which DNS filter answers the sandboxes (address_check.py):
+#   dnsmasq  one dnsmasq per sandbox (dns_filter_dnsmasq.py)
+#   builtin  one filter inside this controller for all sandboxes (dns_filter_builtin.py)
+DNS_FILTER = os.getenv("DNS_FILTER", "dnsmasq")
+DNSMASQ_CONF_DIR = RUNTIME_DIR / "dnsmasq"
+LOG_DIR = Path(os.getenv("LOG_DIR", "/var/log/egress"))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -202,6 +212,49 @@ def dns_server_config(spec):
     return server
 
 
+DOMAIN_NAME_REGEX = r"^[^:]*[^0-9.:][^:]*$"
+# Optional extra DNS records, read at start. One per line:
+#   <name> <address>          A/AAAA record
+#   <name> CNAME <target>     CNAME, followed by the target's own records
+# network_rule_tests/run_network_tests.py uses it for its test names.
+EXTRA_HOSTS_FILE = RUNTIME_DIR / "extra_hosts"
+
+
+def read_extra_hosts():
+    """Returns ({name: address}, {name: cname_target})."""
+    hosts, cnames = {}, {}
+    try:
+        lines = EXTRA_HOSTS_FILE.read_text().splitlines()
+    except FileNotFoundError:
+        return hosts, cnames
+    for line in lines:
+        parts = line.split("#", 1)[0].split()
+        if len(parts) == 2:
+            ipaddress.ip_address(parts[1])
+            hosts[parts[0].lower()] = parts[1]
+        elif len(parts) == 3 and parts[1].upper() == "CNAME":
+            cnames[parts[0].lower()] = parts[2].lower()
+    return hosts, cnames
+
+
+def extra_cname_rules(hosts, cnames):
+    """DNS rules answering each CNAME name like a real resolver: the CNAME
+    record, then the target's A/AAAA records (owner = the target)."""
+    rules = []
+    for name, target in sorted(cnames.items()):
+        address = hosts.get(target)
+        if not address:
+            raise ValueError(f"{EXTRA_HOSTS_FILE}: CNAME target {target} has no address line")
+        kind = "AAAA" if ":" in address else "A"
+        for qtype in ("A", "AAAA"):
+            answer = [f"{name}. 60 IN CNAME {target}."]
+            if qtype == kind:
+                answer.append(f"{target}. 60 IN {kind} {address}")
+            rules.append({"domain": [name], "query_type": [qtype], "action": "predefined",
+                          "rcode": "NOERROR", "answer": answer})
+    return rules
+
+
 def generate_static_config():
     tun_addresses = ["172.19.0.1/30"]
     if HAS_IPV6:
@@ -209,27 +262,34 @@ def generate_static_config():
     exclude = [f"{SANDBOX_NET_PREFIX}.0.0/16", WG_SUBNET]
     if HAS_IPV6:
         exclude.append(WG6_SUBNET)
+    # sing-box's DNS is only the upstream of the DNS filter (dnsmasq per sandbox,
+    # or the built-in filter), which does the filtering and feeds the address check.
     dns = {"servers": [dns_server_config(SINGBOX_DNS_SERVER)], "final": "default-dns"}
-    # Sandboxes resolve the local host names through the gateway's DNS (hijack-dns).
-    # Resolving a name grants nothing: the IP allowlist still decides access.
+    # No ECH: HTTPS/SVCB records carry the ECH key. Without them a client sends
+    # the real name in the TLS SNI (where the domain allowlist can see it)
+    # instead of only a public outer name. Nothing is decrypted.
+    dns["rules"] = [{"query_type": ["HTTPS", "SVCB"], "action": "predefined",
+                     "rcode": "NOERROR"}]
+    # Local host names (and test names) are answered here; the DNS filter
+    # forwards them only if they are in the sandbox's allowlist.
     predefined = {name: [sandbox_address(address)]
                   for _, address, names in LOCAL_HOSTS if address for name in names}
+    extra_hosts, extra_cnames = read_extra_hosts()
+    for name, address in extra_hosts.items():
+        predefined.setdefault(name, []).append(address)
+    dns["rules"].extend(extra_cname_rules(extra_hosts, extra_cnames))
     if predefined:
         dns["servers"].append({"type": "hosts", "tag": "local-hosts", "predefined": predefined})
-        dns["rules"] = [{"domain": sorted(predefined), "server": "local-hosts"}]
+        dns["rules"].append({"domain": sorted(predefined), "server": "local-hosts"})
     # Stand-in -> real address. route-options only rewrites; it does not route. The
     # allowlist rule right after sees the real address and still decides.
     allowed_rules = [{"ip_cidr": [f"{stand_in}/32"], "action": "route-options",
                       "override_address": real}
                      for stand_in, real in ADDRESS_OVERRIDES.items()]
-    # The sandboxes' nameserver is the gateway's tunnel address. Traffic to the
-    # gateway itself does not pass through the TUN, so a separate inbound listens
-    # there; its queries reach the same hijack-dns rule as all other DNS.
-    dns_inbounds = [{"type": "direct", "tag": "dns-in",
-                     "listen": WG_GATEWAY_IP, "listen_port": 53, "network": "udp"}]
-    if HAS_IPV6:
-        dns_inbounds.append({"type": "direct", "tag": "dns-in-v6",
-                             "listen": WG6_GATEWAY_IP, "listen_port": 53, "network": "udp"})
+    # Upstream for the DNS filter, on loopback only. Sandbox DNS never reaches
+    # sing-box directly: nftables redirects it to the DNS filter.
+    dns_inbounds = [{"type": "direct", "tag": "dns-up", "listen": "127.0.0.1",
+                     "listen_port": addr.DNS_UPSTREAM_PORT}]
     return {
         "log": {"level": "info", "timestamp": True},
         "dns": dns,
@@ -249,16 +309,34 @@ def generate_static_config():
             "auto_detect_interface": True,
             "default_domain_resolver": "default-dns",
             "rule_set": [{
-                "type": "local", "tag": "sandbox-allow",
-                "format": "source", "path": str(RULE_DIR / "sandbox-allow.json"),
+                "type": "local", "tag": sl.DOMAIN_RULE_SET,
+                "format": "source", "path": str(RULE_DIR / f"{sl.DOMAIN_RULE_SET}.json"),
             }],
+            # Two checks (allowlist_rework_plan.md):
+            #   nftables (before this, address_check.py): the destination address
+            #     and port must have been returned by the sandbox's own DNS lookup
+            #     of an allowed name, or be in its IP allowlist. Everything that
+            #     reaches sing-box passed it.
+            #   here: a name in the connection (TLS SNI, HTTP Host, QUIC SNI) must
+            #     be in the sandbox's domain allowlist on that port. A connection
+            #     without a name was decided by nftables alone.
+            # Nothing is decrypted. ECH is turned off in DNS (dns.rules), so
+            # clients send the real name in the TLS SNI.
             "rules": [
                 {"inbound": [i["tag"] for i in dns_inbounds], "action": "hijack-dns"},
-                {"action": "sniff"},
-                {"protocol": "dns", "action": "hijack-dns"},
                 *allowed_rules,
-                {"rule_set": ["sandbox-allow"], "action": "route", "outbound": "direct"},
-                {"action": "reject"},
+                # Every sniffer (http, tls, quic and the rest); only HTTP, TLS and
+                # QUIC carry a domain name.
+                {"action": "sniff"},
+                {"rule_set": [sl.DOMAIN_RULE_SET], "action": "route", "outbound": "direct"},
+                # A name in the connection that did not match above: reject. The
+                # regex skips IP literals (HTTP "Host: 10.0.0.1" is sniffed as the
+                # domain "10.0.0.1"): a name has no ':' and at least one character
+                # that is not a digit or a dot.
+                {"protocol": ["http", "tls", "quic"], "domain_regex": [DOMAIN_NAME_REGEX],
+                 "action": "reject"},
+                # No name: nftables already checked address and port.
+                {"action": "route", "outbound": "direct"},
             ],
         },
     }
@@ -367,52 +445,75 @@ def sync_wg_peers(old_sandboxes, new_sandboxes):
             add_wg_peer(new)
 
 
-# ── nftables (simplified — sandbox isolation is structural) ──────────────
+# ── nftables address check + DNS filter ──────────────────────────────────
 
 def apply_nftables():
-    rules = f"""
-table inet egress_gateway {{
-    chain input {{
-        type filter hook input priority 0;
-        policy drop;
-
-        iifname "lo" accept
-        ct state established,related accept
-
-        iifname "wg0" accept
-        # sing-box's TUN stack re-injects sandbox connections via tun0 to its local listener.
-        iifname "tun0" accept
-        udp dport {WG_LISTEN_PORT} accept
-
-        ip protocol icmp accept
-        ip6 nexthdr icmpv6 accept
-    }}
-
-    chain forward {{
-        type filter hook forward priority 0;
-        policy drop;
-
-        # Sandbox traffic may only pass between wg0 and sing-box's tun0. Anything
-        # else (wg0 -> wg0, wg0 -> sandbox networks, wg0 -> host network) would
-        # let one sandbox reach another sandbox or bypass sing-box.
-        iifname "wg0" oifname "tun0" accept
-        iifname "tun0" oifname "wg0" accept
-    }}
-
-    chain output {{
-        type filter hook output priority 0;
-        policy accept;
-
-        oifname "wg0" ct state new drop
-    }}
-}}
-"""
     subprocess.run(
-        ["nft", "delete", "table", "inet", "egress_gateway"],
+        ["nft", "delete", "table", "inet", addr.TABLE],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
     )
-    subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
+    addr.nft_apply(addr.base_table_script(WG_LISTEN_PORT))
     log.info("Installed nftables gateway rules")
+
+
+def host_names_by_network():
+    """Address (as merge_allowlist writes it) -> names of @container-host / @wsl-host."""
+    names = {}
+    for _, address, host_names in LOCAL_HOSTS:
+        if address and host_names:
+            names.setdefault(str(ipaddress.ip_network(address)), []).extend(host_names)
+    return names
+
+
+def make_dns_filter():
+    """The DNS filter selected by DNS_FILTER. Both variants take the same plans,
+    fill the same nftables sets and expose ports/start/apply/check/stop."""
+    if DNS_FILTER == "dnsmasq":
+        import dns_filter_dnsmasq
+        return dns_filter_dnsmasq.DnsmasqFilter(
+            conf_dir=DNSMASQ_CONF_DIR, log_dir=LOG_DIR,
+            listen4=WG_GATEWAY_IP, listen6=WG6_GATEWAY_IP, has_ipv6=HAS_IPV6)
+    if DNS_FILTER == "builtin":
+        import dns_filter_builtin
+        return dns_filter_builtin.BuiltinFilter(
+            listen4=WG_GATEWAY_IP, listen6=WG6_GATEWAY_IP, has_ipv6=HAS_IPV6)
+    raise ValueError(f"DNS_FILTER must be 'dnsmasq' or 'builtin', not {DNS_FILTER!r}")
+
+
+class AddressCheck:
+    """Keeps the nftables sets/chains and the DNS filter in line with the sandboxes."""
+
+    def __init__(self):
+        self.plans = {}
+        self.dns_filter = make_dns_filter()
+        self.dns_filter.start()
+        log.info("DNS filter: %s", self.dns_filter.name)
+
+    def apply(self, sandboxes, policies):
+        new_plans = {}
+        for s in sandboxes:
+            new_plans[s["id"]] = addr.build_plan(
+                s, policies[s["id"]],
+                host_names_by_network=host_names_by_network(),
+                stand_in_by_real={real: stand_in for stand_in, real in ADDRESS_OVERRIDES.items()})
+        removed = [p for sid, p in self.plans.items() if sid not in new_plans]
+        # 1. sets and chains of current sandboxes, 2. dispatch/redirects, 3. removals:
+        # one transaction, so no packet sees a half-updated table.
+        script = "".join(addr.sandbox_script(p, self.plans.get(sid), has_ipv6=HAS_IPV6,
+                                             set_timeout=DNS_SET_TIMEOUT)
+                         for sid, p in new_plans.items())
+        script += addr.dispatch_script(new_plans, self.dns_filter.ports(new_plans),
+                                       has_ipv6=HAS_IPV6)
+        script += "".join(addr.remove_script(p, has_ipv6=HAS_IPV6) for p in removed)
+        addr.nft_apply(script)
+        self.dns_filter.apply(new_plans)
+        self.plans = new_plans
+
+    def check(self):
+        self.dns_filter.check()
+
+    def stop(self):
+        self.dns_filter.stop()
 
 
 # ── filesystem watcher ──────────────────────────────────────────────────
@@ -476,6 +577,8 @@ def main():
     apply_nftables()
 
     singbox_process = start_singbox()
+    address_check = AddressCheck()
+    address_check.apply(sandboxes, policies)
     observer, handler = start_watcher()
 
     try:
@@ -491,6 +594,7 @@ def main():
             raise RuntimeError("sing-box exited unexpectedly")
         if boringtun_process and boringtun_process.poll() is not None:
             raise RuntimeError("boringtun exited unexpectedly")
+        address_check.check()
 
         need_policy_update = False
         sandboxes_changed = False
@@ -531,7 +635,9 @@ def main():
 
                 policies = compile_policies(sandboxes)
                 sl.write_rule_set(sandboxes, policies, RULE_DIR)
-                log.info("Combined rule set updated; sing-box will reload automatically")
+                address_check.apply(sandboxes, policies)
+                log.info("Policy updated: domain rule set (sing-box reloads it), "
+                         "address sets and DNS filters")
             except Exception:
                 log.exception("Update rejected; previous policy remains active")
 
@@ -541,6 +647,7 @@ def main():
     log.info("Stopping gateway")
     observer.stop()
     observer.join(timeout=5)
+    address_check.stop()
 
     if singbox_process:
         singbox_process.terminate()
