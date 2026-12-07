@@ -140,10 +140,13 @@ async def run(t: Checker) -> None:
         txt = str(notice.render())
         from textual.color import Color
         t.check("change while the gateway runs: restart notice, in the warning colour",
-                txt.startswith("⚠ saving restarts the gateway")
+                txt.startswith("! saving restarts the gateway")
                 and all(abs(a - b) <= 2 for a, b in zip(notice.styles.color.rgb,
                                                          Color.parse(theme.c("warning")).rgb)),
                 (txt, notice.styles.color))
+        mark = [str(s.style) for s in notice.render().spans if s.start == 0 and s.end == 1]
+        t.check("notice mark '!' (1 cell, not ⚠): bold, in the warning colour",
+                mark and "bold" in mark[0] and theme.c("warning").lower() in mark[0].lower(), mark)
         t.check("notice slot reserved: popup box unchanged", scr.query_one(".popup-box").region == box0,
                 (box0, scr.query_one(".popup-box").region))
         await pilot.press("space"); await pilot.pause(0.2)

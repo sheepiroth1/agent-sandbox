@@ -9,7 +9,7 @@ layout as the create popups.
     │ ┃ dnsmasq: One process per sandbox (~5 MB RAM each).          │    (fixed height:
     │ ┃ builtin: Single shared filter in gateway; constant memory.  │     nothing moves)
     │                                                               │
-    │ ⚠ saving restarts the gateway: running sandboxes lose network │ <- only while such a
+    │ ! saving restarts the gateway: running sandboxes lose network │ <- only while such a
     │   for a few seconds                                           │    change is pending
     │ enter: save • space: toggle • tab: next • shift+tab: prev     │
     ╰───────────────────────────────────────────────────────────────╯
@@ -110,6 +110,7 @@ DISRUPTIVE = {
                 lambda app: getattr(app, "_gw_status", "?") == "running"),
 }
 DISRUPT_TAG = "⟳"
+NOTICE_MARK = "!"  # starts each notice line, bold in the warning colour
 
 
 class RestartNotice(Static):
@@ -177,7 +178,9 @@ class SettingsPopup(Popup):
         for fid, (notice, disrupts_now) in DISRUPTIVE.items():
             changed = self.query_one(f"#{fid}", ToggleValue).value != self._initial[fid]
             if changed and disrupts_now(self.app):
-                lines.append(f"⚠  {escape(notice)}")
+                # "!" not ⚠: ⚠ is ambiguous-width (drawn 2 cells, counted 1),
+                # so it runs into the text in some terminals. "!" is always 1.
+                lines.append(f"[bold {theme.c('warning')}]{NOTICE_MARK}[/] {escape(notice)}")
         self.query_one(RestartNotice).update("\n".join(lines))
 
     def on_descendant_focus(self, event) -> None:
