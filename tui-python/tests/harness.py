@@ -145,6 +145,13 @@ def isolate_rules():
     from tui import settings
     settings.FILE = tmp.parent / "settings.json"
     _rules["settings"] = settings.FILE
+    # Repo settings.conf (DNS_FILTER): a temp copy, never the real file.
+    from tui.controllers import admin
+    conf = tmp.parent / "settings.conf"
+    if admin.SETTINGS_CONF.exists():
+        shutil.copy(admin.SETTINGS_CONF, conf)
+    admin.SETTINGS_CONF = conf
+    _rules["settings_conf"] = conf
     return tmp
 
 

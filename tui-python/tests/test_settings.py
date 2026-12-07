@@ -10,7 +10,7 @@ from harness import Checker, _rules, is_modal, name_of, no_side_effects, running
 
 async def run(t: Checker) -> None:
     logging.disable(logging.WARNING)
-    no_side_effects()
+    calls = no_side_effects()
     from tui import settings, state, theme
     from tui.screens.settings import SettingsPopup
     t.check("settings write to a temp file (not ~/.config)",
@@ -59,7 +59,31 @@ async def run(t: Checker) -> None:
         tog = app.screen.query_one("#set-theme")
         acts = str(app.screen.query_one("ActionPanel").render())
         t.check("settings: theme toggle (dark now), standard action panel",
-                tog.value == "dark" and app.focused is tog and acts == "enter: save • space: toggle", acts)
+                tog.value == "dark" and app.focused is tog
+                and acts == "enter: save • space: toggle • tab: next • shift+tab: prev", acts)
+        # ---- the row you're on is highlighted; the help panel follows it ----
+        scr = app.screen
+        rows = list(scr.query(".row"))
+        bg = lambda r: r.styles.background
+        t.check("focused row highlighted (Theme), the other row not",
+                bg(rows[0]).a > 0 and bg(rows[1]).a == 0, (bg(rows[0]), bg(rows[1])))
+        help_ = scr.query_one("#s-help")
+        h1 = help_.render().plain
+        t.check("help panel describes Theme and its values (no old one-line DNS note)",
+                "Colours of the TUI" in h1 and "dark: for a dark" in h1 and "light: for a light" in h1
+                and not scr.query(".s-note"), h1)
+        box_before = scr.query_one(".popup-box").region
+        await pilot.press("tab"); await pilot.pause(0.3)
+        h2 = help_.render().plain
+        t.check("tab to DNS filter: highlight + help move with it",
+                bg(rows[1]).a > 0 and bg(rows[0]).a == 0
+                and "Resolves sandbox DNS and updates firewall accordingly" in h2
+                and "dnsmasq: One process per sandbox (~5 MB RAM each)." in h2
+                and "builtin: Single shared filter in gateway; constant memory." in h2, h2)
+        t.check("help panel fits (fixed height) — the popup doesn't move",
+                scr.query_one(".popup-box").region == box_before
+                and len(h2.splitlines()) <= help_.size.height, (box_before, help_.size, h2))
+        await pilot.press("shift+tab"); await pilot.pause(0.2)
         await pilot.press("space"); await pilot.pause(0.2)
         t.check("space toggles to light", tog.value == "light")
         await pilot.press("enter"); await pilot.pause(0.6)
@@ -77,6 +101,100 @@ async def run(t: Checker) -> None:
         t.check("esc: nothing saved", json.loads(settings.FILE.read_text()).get("theme") == "light"
                 and theme.MODE == "light" and not is_modal(app))
         app.apply_theme("dark"); await pilot.pause(0.2)
+
+        # ---- DNS filter: settings.conf (a temp copy); a change restarts the gateway ----
+        from tui.controllers import admin
+        from tui.screens.build_images import ConfirmScreen
+        conf = _rules["settings_conf"]
+        t.check("settings.conf is a temp copy", admin.SETTINGS_CONF == conf
+                and conf != admin.REPO_ROOT / "settings.conf", conf)
+        admin.set_dns_filter("dnsmasq")
+        calls.clear()
+
+        async def open_dns():
+            await pilot.press("S"); await pilot.pause(0.4)
+            await pilot.press("tab"); await pilot.pause(0.2)
+            return app.screen.query_one("#set-dns")
+
+        dns = await open_dns()
+        t.check("DNS filter row shows settings.conf (dnsmasq), tab reaches it",
+                dns.value == "dnsmasq" and app.focused is dns, (dns.value, app.focused))
+        # unchanged: no confirm, no restart
+        await pilot.press("enter"); await pilot.pause(0.4)
+        t.check("unchanged DNS filter: no confirm, no restart",
+                not is_modal(app) and not calls, calls)
+
+        # ---- ⟳ tag on the DNS row; restart notice only while a change is pending ----
+        app._gw_status = "running"
+        dns = await open_dns()
+        scr = app.screen
+        labels = [str(l.render()) for l in scr.query(".row > .label")]
+        from tui.screens.settings import DISRUPTIVE
+        t.check("every DISRUPTIVE setting's row has the ⟳ tag, the others don't",
+                labels[1] == "DNS filter ⟳" and "⟳" not in labels[0]
+                and set(DISRUPTIVE) == {"set-dns"}, labels)
+        notice = scr.query_one("#s-restart")
+        box0 = scr.query_one(".popup-box").region
+        t.check("no restart notice while nothing changed", str(notice.render()).strip() == "")
+        await pilot.press("space"); await pilot.pause(0.2)
+        txt = str(notice.render())
+        from textual.color import Color
+        t.check("change while the gateway runs: restart notice, in the warning colour",
+                txt.startswith("⚠ saving restarts the gateway")
+                and all(abs(a - b) <= 2 for a, b in zip(notice.styles.color.rgb,
+                                                         Color.parse(theme.c("warning")).rgb)),
+                (txt, notice.styles.color))
+        t.check("notice slot reserved: popup box unchanged", scr.query_one(".popup-box").region == box0,
+                (box0, scr.query_one(".popup-box").region))
+        await pilot.press("space"); await pilot.pause(0.2)
+        t.check("toggle back: notice gone", str(notice.render()).strip() == "")
+        app._gw_status = "exited"
+        await pilot.press("space"); await pilot.pause(0.2)
+        t.check("gateway stopped: no restart notice (nothing restarts)",
+                str(notice.render()).strip() == "")
+        app._gw_status = "running"
+        await pilot.press("escape"); await pilot.pause(0.3)
+
+        # gateway running + change: confirm; n keeps settings.conf
+        dns = await open_dns()
+        await pilot.press("space", "enter"); await pilot.pause(0.4)
+        t.check("change while running: y/n confirm popup", isinstance(app.screen, ConfirmScreen)
+                and "dnsmasq to builtin" in str(app.screen.query_one(".c-header").render()))
+        await pilot.press("n"); await pilot.pause(0.4)
+        t.check("n: back to settings (choice kept, DNS row focused), nothing saved, no restart",
+                isinstance(app.screen, SettingsPopup) and dns.value == "builtin" and app.focused is dns
+                and admin.dns_filter_setting() == "dnsmasq" and not calls,
+                (app.screen, dns.value, app.focused, calls))
+        # esc on the confirm = no as well; esc again closes settings
+        await pilot.press("enter"); await pilot.pause(0.4)
+        await pilot.press("escape"); await pilot.pause(0.4)
+        t.check("esc on confirm: back to settings, unchanged, no restart",
+                isinstance(app.screen, SettingsPopup) and admin.dns_filter_setting() == "dnsmasq"
+                and not calls, (app.screen, calls))
+        await pilot.press("escape"); await pilot.pause(0.3)
+        t.check("esc on settings: closed, nothing saved",
+                not is_modal(app) and admin.dns_filter_setting() == "dnsmasq" and not calls)
+        # y: settings.conf written, gateway restarted with DNS_FILTER=builtin
+        sent = []
+        real_run = admin.run
+        admin.run = lambda cmd: (sent.append(cmd), calls.append(("admin", cmd.description)),
+                                 (True, "ok (stub)"))[-1]
+        dns = await open_dns()
+        await pilot.press("space", "enter"); await pilot.pause(0.4)
+        await pilot.press("y"); await pilot.pause(0.8)
+        t.check("y: settings.conf says builtin, gateway restarted with DNS_FILTER=builtin",
+                admin.dns_filter_setting() == "builtin" and len(sent) == 1
+                and sent[0].env == {"DNS_FILTER": "builtin"} and "stop_gateway" in sent[0].argv[-1],
+                (admin.dns_filter_setting(), [(c.description, c.env) for c in sent]))
+        t.check("settings.conf keeps its comments, one DNS_FILTER line",
+                conf.read_text().count("DNS_FILTER=") == 1 and "#   builtin" in conf.read_text())
+        # gateway stopped + change: saved, no confirm, no restart
+        app._gw_status = "exited"; sent.clear()
+        dns = await open_dns()
+        await pilot.press("space", "enter"); await pilot.pause(0.4)
+        t.check("change while stopped: saved, no confirm, no restart",
+                admin.dns_filter_setting() == "dnsmasq" and not sent and not is_modal(app), sent)
+        admin.run = real_run
 
         # ---- checkbox: the focus highlight is ON the [ ] ----
         from tui.screens.create_sandbox import CreateSandboxScreen

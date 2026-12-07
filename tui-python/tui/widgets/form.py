@@ -44,6 +44,9 @@ FORM_CSS = f"""
 }}
 .popup-box .row {{ height: 1; margin-bottom: 1; }}
 .popup-box .label {{ width: {LABEL_W}; color: $text-muted; }}
+/* The row the user is on: a tinted band across the whole row (the same
+   blue family as the table cursor) + the label in the accent colour. */
+.popup-box .row:focus-within {{ background: $primary 22%; }}
 .popup-box .row:focus-within > .label {{ color: $accent; text-style: bold; }}
 .popup-box .row.-error > .label {{ color: $error; text-style: bold; }}
 .popup-box .field {{ width: 1fr; }}

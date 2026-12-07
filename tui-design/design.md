@@ -468,8 +468,11 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
   otherwise the same keypress also reaches the app's `esc:back` and moves focus
   to the tab bar. (An open dropdown closes first.)
 - **One layout for every popup** (`widgets/form.py`): width 80; one row per
-  field with a fixed 26-col label column (label highlighted when its row has
-  focus) and a blank line between rows; then the **action panel** in the
+  field with a fixed 26-col label column and a blank line between rows. The
+  **row the user is on is highlighted**: a tinted band across the whole row
+  (`$primary 22%`, the table cursor's blue family) plus the label in bold
+  accent — so with several rows it's always clear which one keys act on
+  (`.popup-box .row:focus-within`, one CSS rule for every popup); then the **action panel** in the
   keybar's style; forms with several fields end it with `tab:next
   shift+tab:prev` (`enter:create • space:select type • tab:next • shift+tab:prev`).
   No `esc` hint.
@@ -559,7 +562,6 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
 ╭ create sandbox ───────────────────────────────────────────────────────────╮
 │ Project folder            /home/user/agent-sandbox/tu                     │
 │                           ┌ tui-design/ ┐  <- folder dropdown (overlay)   │
-│                           │ tui-go/     │                                 │
 │                           └ tui-python/ ┘                                 │
 │ Harness                   pi                                            ▼ │
 │ Route via Egress Gateway  [x]                                             │
@@ -860,8 +862,45 @@ c: create • e: edit • d: delete • space: start/stop
 - The ⚙ sits top right **above the gateway status**, drawn as a wider
   (8-col: even, so a ⚙ that terminals draw 2 cells wide is centred) button so it's easy to click; `S` (shift+s) opens it from
   anywhere (global keybar: `S: settings`).
-- The popup uses the create-form layout: `Theme  [ dark ]  light` — a
-  two-value toggle, `space` flips, `enter: save`, `esc` cancels.
+- The popup uses the create-form layout, one row per setting, each a
+  two-value toggle (`Theme  [ dark ]  light`, `DNS filter  [ dnsmasq ]
+  builtin`): `space` flips, `tab` / `shift+tab` move, `enter: save`, `esc`
+  cancels. Action panel: `enter: save • space: toggle • tab: next •
+  shift+tab: prev`.
+- **Help panel** under the rows (replaces the old one-line DNS note): what
+  the setting on the focused row does, then one `value: meaning` line per
+  value in the action-bar format (value bold in the key colour). It follows
+  focus, like the contextual keybar. Fixed height (the longest help fits),
+  so the popup never moves; thick `$primary` left bar on a faint `$primary`
+  tint, so it reads as information, not a field.
+  ```
+  │ Theme                      [ dark ]  light                  │
+  │▒DNS filter ⟳▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒dnsmasq▒[ builtin ]▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒│ <- focused row
+  │                                                             │
+  │ ┃ Resolves sandbox DNS and updates firewall accordingly.    │ <- help for it
+  │ ┃ dnsmasq: One process per sandbox (~5 MB RAM each).        │
+  │ ┃ builtin: Single shared filter in gateway; constant memory.│
+  │                                                             │
+  │ ⚠ saving restarts the gateway: running sandboxes lose       │ <- yellow, only while
+  │ network for a few seconds                                   │    a disruptive change
+  │ enter: save • space: toggle • tab: next • shift+tab: prev   │    is pending
+  ```
+- **Disruptive settings** (a change restarts something / drops
+  connections) — one standard for all of them, driven by one table
+  (`DISRUPTIVE` in `screens/settings.py`):
+  - a yellow `⟳` tag after the row label, always visible (like VS Code's
+    "requires restart"), so the user knows before touching it;
+  - a yellow `⚠ <what happens>` line above the action panel, only while a
+    change to it is pending **and** would really disrupt now (e.g. the
+    gateway runs) — like the Windows/Android "restart required" bar. Gone
+    when toggled back. One 2-line slot per disruptive setting is reserved,
+    so the popup never moves;
+  - `enter` then asks y/n; `n` / `esc` return to the settings popup with
+    the choices kept (nothing saved); `y` saves and restarts.
+- Add a setting = one row + one `SETTING_HELP` entry (+ a `DISRUPTIVE`
+  entry if a change interrupts something).
+- DNS filter is saved to the repo's `settings.conf` (`DNS_FILTER=`). When
+  the gateway is stopped it is just saved (used at the next start).
 - Saved to `~/.config/agent-sandbox/settings.json` and applied at once
   (Textual theme + every table / bar repainted); a saved theme wins over
   the detected one. Tests use a temp settings file.
