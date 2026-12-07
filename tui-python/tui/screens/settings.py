@@ -1,23 +1,51 @@
 """Settings popup (``S`` anywhere, or the ⚙ button top right) — the same
 layout as the create popups.
 
-    ╭ settings ───────────────────────────────────────────────╮
-    │ Theme                      ▌ dark ▐  light               │   space toggles
-    │                                                         │
-    │ enter: save • space: toggle                             │
-    ╰─────────────────────────────────────────────────────────╯
+    ╭ settings ────────────────────────────────────────────────────╮
+    │ Theme                      ▌ dark ▐  light                    │
+    │▒DNS filter ⟳▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▌ builtin ▐▒ dnsmasq▒▒▒▒▒▒▒▒▒▒▒▒▒▒│ <- the row you're on;
+    │                                                               │    ⟳ = a change restarts
+    │ ┃ Resolves sandbox DNS and updates firewall accordingly.      │ <- help for that row
+    │ ┃ dnsmasq: One process per sandbox (~5 MB RAM each).          │    (fixed height:
+    │ ┃ builtin: Single shared filter in gateway; constant memory.  │     nothing moves)
+    │                                                               │
+    │ ⚠ saving restarts the gateway: running sandboxes lose network │ <- only while such a
+    │   for a few seconds                                           │    change is pending
+    │ enter: save • space: toggle • tab: next • shift+tab: prev     │
+    ╰───────────────────────────────────────────────────────────────╯
 
-Saved to ~/.config/agent-sandbox/settings.json (tui/settings.py) and applied
-at once; a saved theme wins over the detected one.
+The focused row is highlighted (every popup does this, widgets/form.py). The
+help panel describes the setting on that row and each of its values; it
+changes as focus moves, like the contextual keybar.
+
+Every setting whose change can disrupt something (a restart, dropped
+connections) is listed in DISRUPTIVE. That one table gives it a yellow ⟳ tag
+on its row label (always visible) and a yellow line above the action panel
+while a change to it is pending and would really disrupt (e.g. the gateway
+runs). The notice slot is reserved (one 2-line slot per disruptive setting),
+so nothing moves.
+
+Theme: saved to ~/.config/agent-sandbox/settings.json (tui/settings.py) and
+applied at once; a saved theme wins over the detected one.
+
+DNS filter: DNS_FILTER in the repo's settings.conf (read by start_gateway.py).
+A change needs a gateway restart, so when the gateway is running a y/n popup
+asks first: y writes settings.conf and restarts the gateway with the new
+value; n / esc return to the settings popup (choices kept, nothing saved).
+When the gateway is not running
+the value is just saved and used at its next start.
 """
 from __future__ import annotations
 
+from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.message import Message
 from textual.widgets import Static
 
 from .. import settings, theme
+from ..controllers import admin as adm
 from ..widgets.form import ActionPanel, row
 from ..widgets.popup import Popup
 
@@ -46,28 +74,165 @@ class ToggleValue(Static, can_focus=True):
             parts.append(f"[bold reverse {theme.c('key')}] {v} [/]" if v == self.value else f" {v} ")
         self.update("  ".join(parts))
 
+    class Changed(Message):
+        pass
+
     def action_toggle(self) -> None:
         a, b = self.values
         self.value = b if self.value == a else a
         self._paint()
+        self.post_message(self.Changed())
 
     def on_click(self) -> None:
         self.action_toggle()
 
 
+# What each setting does: (summary, [(value, what it means)]). Shown in the
+# help panel for the focused row.
+SETTING_HELP = {
+    "set-theme": (
+        "Colours of the TUI. Applies at once and is kept for the next start.",
+        [("dark", "for a dark terminal background"),
+         ("light", "for a light terminal background")]),
+    "set-dns": (
+        "Resolves sandbox DNS and updates firewall accordingly.",
+        [("dnsmasq", "One process per sandbox (~5 MB RAM each)."),
+         ("builtin", "Single shared filter in gateway; constant memory.")]),
+}
+
+
+# Settings whose change can disrupt something. field id ->
+# (notice shown while a change is pending, "does it disrupt now?" check).
+# Adding an entry gives the setting the ⟳ tag and the notice line.
+DISRUPTIVE = {
+    "set-dns": ("saving restarts the gateway: running sandboxes lose network "
+                "for a few seconds",
+                lambda app: getattr(app, "_gw_status", "?") == "running"),
+}
+DISRUPT_TAG = "⟳"
+
+
+class RestartNotice(Static):
+    """Yellow lines above the action panel, one per pending change that would
+    disrupt something. One 2-line slot per disruptive setting is reserved
+    (the popup never moves); empty when there's nothing to say."""
+
+    DEFAULT_CSS = """
+    RestartNotice { margin-top: 1; color: $warning; }
+    """
+
+    def on_mount(self) -> None:
+        self.styles.height = 2 * max(1, len(DISRUPTIVE))
+
+
+class SettingHelp(Static):
+    """The help panel: what the setting on the focused row does and what each
+    value means. Fixed height (the longest help fits), so the popup never
+    moves when focus changes."""
+
+    DEFAULT_CSS = """
+    SettingHelp {
+        height: 4; margin-top: 1; padding: 0 1;
+        border-left: thick $primary; background: $primary 8%; color: $text;
+    }
+    """
+
+    def show_for(self, field_id: str | None) -> None:
+        from ..widgets.form import actions_markup
+        summary, values = SETTING_HELP.get(field_id or "", ("", []))
+        lines = [escape(summary)] + [actions_markup([v]) for v in values]
+        self.update("\n".join(lines))
+
+
 class SettingsPopup(Popup):
+
     def compose(self) -> ComposeResult:
+        self._dns_before = adm.dns_filter_setting()
         with Vertical(classes="popup-box") as v:
             v.border_title = "settings"
-            yield row("Theme", ToggleValue(("dark", "light"), theme.MODE, id="set-theme"))
-            yield ActionPanel(("enter", "save"), ("space", "toggle"))
+            yield self._row("Theme", ToggleValue(("dark", "light"), theme.MODE, id="set-theme"))
+            yield self._row("DNS filter", ToggleValue(adm.DNS_FILTERS, self._dns_before, id="set-dns"))
+            yield SettingHelp(id="s-help")
+            yield RestartNotice(id="s-restart")
+            yield ActionPanel(("enter", "save"), ("space", "toggle"), nav=True)
 
     def on_mount(self) -> None:
         self.query_one("#set-theme").focus()
+        self.query_one(SettingHelp).show_for("set-theme")
+
+    def _row(self, label: str, field: ToggleValue):
+        """A settings row; disruptive settings get the yellow ⟳ tag."""
+        self._initial = getattr(self, "_initial", {})
+        self._initial[field.id] = field.value
+        text = escape(label)
+        if field.id in DISRUPTIVE:
+            text += f" [{theme.c('warning')}]{DISRUPT_TAG}[/]"
+        return row(text, field)
+
+    def on_toggle_value_changed(self, event: ToggleValue.Changed) -> None:
+        self._update_notice()
+
+    def _update_notice(self) -> None:
+        lines = []
+        for fid, (notice, disrupts_now) in DISRUPTIVE.items():
+            changed = self.query_one(f"#{fid}", ToggleValue).value != self._initial[fid]
+            if changed and disrupts_now(self.app):
+                lines.append(f"⚠  {escape(notice)}")
+        self.query_one(RestartNotice).update("\n".join(lines))
+
+    def on_descendant_focus(self, event) -> None:
+        f = self.focused
+        if f is not None and f.id in SETTING_HELP:
+            self.query_one(SettingHelp).show_for(f.id)
 
     def submit(self) -> None:
+        app = self.app
         mode = self.query_one("#set-theme", ToggleValue).value
+        dns = self.query_one("#set-dns", ToggleValue).value
+        if dns != self._dns_before and getattr(app, "_gw_status", "?") == "running":
+            # Ask first; nothing is saved until y. n / esc returns here.
+            self._confirm_restart(app, mode, dns)
+            return
+        self._save_theme(app, mode)
+        if dns == self._dns_before:
+            app.notify(f"theme: {mode} (saved)")
+            return
+        if getattr(app, "_gw_status", "?") != "running":
+            # Nothing to restart: start_gateway.py reads it at the next start.
+            if self._save_dns(app, dns):
+                app.notify(f"theme: {mode} • DNS filter: {dns} (saved; used when the gateway starts)")
+            return
+
+    def _save_theme(self, app, mode: str) -> None:
         settings.save(theme=mode)
         self.dismiss()
-        self.app.apply_theme(mode)
-        self.app.notify(f"theme: {mode} (saved)")
+        app.apply_theme(mode)
+
+    def _confirm_restart(self, app, mode: str, dns: str) -> None:
+        before = self._dns_before
+        from .build_images import ConfirmScreen
+
+        def yes():
+            self._save_theme(app, mode)
+            if self._save_dns(app, dns):
+                app._admin(adm.gateway_restart(dns))
+
+        def no():
+            # Back to the settings popup, the user's choices still there.
+            self.query_one("#set-dns").focus()
+
+        app.push_screen(ConfirmScreen(
+            "restart gateway?", [], yes,
+            header=(f"Change the DNS filter from {before} to {dns}?\n\n"
+                    "The gateway restarts now. Running sandboxes lose network access "
+                    "for a few seconds and open connections drop."),
+            footer="", on_cancel=no))
+
+    @staticmethod
+    def _save_dns(app, dns: str) -> bool:
+        try:
+            adm.set_dns_filter(dns)
+            return True
+        except Exception as e:
+            app.show_banner(f"Couldn't save DNS_FILTER to {adm.SETTINGS_CONF}: {e}", error=True)
+            return False

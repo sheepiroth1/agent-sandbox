@@ -149,11 +149,13 @@ class ConfirmScreen(Popup):
 
     def __init__(self, title: str, affected: list[str], on_confirm,
                  header: str = "This affects these child images:",
-                 footer: str = "They will be marked stale until rebuilt.") -> None:
+                 footer: str = "They will be marked stale until rebuilt.",
+                 on_cancel=None) -> None:
         super().__init__()
         self._title = title
         self._affected = affected
         self._on_confirm = on_confirm
+        self._on_cancel = on_cancel  # n or esc
         self._header = header
         self._footer = footer
 
@@ -175,7 +177,12 @@ class ConfirmScreen(Popup):
             self._on_confirm()
         elif event.key == "n":
             event.stop()
-            self.dismiss()
+            self.on_escape()
+
+    def on_escape(self) -> None:
+        self.dismiss()
+        if self._on_cancel is not None:
+            self._on_cancel()
 
 
 def _order_for_queue(refs: list[str]) -> list[str]:

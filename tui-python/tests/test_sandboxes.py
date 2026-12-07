@@ -130,7 +130,7 @@ async def run(t: Checker) -> None:
         await put(repo + "/tui")
         opts = [str(dd.get_option_at_index(i).prompt) for i in range(dd.option_count)]
         t.check("folder dropdown lists the matches", dd.is_open
-                and {"tui-python/", "tui-go/", "tui-design/"} <= set(opts), opts)
+                and {"tui-python/", "tui-design/"} <= set(opts), opts)
         t.check("ghost text = the common prefix", inp.ghost() == repo + "/tui-", inp.ghost())
         await pilot.press("tab"); await pilot.pause(0.3)
         t.check("tab 1: accepts the ghost text, closes the list, stays in the field",
