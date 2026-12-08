@@ -3,11 +3,24 @@
 > **Status: implementation removed (pending backend support).**
 > The egress gateway does not yet emit a structured per-connection
 > allowed/blocked log, so the Network Log tab cannot be implemented usefully
-> yet. The tab currently renders a placeholder. Implementing it likely requires
-> modifying the egress gateway (sing-box route-logging + a structured output
-> the TUI can read). The design below is the target once that backend exists.
+> yet. The tab currently renders a placeholder. The backend design is in
+> `network_log_plan.md` (repo root): a `netlog` process in the gateway joins
+> the gateway tools' logs into `egress/gateway/logs/netlog.db` (SQLite, 3 days
+> of history), and the TUI reads it with queries. The design below is the
+> target once that backend exists.
 
-The live egress log for the **selected sandbox** only (right tab under `[Sandboxes]`).
+The live egress log for the **selected sandbox's project** (right tab under
+`[Sandboxes]`). The allowlist is per project, so allowed/blocked is a project
+decision: every sandbox of the project shows here, whichever row is selected.
+Two rows of the same project (e.g. two harnesses) show the same log: they use
+the same rules, so which sandbox or harness made a connection is not shown.
+
+Changes from the per-sandbox design:
+- a host blocked at DNS (the name is not allowed, so the client never
+  connected) has no port: the Port column shows `-`.
+- a connection blocked because the name it sent is not allowed (on an allowed
+  address) shows that name (TLS SNI / HTTP Host) as host; status
+  `blocked (name)`.
 
 `[!COMMENT]` applied:
 - one line per entry (not the grouped sbx style).
@@ -46,12 +59,12 @@ The live egress log for the **selected sandbox** only (right tab under `[Sandbox
 | ■       unknown_traf      pi      |  Date ^     Host                  Port  Hits  Status
 |                                   |  ------------------------------------------------
 |                                   |  01-12 16:47 api.anthropic.com      443   21   allowed
-|   stop   exec   remove  info      |  01-12 16:47 platform.claude.com    443    6   blocked
+|   stop   exec   remove  info      |  01-12 16:47 platform.claude.com    -      6   blocked
 |-----------------------------------|  01-12 16:47 claude.com             443    3   allowed
-|   + New Sandbox                   |  01-12 16:46 download.docker.com    443    2   blocked
+|   + New Sandbox                   |  01-12 16:46 download.docker.com    -      2   blocked
 |                                   |  01-12 16:46 ports.ubuntu.com       80    99+  blocked
 |                                   |  01-12 16:46 downloads.claude.ai    443   10   allowed
-|                                   |  01-12 16:46 raw.githubusercontent.com 443  2   blocked
+|                                   |  01-12 16:46 cdn.example.net        443    2   blocked (name)
 +-----------------------------------+--------------------------------------------+
 | ^c quit   / search   n:new   ?:help                              v0.1        |
 | > _                                                                          |
@@ -59,10 +72,14 @@ The live egress log for the **selected sandbox** only (right tab under `[Sandbox
 ```
 
 - `Date ^` header shows the active sort (newest first). Click any header to sort asc/desc.
-- Host shows whatever the agent contacted — domain **or** raw IP.
-- `Status` colored: allowed green, blocked red.
-- The badge + tally are for the selected sandbox and count **new** entries
-  (cleared on view).
+- Host shows whatever the agent contacted — domain **or** raw IP. For a
+  connection by IP, the name the project looked up for that IP is shown when
+  there is one.
+- Port `-`: blocked at DNS, so the client never connected.
+- `Status` colored: allowed green, blocked red. `blocked (name)`: the address
+  is allowed but the name sent (TLS SNI / HTTP Host) is not.
+- The badge + tally are for the selected sandbox's project and count **new**
+  entries (cleared on view).
 
 ---
 
@@ -82,4 +99,5 @@ Filters the log inline by host (substring). Only the log frame changes:
 
 ## 3. Action: select a different sandbox
 
-Right pane repopulates with that sandbox's log; left table and keybar unchanged. No shape change.
+Right pane repopulates with that sandbox's project log (unchanged if the new
+row is the same project); left table and keybar unchanged. No shape change.
