@@ -3,8 +3,8 @@
 Goal: give the TUI's Network Log tab (and scripts) a record of what each
 project's sandboxes tried to reach and whether it was allowed or blocked.
 
-Status: design agreed; prototypes done (see "Prototype results"). Not
-implemented.
+Status: implemented (branch `network-log`); see "Implementation notes" and
+the checklist. architecture.md not yet updated.
 
 ## Decisions
 
@@ -228,6 +228,38 @@ deleted) are removed.
 | SQLite WAL, writer in a container, reader on the host | 176 reads during 72,700 inserts, 0 errors; TUI table query 9 ms over 72,700 rows. |
 | sing-box debug under load (5,000 connections, 200 at a time) | debug and info both about 6,000 connections/s, same latency (p50 29 ms); debug 818 bytes/connection (info 323). Python parsed the 39,454 debug lines in 32 ms (1.2 million lines/s), all 5,000 with the right status. |
 
+## Implementation notes
+
+Details settled while implementing (code: `egress/gateway/scripts/netlog.py`,
+`address_check.py`, `dns_filter_*.py`, `controller.py`):
+
+- nftables: `meta l4proto { tcp, udp } ct state new limit rate 50/second
+  burst 100 packets log group 1 prefix "D <sandbox-id> "` before the final
+  drop of each `sb_<id>` chain. ICMP drops are not logged.
+- A dropped packet is never confirmed in conntrack, so each TCP SYN
+  retransmission is `ct state new` again: `netlog` counts drops with the same
+  sandbox, source port, destination and protocol within 120 s once.
+- A blocked lookup is usually A + AAAA (and retries): the same project and
+  name within 2 s count once.
+- dnsmasq also gets `log-async=50` (a slow disk never delays an answer).
+  Errors before its log is open go to the controller's output.
+- Builtin filter line format (opened per line, so rotation needs no signal):
+  `<unix ms> <qtype> <name> NXDOMAIN` and `<unix ms> <qtype> <name> ok
+  <ip>,<ip>...` (allowed A/AAAA answers only).
+- Rename rotation: `<file>` → `<file>.old`, signal the writer (`SIGUSR2` to
+  every dnsmasq, `SIGHUP` to ulogd), read the old file 3 more seconds, delete
+  it. A restart in between finds the saved position on `<file>.old`.
+- The DNS log of a sandbox that left sandboxes.json is deleted once read and
+  idle for 5 minutes.
+- Sandbox history lookup: the history row (same id or tunnel address) whose
+  run `[started, stopped]` is closest to the event time.
+- The controller starts `ulogd` (config generated in `/var/lib/egress/ulogd.conf`,
+  daemon log `ulogd.log`) and `netlog.py`, and restarts either at most every
+  10 s if it exits; neither affects traffic.
+- The TUI keeps the last-viewed time per project in
+  `~/.config/agent-sandbox/settings.json` (`netlog_viewed`) and refreshes
+  every 2 s.
+
 ## Future
 
 - A Go version of `netlog`: lower memory (about 10 MB instead of about 25 MB,
@@ -256,12 +288,16 @@ deleted) are removed.
 ## Checklist
 
 - [x] Prototype the "To verify" items (see "Prototype results")
-- [ ] Gateway image: `ulogd2`, `ulogd2-json`
-- [ ] sing-box: debug level, file output
-- [ ] DNS: per-sandbox query logs for both filters
-- [ ] nftables: drop logging; ulogd2 config, started by the controller
-- [ ] `netlog` (Python) + database; started by the controller
-- [ ] Raw log rotation; remove old `dnsmasq-<id>.log` files
-- [ ] TUI: `controllers/logs.py` (queries), Network Log tab
-- [ ] Tests (network_rule_tests + TUI)
-- [ ] Docs: README, architecture.md, `tui-design/ui_network_log.md`
+- [x] Gateway image: `ulogd2`, `ulogd2-json`
+- [x] sing-box: debug level, file output
+- [x] DNS: per-sandbox query logs for both filters
+- [x] nftables: drop logging; ulogd2 config, started by the controller
+- [x] `netlog` (Python) + database; started by the controller
+- [x] Raw log rotation; remove old `dnsmasq-<id>.log` files
+- [x] TUI: `controllers/logs.py` (queries), Network Log tab
+- [x] Tests: `network_rule_tests/unit_netlog.py` (row types, two sandboxes,
+      reuse, restart, rotation, retention), `tui-python/tests/test_network_log.py`;
+      network suite with both DNS filters
+- [ ] Tests not automated yet: load burst, netlog/ulogd stopped
+- [x] Docs: README, `tui-design/ui_network_log.md`
+- [ ] Docs: architecture.md (working copy has unrelated uncommitted changes)

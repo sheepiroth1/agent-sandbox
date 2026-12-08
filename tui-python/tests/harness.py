@@ -152,6 +152,10 @@ def isolate_rules():
         shutil.copy(admin.SETTINGS_CONF, conf)
     admin.SETTINGS_CONF = conf
     _rules["settings_conf"] = conf
+    # Network log: a temp netlog.db (absent until a suite creates it).
+    from tui.controllers import logs
+    logs.DB_FILE = tmp.parent / "netlog.db"
+    _rules["netlog_db"] = logs.DB_FILE
     return tmp
 
 

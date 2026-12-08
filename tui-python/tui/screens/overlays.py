@@ -42,9 +42,13 @@ _HELP = """[b]Sandboxes[/b]
   /:search • g:gateway • S:settings • ?:help • esc:back • ctrl-c:exit • arrows:navigate"""
 
 
-def _help_markup() -> str:
-    """Key lines (`c:create • e:edit`) in the action-bar format; prose lines
-    as written."""
+HELP_W = 76 - 2 - 4      # popup width - border - padding
+
+
+def _help_markup(width: int = HELP_W) -> str:
+    """Key lines (`c:create • e:edit`) in the action-bar format, wrapped only
+    between entries (continuation lines keep the indent); prose lines as
+    written."""
     import re
     from ..widgets.form import actions_markup
     out = []
@@ -53,7 +57,8 @@ def _help_markup() -> str:
         entries = ln.strip().split(" • ")
         pairs = [re.match(r"^(\S+?):(\S.*)$", e) for e in entries]
         if ln.strip() and all(pairs):
-            out.append(indent + actions_markup([(m.group(1), m.group(2)) for m in pairs]))
+            text = actions_markup([(m.group(1), m.group(2)) for m in pairs], width - len(indent))
+            out.extend(indent + line for line in text.split("\n"))
         else:
             out.append(ln)
     return "\n".join(out)

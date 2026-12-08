@@ -169,7 +169,16 @@ Before you start a sandbox, build the images (see "Build"). The TUI can start wi
 #### What the TUI does not do
 
 - The TUI does not run a sandbox in its own terminal. When you start a sandbox, the TUI copies the start command to the clipboard. Paste the command into a different terminal.
-- The Network Log tab is not available yet. It needs connection logs from the gateway.
+
+#### Network Log tab
+
+The Network Log tab shows what the sandboxes of the selected sandbox's project connected to, and whether the gateway allowed or blocked it. See "Network log" below.
+
+- One row for each host, port and status, with the number of hits and the time of the latest one.
+- The port is `-` when the name was blocked at DNS: the client never connected.
+- `blocked (name)`: the address is allowed, but the name in the connection (TLS, HTTP or QUIC) is not.
+- The tab label counts the new entries since you last looked at the tab, for example `Network Log (7)`.
+- Press `s` to sort. `/` (search) shows only the hosts that contain the text.
 
 #### Theme
 
@@ -561,6 +570,30 @@ python3 run_network_tests.py
 python3 run_network_tests.py --dns-filter builtin   # test the other DNS filter
 ```
 
+### Network log
+
+The gateway records each connection, UDP flow and blocked DNS lookup of every sandbox, for its project:
+
+| Status | What happened |
+|---|---|
+| `allowed` | The connection passed all checks. |
+| `blocked`, port `-` | The name is not in the domain allowlist. The DNS filter answered "no such name". |
+| `blocked` | The address or the port is not allowed. |
+| `blocked (name)` | The address is allowed, but the name in the connection (TLS, HTTP or QUIC) is not. |
+
+The log is per project: all sandboxes of a project use the same rules, so they share one log. The host is the name in the connection, else the name the project looked up for that address, else the address.
+
+The gateway keeps the log in `egress/gateway/logs/netlog.db` (SQLite) for 3 days. To keep it longer or shorter, set `NETLOG_RETENTION_DAYS` in `settings.conf` and restart the gateway. The log is never mounted into a sandbox.
+
+The TUI's Network Log tab shows it. To query it yourself, open it read-only:
+
+```bash
+sqlite3 "file:$HOME/agent-sandbox/egress/gateway/logs/netlog.db?mode=ro" \
+  "SELECT host, port, status, COUNT(*) FROM events WHERE project = '<project-id>' GROUP BY 1, 2, 3"
+```
+
+How it works: sing-box, the DNS filter and nftables (through ulogd2) write small raw logs in `egress/gateway/logs/`. A process in the gateway, `netlog.py`, reads them as they grow, writes the database and deletes the raw lines it has read. For the design, see `network_log_plan.md`.
+
 ### Live updates
 
 You can change the allowlist files while the gateway runs. The controller detects changes automatically. New rules take effect within one second. You do not need to restart the gateway.
@@ -591,6 +624,8 @@ podman logs egress-gateway
 
 ### A domain is blocked
 
+The TUI's Network Log tab shows what was blocked and why (see "Network log").
+
 A blocked name shows as "could not resolve host" (the name is not in the domain allowlist). A blocked connection shows as "connection reset by peer" or a timeout (the address, the port or the name in the connection is not permitted).
 
 1. Check the merged allowlist: `cat egress/sing-box/merged/<project-id>/allowed_domains.conf`
@@ -613,14 +648,29 @@ The sets `d_<sandbox-id>_*` contain the addresses that the gateway's DNS returne
 
 ### Show the DNS filter log
 
-With `DNS_FILTER="dnsmasq"`, each sandbox has a log file and a config file:
+Each running sandbox has a DNS query log, `dns-<sandbox-id>.log`, with both DNS filters. The gateway deletes the lines once it has read them into the network log, so the file holds only recent queries:
 
 ```bash
-ls ~/agent-sandbox/egress/gateway/logs/dnsmasq-*.log
+ls ~/agent-sandbox/egress/gateway/logs/dns-*.log
+```
+
+With `DNS_FILTER="dnsmasq"`, each sandbox also has a config file:
+
+```bash
 podman exec egress-gateway cat /var/lib/egress/dnsmasq/<sandbox-id>.conf
 ```
 
-With `DNS_FILTER="builtin"`, the DNS filter writes to the gateway log (`podman logs egress-gateway`).
+Errors of the DNS filter are in the gateway log (`podman logs egress-gateway`).
+
+### Show the sing-box log
+
+sing-box writes to `egress/gateway/logs/singbox.log`, not to `podman logs`. The gateway empties the file once it has read it into the network log.
+
+### The Network Log tab is empty
+
+1. Make sure the gateway runs and was built with network logging: `podman exec egress-gateway sh -c 'cat /proc/[0-9]*/comm'` shows `ulogd` and two `python3` (the controller and `netlog`). If `ulogd` is missing, rebuild the gateway image and restart the gateway.
+2. Show the gateway logs: `podman logs egress-gateway | grep -i -e netlog -e ulogd`
+3. Check that the database exists: `ls -la ~/agent-sandbox/egress/gateway/logs/netlog.db`
 
 ### Show the sing-box config
 

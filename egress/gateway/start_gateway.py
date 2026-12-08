@@ -177,6 +177,13 @@ def main() -> int:
     dns_filter = os.environ.get("DNS_FILTER") or env.get("DNS_FILTER", "dnsmasq")
     if dns_filter not in ("dnsmasq", "builtin"):
         fail(f"DNS_FILTER must be 'dnsmasq' or 'builtin', not '{dns_filter}'")
+    # Network log history (netlog.py in the gateway), in days.
+    retention = env.get("NETLOG_RETENTION_DAYS", "3")
+    try:
+        if float(retention) <= 0:
+            raise ValueError
+    except ValueError:
+        fail(f"NETLOG_RETENTION_DAYS must be a number of days above 0, not '{retention}'")
     wg6_gateway_ip = env.get("WG6_GATEWAY_IP", "fd10:100::1")
     wg6_subnet = env.get("WG6_SUBNET", "fd10:100::/64")
     WSL_HOST = detect_wsl_host(env)
@@ -248,6 +255,7 @@ def main() -> int:
         "-e", f"WG6_SUBNET={wg6_subnet}",
         "-e", f"SINGBOX_DNS_SERVER={dns_server}",
         "-e", f"DNS_FILTER={dns_filter}",
+        "-e", f"NETLOG_RETENTION_DAYS={retention}",
         "-e", f"SANDBOX_NET_PREFIX={net_prefix}",
         "-e", f"WSL_HOST_IP={WSL_HOST}",
         "-e", f"WSL_HOST_NAME={WSL_HOST_NAME}",

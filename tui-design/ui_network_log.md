@@ -1,13 +1,17 @@
 # ui_network_log.md — Network Log tab
 
-> **Status: implementation removed (pending backend support).**
-> The egress gateway does not yet emit a structured per-connection
-> allowed/blocked log, so the Network Log tab cannot be implemented usefully
-> yet. The tab currently renders a placeholder. The backend design is in
-> `network_log_plan.md` (repo root): a `netlog` process in the gateway joins
-> the gateway tools' logs into `egress/gateway/logs/netlog.db` (SQLite, 3 days
-> of history), and the TUI reads it with queries. The design below is the
-> target once that backend exists.
+> **Status: implemented** (`tui/screens/network_log.py`, queries in
+> `tui/controllers/logs.py`, tests in `tests/test_network_log.py`).
+> The backend is in `network_log_plan.md` (repo root): a `netlog` process in
+> the gateway joins the gateway tools' logs into
+> `egress/gateway/logs/netlog.db` (SQLite, 3 days of history), and the TUI
+> reads it with queries every 2 seconds.
+>
+> As implemented (TUI conventions over the mockup below): column headers are
+> upper case with the TUI's sort markers (`DATE ▼1`), `s` opens the sort
+> popup like the other tables, and the global `/` (search) filters it by host.
+> Hits above 99 show `99+`. The last-viewed time per project is kept in
+> `~/.config/agent-sandbox/settings.json` (`netlog_viewed`).
 
 The live egress log for the **selected sandbox's project** (right tab under
 `[Sandboxes]`). The allowlist is per project, so allowed/blocked is a project

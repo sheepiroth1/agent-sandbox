@@ -11,7 +11,7 @@ import textwrap
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import DataTable, TabbedContent, TabPane
+from textual.widgets import DataTable, Static, TabbedContent, TabPane
 
 from .. import theme
 from ..controllers import sandbox as sbc
@@ -234,6 +234,7 @@ class MainLayout(Horizontal):
     MainLayout > VerticalScroll { width: 50; }
     MainLayout > TabbedContent { width: 1fr; }
     #nl-table { height: 1fr; }
+    #nl-tally { height: 1; padding: 0 1; }
     """
 
     # Sandboxes-tab-wide keys (not active on the other top tabs).
@@ -245,6 +246,8 @@ class MainLayout(Horizontal):
         yield SandboxList()
         with RightPane():
             with TabPane("Network Log", id="tab-netlog"):
+                yield FilterBar(noun="entries", id="netlog-filter")
+                yield Static("", id="nl-tally")
                 yield NetworkLog()
             with TabPane("Network Rules", id="tab-rules"):
                 yield FilterBar(noun="rules", id="rules-filter")
@@ -264,12 +267,15 @@ class MainLayout(Horizontal):
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         # Clear the Network Log unread badge when it becomes the active tab.
-        if event.tab and getattr(event.tab, "id", None) == "tab-netlog":
+        # event.pane is the TabPane (id "tab-netlog"); event.tab is its tab
+        # button, whose id is "--content-tab-tab-netlog".
+        pane_id = getattr(event.pane, "id", None)
+        if pane_id == "tab-netlog":
             try:
                 self.query_one(NetworkLog).mark_viewed()
             except Exception:
                 pass
-        if event.tab and getattr(event.tab, "id", None) == "tab-rules":
+        if pane_id == "tab-rules":
             self.sync_right_panes()
         # A sub-tab change should refresh the bottom contextual keybar.
         try:
@@ -288,6 +294,10 @@ class MainLayout(Horizontal):
     def sync_right_panes(self) -> None:
         row = self.selected()
         pid = row.profile.id if row else ""
+        try:
+            self.query_one(NetworkLog).set_project(pid)
+        except Exception:
+            pass
         try:
             self.query_one(NetworkRules).set_project(pid)
         except Exception:

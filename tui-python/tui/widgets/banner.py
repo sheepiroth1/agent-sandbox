@@ -52,14 +52,41 @@ class InlineBanner(Static):
         self.set_class(error, "-error")
         self._actions = {k: cb for k, _, cb in actions}
         self.owner = owner
-        from .form import actions_markup
-        hints = actions_markup([(k, label) for k, label, _ in actions])
-        self.update(message + (f"    {hints}" if hints else ""))
+        self._message = message
+        self._pairs = [(k, label) for k, label, _ in actions]
+        self._layout()
         self.add_class("-active")
         try:
             self.app._active_banner = self
         except Exception:
             pass
+
+    _message = ""
+    _pairs: list = []
+    _GAP = "    "
+
+    def _layout(self) -> None:
+        """The message, then its keys on the same line if they fit, else on
+        the next line(s), breaking only between entries."""
+        from rich.cells import cell_len
+        from rich.text import Text
+        from .form import actions_markup
+        hints = actions_markup(self._pairs)
+        if not hints:
+            self.update(self._message)
+            return
+        width = self.content_region.width
+        message_w = max((cell_len(ln) for ln in Text.from_markup(self._message).plain.split("\n")),
+                        default=0)
+        hints_w = cell_len(Text.from_markup(hints).plain)
+        if not width or message_w + len(self._GAP) + hints_w <= width:
+            self.update(self._message + self._GAP + hints)
+        else:
+            self.update(self._message + "\n" + actions_markup(self._pairs, width))
+
+    def on_resize(self, event) -> None:
+        if self.active:
+            self._layout()
 
     def hide(self) -> None:
         self.remove_class("-active")

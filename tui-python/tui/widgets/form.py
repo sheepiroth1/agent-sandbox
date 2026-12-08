@@ -59,15 +59,58 @@ FORM_CSS = f"""
 """
 
 
-def actions_markup(pairs) -> str:
+def actions_markup(pairs, width: int | None = None) -> str:
     """THE action-bar format (keybar, popup panels, message-line keys, notes,
     help): ``c: create • e: edit``. Contrast, highest first: key names (bold,
     the theme's `key` colour) > action text (normal) > the `•` (`sep`, close
-    to the background but visible)."""
+    to the background but visible).
+
+    ``width``: lay the entries out in lines of at most this many cells,
+    breaking only between entries, so a ``key: action`` is never split over
+    two lines (the line wrap would break at any space, e.g. ``r:`` / ``reset``).
+    A line ends without a trailing `•`. An entry wider than ``width`` gets a
+    line of its own."""
+    from rich.cells import cell_len
     from .. import theme
     key, sep = theme.c("key"), theme.c("sep")
-    return f"[{sep}]{ACTION_SEP}[/]".join(
-        f"[bold {key}]{escape(str(k))}[/]: {escape(str(v))}" for k, v in pairs)
+    sep_markup = f"[{sep}]{ACTION_SEP}[/]"
+    entries = [(f"[bold {key}]{escape(str(k))}[/]: {escape(str(v))}", cell_len(f"{k}: {v}"))
+               for k, v in pairs]
+    if not width or width <= 0:
+        return sep_markup.join(e for e, _ in entries)
+    lines, used = [[]], 0
+    for markup, n in entries:
+        add = n + (len(ACTION_SEP) if lines[-1] else 0)
+        if lines[-1] and used + add > width:
+            lines.append([])
+            used, add = 0, n
+        lines[-1].append(markup)
+        used += add
+    return "\n".join(sep_markup.join(line) for line in lines)
+
+
+class ActionBar(Static):
+    """A line of actions (``key: action • key: action``) that wraps only
+    between entries: it lays itself out again whenever its width changes."""
+
+    DEFAULT_CSS = "ActionBar { height: auto; }"
+
+    def __init__(self, *pairs: tuple[str, str], **kw) -> None:
+        super().__init__("", **kw)
+        self._pairs = tuple(pairs)
+
+    def on_mount(self) -> None:
+        self._reflow()
+
+    def on_resize(self, event) -> None:
+        self._reflow()
+
+    def _reflow(self) -> None:
+        self.update(actions_markup(self._pairs, self.content_region.width or None))
+
+    def set_pairs(self, *pairs: tuple[str, str]) -> None:
+        self._pairs = tuple(pairs)
+        self._reflow()
 
 
 def row(label: str, *fields, id: str | None = None) -> Horizontal:
@@ -208,23 +251,16 @@ class ErrorPanel(Static):
         self.show("")
 
 
-class ActionPanel(Static):
-    """The popup's keys, in the same `key:label  key:label` style as the main
-    keybar. Not esc (well known). ``nav=True`` (forms with several fields)
-    appends ``tab:next  shift+tab:prev``."""
+class ActionPanel(ActionBar):
+    """The popup's keys, in the same `key: label • key: label` style as the
+    main keybar (wrapping only between entries). Not esc (well known).
+    ``nav=True`` (forms with several fields) appends ``tab:next  shift+tab:prev``."""
 
     DEFAULT_CSS = "ActionPanel { height: auto; margin-top: 1; }"
     NAV = (("tab", "next"), ("shift+tab", "prev"))
 
     def __init__(self, *pairs: tuple[str, str], nav: bool = False, **kw) -> None:
-        super().__init__(self.fmt(pairs + (self.NAV if nav else ())), **kw)
-
-    @staticmethod
-    def fmt(pairs) -> str:
-        return actions_markup(pairs)
-
-    def set_pairs(self, *pairs: tuple[str, str]) -> None:
-        self.update(self.fmt(pairs))
+        super().__init__(*(pairs + (self.NAV if nav else ())), **kw)
 
 
 class PlainCheckbox(Checkbox):

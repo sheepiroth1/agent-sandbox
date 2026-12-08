@@ -18,6 +18,12 @@ source address, so the filter knows which sandbox asked. Per query:
 Same rules and nftables sets as the dnsmasq variant (address_check.SandboxPlan);
 the cost does not grow with the number of sandboxes. Set elements are added
 through libnftables (python3-nftables), about 0.03 ms each.
+
+Network log: each blocked query and each allowed A/AAAA answer is appended to
+the sandbox's dns-<sandbox-id>.log (read by netlog.py), one line each:
+  <unix ms> <qtype> <name> NXDOMAIN
+  <unix ms> <qtype> <name> ok <address>,<address>...
+The file is opened for every line, so renaming it (rotation) needs no signal.
 """
 from __future__ import annotations
 
@@ -27,6 +33,8 @@ import socket
 import socketserver
 import struct
 import threading
+import time
+from pathlib import Path
 
 import address_check as addr
 
@@ -98,7 +106,8 @@ def nxdomain(query: bytes, qend: int) -> bytes:
 class BuiltinFilter:
     name = "builtin"
 
-    def __init__(self, *, listen4, listen6, has_ipv6, port=BUILTIN_PORT):
+    def __init__(self, *, listen4, listen6, has_ipv6, log_dir=None, port=BUILTIN_PORT):
+        self.log_dir = Path(log_dir) if log_dir else None
         self.listen4 = listen4
         self.listen6 = listen6 if has_ipv6 else None
         self.port = port
@@ -149,6 +158,19 @@ class BuiltinFilter:
             if rc != 0:
                 log.warning("built-in DNS filter: %s failed: %s", cmd, err.strip())
 
+    def _log(self, plan, qtype, qname, result):
+        """One network-log line (see the module docstring). Never raises."""
+        if self.log_dir is None:
+            return
+        kind = {QTYPE_A: "A", QTYPE_AAAA: "AAAA"}.get(qtype, f"TYPE{qtype}")
+        line = f"{int(time.time() * 1000)} {kind} {qname or '.'} {result}\n"
+        try:
+            # O_APPEND: lines from several threads never interleave.
+            with open(self.log_dir / f"dns-{plan.sandbox_id}.log", "a") as fh:
+                fh.write(line)
+        except OSError:
+            pass
+
     def handle(self, query: bytes, source: str) -> bytes | None:
         with self.lock:
             plan = self.by_source.get(source)
@@ -156,7 +178,10 @@ class BuiltinFilter:
             qname, qtype, qend = parse_question(query)
         except (ValueError, IndexError, UnicodeDecodeError):
             return None                                   # malformed: drop
-        if plan is None or not plan.resolves(qname):
+        if plan is None:
+            return nxdomain(query, qend)
+        if not plan.resolves(qname):
+            self._log(plan, qtype, qname, "NXDOMAIN")
             return nxdomain(query, qend)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as up:
@@ -167,11 +192,16 @@ class BuiltinFilter:
             return None                                   # the client retries
         if qtype in (QTYPE_A, QTYPE_AAAA):
             group = plan.group_for(qname)
+            try:
+                addresses = answer_addresses(reply)
+            except (IndexError, struct.error, ValueError):
+                if group:
+                    return None       # cannot learn the addresses: no answer
+                addresses = []
             if group:
-                try:
-                    self._learn(plan, group, answer_addresses(reply))
-                except (IndexError, struct.error, ValueError):
-                    return None
+                self._learn(plan, group, addresses)
+            if addresses:
+                self._log(plan, qtype, qname, "ok " + ",".join(addresses))
         return reply
 
     # ── sockets ──

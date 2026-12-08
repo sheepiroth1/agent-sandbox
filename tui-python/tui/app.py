@@ -56,9 +56,9 @@ class AgentSandboxApp(App):
        grow to all rows and clip the bottom with no scroll). */
     #rules-table, #mounts-table, #persist-table, #gr-table, #bi-table { height: 1fr; }
     /* Bottom: the message line (errors / warnings, hidden when empty) above
-       the 2-line keybar. */
+       the keybar (2 lines; more on a narrow terminal). */
     #bottom { dock: bottom; height: auto; }
-    #bottom KeyBar { dock: none; height: 2; }
+    #bottom KeyBar { dock: none; height: auto; }
     /* Toasts (confirmations only): lower-centre, above the bottom area. */
     ToastRack { align: center bottom; margin-bottom: 3; }
     ToastHolder { align-horizontal: center; }
@@ -266,8 +266,9 @@ class AgentSandboxApp(App):
             kb.set_left(f"c:create  e:edit  d:delete  space:expand  {a}  s:sort")
         elif in_right and right_active == "tab-persist":
             kb.set_left("a:add suggestion  c:create  d:delete")
-        elif in_right and right_active == "tab-mounts":
-            kb.set_left("/:filter")
+        # `/` (search) is global (second line) and applies to the active tab.
+        elif in_right and right_active == "tab-netlog":
+            kb.set_left("s:sort")
         elif in_right:
             kb.set_left("")
         else:

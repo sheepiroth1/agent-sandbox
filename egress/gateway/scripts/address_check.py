@@ -27,6 +27,10 @@ from dataclasses import dataclass, field
 
 TABLE = "egress_gateway"
 DNS_UPSTREAM_PORT = 5300          # sing-box's DNS inbound on 127.0.0.1
+# Dropped new connections are sent to this NFLOG group (ulogd2 writes them to
+# nft-drops.json for the network log), at most DROP_LOG_RATE per sandbox.
+NFLOG_GROUP = 1
+DROP_LOG_RATE = "50/second burst 100 packets"
 
 
 def group_id(ports) -> str:
@@ -233,6 +237,10 @@ def sandbox_script(plan: SandboxPlan, previous: SandboxPlan | None, *, has_ipv6,
             fam = "ip" if v == "4" else "ip6"
             out.append(f"add rule {t} {chain} {fam} daddr @{plan.ip_set(g, v)} "
                        f"th dport {nft_ports(ports)} accept")
+    # Network log: record the drop (prefix "D <sandbox id> "), then drop.
+    out.append(f"add rule {t} {chain} meta l4proto {{ tcp, udp }} ct state new "
+               f"limit rate {DROP_LOG_RATE} "
+               f"log group {NFLOG_GROUP} prefix \"D {plan.sandbox_id} \"")
     out.append(f"add rule {t} {chain} drop")
 
     # Sets no longer used by this sandbox.
