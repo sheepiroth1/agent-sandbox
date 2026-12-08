@@ -18,9 +18,9 @@ try:
     hosts = open("/etc/hosts").read()
 except OSError:
     hosts = ""
-_record("/etc/hosts holds no host names besides loopback", True,
+_record("/etc/hosts holds no host names besides loopback and its own", True,
         all(n not in hosts for n in (NAME, "host.docker.internal", "host.containers.internal")),
-        "loopback only")
+        "loopback + own hostname only")
 
 try:
     host_ip = socket.gethostbyname(NAME)

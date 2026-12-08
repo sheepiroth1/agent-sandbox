@@ -174,8 +174,8 @@ Before you start a sandbox, build the images (see "Build"). The TUI can start wi
 
 The Network Log tab shows what the sandboxes of the selected sandbox's project connected to, and whether the gateway allowed or blocked it. See "Network log" below.
 
-- One row for each host, port and status, with the number of hits and the time of the latest one.
-- The port is `-` when the name was blocked at DNS: the client never connected.
+- One row for each host, port, protocol (`tcp` or `udp`) and status, with the number of hits and the time of the latest one.
+- The port and protocol are `-` when the name was blocked at DNS: the client never connected.
 - `blocked (name)`: the address is allowed, but the name in the connection (TLS, HTTP or QUIC) is not.
 - The tab label counts the new entries since you last looked at the tab, for example `Network Log (7)`.
 - Press `s` to sort. `/` (search) shows only the hosts that contain the text.
@@ -367,7 +367,7 @@ To permit a port on the container host, add a line, for example `@container-host
 
 The gateway finds both addresses when it starts. `@container-host` is detected on any host where pasta is present (WSL or plain Linux — it is the box running podman). `@wsl-host` is detected only under WSL (the WSL default gateway); on plain Linux it is unavailable unless set explicitly. In WSL2 NAT mode, the address of the WSL host (Windows) can change after a restart of WSL or Windows. After a restart, stop and start the gateway. To set fixed values, use `WSL_HOST_IP`, `WSL_HOST_NAME` and `CONTAINER_HOST_IP` in `settings.conf`.
 
-The sandbox container starts without a podman-written `/etc/hosts` file (`--no-hosts`). The gateway is the only source of names.
+The sandbox container starts without a podman-written `/etc/hosts` file (`--no-hosts`). Its `/etc/hosts` holds only `localhost` and the sandbox's own hostname (the container id, as 127.0.1.1). The gateway is the only source of all other names.
 
 If a service rejects requests with HTTP 403 for an unknown host name, add the name to the allowed host names of that service.
 

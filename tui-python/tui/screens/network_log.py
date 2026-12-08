@@ -2,9 +2,10 @@
 
 Reads the gateway's network log (controllers/logs.py, netlog.db). The log is
 per project: every sandbox of the project shows here, whichever row is
-selected (tui-design/ui_network_log.md). One row per (host, port, status):
-the latest time, the host (name, or IP when no name is known), the port (`-`:
-blocked at DNS, the client never connected), the hits and the status.
+selected (tui-design/ui_network_log.md). One row per (host, port, protocol,
+status): the latest time, the host (name, or IP when no name is known), the
+port and protocol (tcp / udp; both `-` when blocked at DNS: the client never
+connected), the hits and the status.
 
 The tab label counts the events that arrived since the tab was last viewed
 for the project (`Network Log (7)`, at most `99+`); viewing the tab clears it.
@@ -25,7 +26,7 @@ from ..sorting import SortEngine, SortKey, apply_header_labels
 from ..textutil import wrap_cell
 from ..widgets.navigable_table import NavigableDataTable
 
-COLS = ["DATE", "HOST", "PORT", "HITS", "STATUS"]
+COLS = ["DATE", "HOST", "PORT", "PROTO", "HITS", "STATUS"]
 REFRESH_SECONDS = 2.0
 _STATUS_COLOR = {"allowed": "success", "blocked": "error", "blocked_name": "error"}
 
@@ -39,7 +40,7 @@ def _count(n: int) -> str:
 
 
 def _entry_key(e: lc.LogEntry) -> tuple:
-    return (e.host, e.port, e.status)
+    return (e.host, e.port, e.proto, e.status)
 
 
 class NetworkLog(NavigableDataTable):
@@ -52,6 +53,7 @@ class NetworkLog(NavigableDataTable):
         ("DATE", "fixed", 11),
         ("HOST", "dynamic", 28, 1),
         ("PORT", "fixed", 5),
+        ("PROTO", "fixed", 5),
         ("HITS", "fixed", 4),
         ("STATUS", "fixed", 14),
     ]
@@ -70,9 +72,10 @@ class NetworkLog(NavigableDataTable):
             "DATE": lambda e: e.last,
             "HOST": lambda e: e.host.lower(),
             "PORT": lambda e: -1 if e.port is None else e.port,
+            "PROTO": lambda e: e.proto or "",
             "HITS": lambda e: e.hits,
             "STATUS": lambda e: e.status,
-        }, keys=[SortKey("DATE", True), SortKey("HOST"), SortKey("PORT"),
+        }, keys=[SortKey("DATE", True), SortKey("HOST"), SortKey("PORT"), SortKey("PROTO"),
                  SortKey("HITS"), SortKey("STATUS")])
 
     def on_mount(self) -> None:
@@ -216,6 +219,7 @@ class NetworkLog(NavigableDataTable):
             self.add_row(time.strftime("%m-%d %H:%M", time.localtime(e.last / 1000)),
                          escape(host),
                          "-" if e.port is None else str(e.port),
+                         e.proto or "-",
                          _count(e.hits),
                          f"[{color}]{escape(e.status_label)}[/]",
                          height=host.count("\n") + 1)

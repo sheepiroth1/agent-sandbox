@@ -23,7 +23,7 @@ the checklist. architecture.md not yet updated.
 
 ## What the Network Log needs
 
-One row per (host, port, status), for the selected project: time (latest),
+One row per (host, port, protocol, status), for the selected project: time (latest),
 host (domain or IP), port, hits (count), status (allowed / blocked /
 blocked (name)).
 
@@ -179,8 +179,8 @@ CREATE TABLE positions (file TEXT PRIMARY KEY, inode INTEGER, offset INTEGER);
 TUI query for the table:
 
 ```sql
-SELECT host, port, status, COUNT(*) AS hits, MAX(ts) AS last
-FROM events WHERE project = ? GROUP BY host, port, status ORDER BY last DESC;
+SELECT host, port, proto, status, COUNT(*) AS hits, MAX(ts) AS last
+FROM events WHERE project = ? GROUP BY host, port, proto, status ORDER BY last DESC;
 ```
 
 The "new" badge: `SELECT COUNT(*) FROM events WHERE project = ? AND ts > ?`

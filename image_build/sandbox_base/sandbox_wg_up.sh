@@ -44,9 +44,14 @@ if [[ ! -s /etc/resolv.conf ]]; then
 fi
 
 # The container runs with --no-hosts, so the image has no /etc/hosts. Provide only
-# the loopback names; every other name (host.docker.internal included) comes from
-# the gateway's DNS, so the sandbox has a single source of name resolution.
-cat > /etc/hosts <<'EOF'
+# the loopback names and the container's own hostname; every other name
+# (host.docker.internal included) comes from the gateway's DNS, so the sandbox
+# has a single source of name resolution. The own hostname (the container id)
+# maps to 127.0.1.1 (the Debian convention): tools that look it up (smbclient,
+# sudo, hostname -f) get an answer locally instead of a blocked DNS lookup.
+SANDBOX_HOSTNAME="$(cat /proc/sys/kernel/hostname)"
+cat > /etc/hosts <<EOF
 127.0.0.1	localhost
+127.0.1.1	${SANDBOX_HOSTNAME}
 ::1	localhost ip6-localhost ip6-loopback
 EOF

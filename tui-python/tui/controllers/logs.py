@@ -29,6 +29,7 @@ class LogEntry:
     last: int            # unix ms of the latest event
     host: str
     port: int | None     # None: blocked at DNS (the client never connected)
+    proto: str | None    # tcp | udp; None: blocked at DNS
     hits: int
     status: str          # allowed | blocked | blocked_name
 
@@ -48,15 +49,15 @@ def _connect():
 
 
 def entries(project: str) -> list[LogEntry] | None:
-    """One entry per (host, port, status) of `project`, newest first. None when
-    there is no network log yet (gateway never started with it)."""
+    """One entry per (host, port, protocol, status) of `project`, newest first.
+    None when there is no network log yet (gateway never started with it)."""
     db = _connect()
     if db is None:
         return None
     try:
         rows = db.execute(
-            "SELECT MAX(ts), host, port, COUNT(*), status FROM events WHERE project = ? "
-            "GROUP BY host, port, status ORDER BY MAX(ts) DESC", (project,)).fetchall()
+            "SELECT MAX(ts), host, port, proto, COUNT(*), status FROM events WHERE project = ? "
+            "GROUP BY host, port, proto, status ORDER BY MAX(ts) DESC", (project,)).fetchall()
     except sqlite3.Error:
         return None
     finally:

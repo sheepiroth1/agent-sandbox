@@ -10,7 +10,7 @@
 > As implemented (TUI conventions over the mockup below): column headers are
 > upper case with the TUI's sort markers (`DATE ▼1`), `s` opens the sort
 > popup like the other tables, and the global `/` (search) filters it by host.
-> Hits above 99 show `99+`. The last-viewed time per project is kept in
+> A PROTO column (tcp / udp) follows PORT. Hits above 99 show `99+`. The last-viewed time per project is kept in
 > `~/.config/agent-sandbox/settings.json` (`netlog_viewed`).
 
 The live egress log for the **selected sandbox's project** (right tab under
@@ -28,7 +28,7 @@ Changes from the per-sandbox design:
 
 `[!COMMENT]` applied:
 - one line per entry (not the grouped sbx style).
-- no `Proto` column.
+- ~~no `Proto` column~~ — changed: a `PROTO` column (`tcp` / `udp`) after PORT; TCP and UDP to the same host and port are separate rows. No ICMP (sandboxes cannot send it). No higher-level protocol (that would need a protocol reader).
 - **port is its own column**.
 - both **IP and Domain** hosts in the Host column.
 - columns are **sortable** (click header; sort marker `^`/`v`).

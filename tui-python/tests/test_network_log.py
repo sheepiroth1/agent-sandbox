@@ -23,9 +23,10 @@ def plain(cell) -> str:
     return re.sub(r"\[/?[^\]]*\]", "", str(cell))
 
 
-def add(db, ts, project, host, port, status):
+def add(db, ts, project, host, port, status, proto="tcp"):
     db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-               (ts, project, host, None if port is None else "192.0.2.1", port, "tcp",
+               (ts, project, host, None if port is None else "192.0.2.1", port,
+                None if port is None else proto,
                 status, "test"))
 
 
@@ -73,20 +74,20 @@ async def run(t: Checker) -> None:
         await pilot.pause(0.3)
         rows = [[plain(c) for c in nl.get_row_at(i)] for i in range(nl.row_count)]
         hosts = [r[1] for r in rows]
-        t.check("one row per (host, port, status), newest first",
+        t.check("one row per (host, port, protocol, status), newest first",
                 hosts == ["ports.example.org", "evil.example.net", "blocked.test", "api.example.com"],
                 hosts)
         t.check("other project's events not shown", "other-project.example" not in hosts)
         by_host = {r[1]: r for r in rows}
-        t.check("port '-' for a host blocked at DNS", by_host["blocked.test"][2] == "-",
+        t.check("port and protocol - for a host blocked at DNS", by_host["blocked.test"][2:4] == ["-", "-"],
                 by_host["blocked.test"])
         t.check("hits counted, 99+ above 99",
-                by_host["api.example.com"][3] == "21" and by_host["ports.example.org"][3] == "99+",
-                (by_host["api.example.com"][3], by_host["ports.example.org"][3]))
-        t.check("status labels", [by_host[h][4] for h in ("api.example.com", "blocked.test",
+                by_host["api.example.com"][4] == "21" and by_host["ports.example.org"][4] == "99+",
+                (by_host["api.example.com"][4], by_host["ports.example.org"][4]))
+        t.check("status labels", [by_host[h][5] for h in ("api.example.com", "blocked.test",
                                                           "evil.example.net")]
                 == ["allowed", "blocked", "blocked (name)"])
-        raw = {plain(nl.get_row_at(i)[1]): str(nl.get_row_at(i)[4]) for i in range(nl.row_count)}
+        raw = {plain(nl.get_row_at(i)[1]): str(nl.get_row_at(i)[5]) for i in range(nl.row_count)}
         t.check("allowed green, blocked red",
                 theme.c("success") in raw["api.example.com"]
                 and theme.c("error") in raw["blocked.test"]
@@ -143,6 +144,18 @@ async def run(t: Checker) -> None:
         t.check("tally shows what was new at the view",
                 "105 new" in plain(app.query_one("#nl-tally").render()),
                 plain(app.query_one("#nl-tally").render()))
+
+        # ---- protocol: TCP and UDP to the same host and port are two rows ----
+        ts = int(time.time() * 1000) + 5000
+        add(db, ts, P, "dns.example.com", 53, "allowed", proto="tcp")
+        add(db, ts + 1, P, "dns.example.com", 53, "allowed", proto="udp")
+        add(db, ts + 2, P, "dns.example.com", 53, "allowed", proto="udp")
+        db.commit()
+        nl.refresh_log()
+        await pilot.pause(0.2)
+        got = sorted((plain(nl.get_row_at(i)[3]), plain(nl.get_row_at(i)[4]))
+                     for i in range(nl.row_count) if plain(nl.get_row_at(i)[1]) == "dns.example.com")
+        t.check("PROTO column: tcp and udp rows apart", got == [("tcp", "1"), ("udp", "2")], got)
 
         # ---- keybar ----
         nl.focus()
