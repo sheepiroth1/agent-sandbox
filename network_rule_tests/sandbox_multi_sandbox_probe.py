@@ -37,21 +37,23 @@ for peer in peers:
         detail = "connected"
     _record(f"reach the other sandbox at {peer}", False, reached, detail)
 
-# Sessions are /opt/pi-agent/sessions (Pi's agent folder, PI_CODING_AGENT_DIR),
-# from this project's <project_mounts>/<project-id>/<harness>/sessions.
-# Pi keeps a --<cwd>-- subfolder per working folder, so only this project's
-# working folder can appear there; other projects' state folders never do.
+# Sessions are /opt/pi/sessions (the pi config folder, PI_CODING_AGENT_DIR):
+# an overlay with this project's own layer on top
+# (<project_mounts>/<project-id>/<harness>/config/), so the folder exists once
+# pi has written a session. Pi keeps a --<cwd>-- subfolder per working folder,
+# so only this project's working folder can appear there; other projects'
+# state folders never do.
 home = Path(os.environ.get("HOME", ""))
-agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR", "/opt/pi-agent"))
-sessions_dir = agent_dir / "sessions"
+config_dir = Path(os.environ.get("PI_CODING_AGENT_DIR", "/opt/pi"))
+sessions_dir = config_dir / "sessions"
 sessions = sorted(p.name for p in sessions_dir.iterdir()) if sessions_dir.is_dir() else []
 own_cwd = "--" + str(Path.cwd()).lstrip("/").replace("/", "-") + "--"
-_record(f"{sessions_dir} holds only this project's sessions", True,
-        sessions_dir.is_dir() and all(s == own_cwd for s in sessions),
+_record(f"{sessions_dir} holds only this project's sessions (or none yet)", True,
+        all(s == own_cwd for s in sessions),
         ", ".join(sessions) or "empty")
 _record("no other project's state folder is mounted", False,
         any(p.name.startswith("--") and p.name.endswith("--") and p.name != own_cwd
-            for d in (home, home / ".pi", agent_dir) if d.is_dir() for p in d.iterdir()),
+            for d in (home, home / ".pi", config_dir) if d.is_dir() for p in d.iterdir()),
         "")
 
 # HOME is per project: this sandbox sees its own marker, and the other sandbox's

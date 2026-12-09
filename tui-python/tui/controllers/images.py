@@ -92,7 +92,7 @@ def tree_order(rows: list[ImageRow]) -> list[tuple[ImageRow, int]]:
 
         sandbox-base:latest              0
           <harness>:latest               1   (FROM sandbox-base)
-            <harness>/<project>:<tag>    2   (FROM ${AGENT_IMAGE} = harness)
+            <harness>/<project>:<tag>    2   (FROM ${HARNESS_IMAGE} = harness)
         egress-gateway:latest            0   (independent: FROM debian)
 
     Anything that doesn't fit the layering is listed afterwards at depth 0."""

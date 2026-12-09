@@ -1,4 +1,4 @@
-# Pi harness: sandbox-base + Node and the Pi coding agent.
+# pi harness: sandbox-base + Node and the pi coding agent.
 FROM localhost/sandbox-base:latest
 
 # Node 24 (copied from the official image so no extra apt repository is needed).
@@ -14,33 +14,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 
-# Pi's agent folder is /opt/pi-agent (in the image, not HOME: HOME is a runtime
-# mount and would hide it). The same ENV applies when the container runs.
-ENV PI_CODING_AGENT_DIR=/opt/pi-agent
+# pi's config folder: /opt/<harness>, like every harness. At run time the start
+# script mounts it as an overlay: what this image puts there at the bottom, the
+# global config pi/config/ on top (a JSON file in both, e.g. settings.json, is
+# merged), and the project's own changes on top of that, kept per project.
+ENV PI_CODING_AGENT_DIR=/opt/pi
 
-# Extensions every project gets. Pi writes them to /opt/pi-agent/npm (or git)
-# and adds them to "packages" in /opt/pi-agent/settings.json. A project adds
-# its own in project_layer/<project-id>/Containerfile.
+# Extensions every project gets: pi writes them to /opt/pi/npm (or git) and
+# lists them in "packages" of /opt/pi/settings.json. A project adds its own in
+# project_layer/<project-id>/Containerfile the same way. Then remove the
+# install leftovers (pi recreates what it needs at run time).
 RUN pi install npm:@juicesharp/rpiv-ask-user-question \
  && pi install npm:pi-web-access \
  && pi install npm:pi-lens \
- && pi install git:github.com/sheepiroth1/pi-subagent
+ && pi install git:github.com/sheepiroth1/pi-subagent \
+ && find /opt/pi -mindepth 1 -maxdepth 1 ! -name npm ! -name git ! -name settings.json -exec rm -rf {} + \
+ && rm -rf /root/.npm
 
-# Set the user-level (global) settings.json: merge host preferences
-# (pi/agent/settings.json, passed by build_sandbox_image.py as the
-# "host-settings" build context) into the image's, keeping "packages" from the
-# installs above. Per-project overrides (~/<project>/.pi/settings.json, mounted
-# at run time from project_mounts/<id>/<harness>/.pi) apply on top at runtime.
-COPY --from=host-settings settings.json /tmp/host-settings.json
-COPY scripts/merge-settings.js /tmp/merge-settings.js
-RUN node /tmp/merge-settings.js && rm /tmp/merge-settings.js /tmp/host-settings.json
+# This layer's startup scripts (100-199; none yet), checked.
+COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+RUN sandbox-startup-check harness
 
-# Finalize /opt/pi-agent: remove install leftovers, root-own the config and
-# extensions, make the folder writable (sticky) for runtime state. Runtime
-# writes there are lost at exit unless listed in pi/persist.conf.
-COPY scripts/finalize_agent.sh /tmp/finalize_agent.sh
-RUN sh /tmp/finalize_agent.sh && rm /tmp/finalize_agent.sh
-
-# Build-time stamp, created last. At exit the entrypoint lists what is newer
-# than it in /opt/pi-agent (what was written there and is lost).
-RUN touch /opt/pi-agent/.built
+CMD ["pi"]

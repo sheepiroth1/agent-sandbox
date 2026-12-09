@@ -1,6 +1,6 @@
 # Agent Sandbox
 
-This stack runs AI agents (Pi) in sandboxed containers. An egress gateway controls all network traffic.
+This stack runs AI coding harnesses (pi, Claude Code, Codex) in sandboxed containers. An egress gateway controls all network traffic.
 
 By default, the sandbox container has no internet access. The egress gateway must run to give the sandbox filtered network connectivity. You set the rules with allowlist files.
 
@@ -53,8 +53,8 @@ The sandbox images are built in layers:
 
 | Image | Folder | Contents |
 |---|---|---|
-| `localhost/sandbox-base` | `image_build/sandbox_base/` | Debian slim and the network tools (boringtun, WireGuard tools, `sandbox_wg_up`). Shared by every harness. |
-| `localhost/<harness>` | `image_build/harness_layer/<harness>/` | One per harness, `FROM localhost/sandbox-base`. `pi/` adds Node, Pi, the development tools, the Pi extensions and `pi/agent/settings.json` (in `/opt/pi-agent`). |
+| `localhost/sandbox-base` | `image_build/sandbox_base/` | Debian slim, the network tools (boringtun, WireGuard tools, `sandbox_wg_up`) and the entrypoint with its startup scripts (see "Startup scripts"). Shared by every harness. |
+| `localhost/<harness>` | `image_build/harness_layer/<harness>/` | One per harness, `FROM localhost/sandbox-base`. `pi/` adds Node, pi, the development tools and the pi extensions (in `/opt/pi`). |
 | `localhost/<harness>/<project>-<3 hex>` | `image_build/project_layer/<project-id>/` | Optional, per project. Built with `build_sandbox_image.py --harness <harness> --project <project>` (see "How to add system packages to one project"). |
 
 ```bash
@@ -119,16 +119,57 @@ The script creates an isolated network for this sandbox (`sandbox-net-<sandbox-i
 
 Each sandbox runs on its own isolated network. The gateway joins all sandbox networks. Sandboxes cannot reach each other.
 
-### How to pass arguments to Pi
+### Harnesses: pi, Claude Code, Codex
 
-Use the `--exec` option. Put the full command in quotes. The command must start with `pi`.
+`--harness` selects the harness. Each harness is a folder in `image_build/harness_layer/` with a Containerfile; build its image first (`build_sandbox_image.py --harness <name>`).
+
+| Harness | Command | Config folder in the sandbox | Env var (set in the image) | Global config | Login |
+|---|---|---|---|---|---|
+| `pi` | `pi` (pi coding agent) | `/opt/pi` | `PI_CODING_AGENT_DIR` | `pi/config/` | per project: `/login` in the sandbox |
+| `claude` | `claude` (Claude Code) | `/opt/claude` | `CLAUDE_CONFIG_DIR` | `claude/config/` | per project: `/login` in the sandbox, or `ANTHROPIC_API_KEY` in `claude/secrets.env` |
+| `codex` | `codex` (OpenAI Codex) | `/opt/codex` | `CODEX_HOME` | `codex/config/` | per project: `codex login --device-auth` in the sandbox, or `OPENAI_API_KEY` in `codex/secrets.env` |
+
+- The project is at `/work/<project folder name>` (the working folder). HOME is the project's own folder `project_mounts/<project-id>/home/`, shared by all harnesses. The config folder is not in HOME.
+- Global config for every project goes in `<harness>/config/` (for example `claude/config/settings.json` or `CLAUDE.md`, `codex/config/config.toml` or `AGENTS.md`). The sandbox never changes it.
+- The config folder is the global config with the project's own layer on top. What the harness or you change in it (login, sessions, `claude mcp add`, `codex mcp add`, `pi install`, settings) is kept in `project_mounts/<project-id>/<harness>/config/` and applies only to that project. See "Per-project config changes".
+- Project config is the project's own `.pi`, `.claude` or `.codex` in the project folder, used as it is. The harness merges the global and the project config itself.
+- The global allowlist already allows their APIs (`api.anthropic.com`, `*.openai.com`).
+
+#### How to add a harness
+
+Add a folder `image_build/harness_layer/<name>/` with a Containerfile and an empty `startup_scripts.d/root/` and `startup_scripts.d/user/` (each with a `.gitkeep`). Nothing else names a harness. The Containerfile is a plain one:
+
+```dockerfile
+FROM localhost/sandbox-base:latest
+
+# Install the harness (and what it needs, e.g. Node).
+RUN npm install -g <package>
+
+# Its config folder: /opt/<name>, set with the harness's own env var.
+ENV <NAME>_CONFIG_DIR=/opt/<name>
+
+# This layer's startup scripts (100-199), checked.
+COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+RUN sandbox-startup-check harness
+
+CMD ["<name>"]
+```
+
+- The config folder is always `/opt/<name>`, where `<name>` is the folder name. The start script mounts it as an overlay (see "What a sandbox container can write").
+- `CMD` is the command the sandbox runs. `--exec` replaces it.
+- If the image puts files in `/opt/<name>` (like pi's extensions), they become the bottom of the config folder, under the global config.
+
+### How to pass arguments to the harness
+
+Use the `--exec` option. Put the full command in quotes, starting with the harness's command.
 
 ```bash
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --exec "pi --resume"
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --exec "pi -p 'explain this project'"
+~/agent-sandbox/agent_sandbox_start.py --harness claude --exec "claude --continue"
 ```
 
-`--exec` can also run other commands in the sandbox container, for example the network tests. The command has the same limits as Pi: the same network rules and the same read-only files. Pi uses the sessions of the project for each command, because the project's sessions are mounted at `/opt/pi-agent/sessions`.
+`--exec` can also run other commands in the sandbox container, for example the network tests. The command has the same limits as the harness: the same network rules, the same mounts and the same startup scripts. Each command uses the sessions of the project, because `/opt/<harness>` is the project's config folder.
 
 ### Start the TUI
 
@@ -198,7 +239,7 @@ The TUI uses the podman API of your user. If no podman service runs, the TUI sta
 
 ### How to add an extension
 
-Extensions are installed in the images, not on the host. Pi's agent folder in the container is `/opt/pi-agent` (`PI_CODING_AGENT_DIR`). The images install the extensions there.
+Extensions for every project are installed in the images, not on the host. Pi's config folder in the container is `/opt/pi` (`PI_CODING_AGENT_DIR`). `pi install` in a Containerfile writes the extension to `/opt/pi/npm` (or `git`) and lists it in `packages` of `/opt/pi/settings.json`.
 
 1. Add the install command, with `RUN ` in front, to one of the two Containerfiles:
    - `image_build/harness_layer/pi/Containerfile`: every project gets it.
@@ -215,87 +256,91 @@ Extensions are installed in the images, not on the host. Pi's agent folder in th
 
 The build runs on the host network, without the egress gateway.
 
-### How to change the Pi settings
+`pi install` also works in a sandbox container. The extension is kept in the project's config layer and applies only to that project (see "Per-project config changes").
 
-The Pi configuration on the host is in `~/agent-sandbox/pi/agent/`. It holds `settings.json`, `models.json`, `auth.json` and other files such as `APPEND_SYSTEM.md` and `web-search.json`.
+### How to change the harness settings
 
-- `settings.json` (model, theme, thinking levels, ...) is copied into the image when it is built. After you change it, build again (`build_sandbox_image.py --harness pi`, with `--project` for a project image). Only the settings step and the project layer run again. `settings.json` must not have `packages`: the build and the start script stop with an error if it has. The image's `packages` come from the `pi install` lines.
-- The other files are mounted at `/opt/pi-agent/<name>` when the container starts. A change applies to the next container. No build is needed.
+The global config of a harness is in `~/agent-sandbox/<harness>/config/`. For pi it holds `settings.json`, `models.json` and other files such as `APPEND_SYSTEM.md` and `web-search.json`.
 
-A sandbox container cannot change the extensions or the settings. `settings.json`, `npm/` and `git/` in `/opt/pi-agent` belong to root, and the other files are mounted read-only. Do not use the Pi settings screens for global settings in a sandbox container. They fail because the global settings are read-only. Project-level settings and `/trust` work there (see below).
+- The files are in `/opt/<harness>/<name>` when the container starts. A change applies to the next container. No build is needed.
+- The image is not built from these files. For pi, the image's `/opt/pi` (extensions, `settings.json` with their `packages`) is the bottom of the config folder and `pi/config/` goes on top. A JSON file in both (`settings.json`) is merged: objects key by key, lists joined (so the image's `packages` and yours are both kept), your value wins for anything else.
 
-### Project-level Pi settings
+Settings changed in a sandbox container (the settings screens, `pi install`, `mcp add`) go into the project's config layer, not into `<harness>/config/`. They apply only to that project.
 
-HOME in the container is your own `$HOME` path (for example `/home/user`), the project is `~/<project folder name>` (the working folder), the global config is `/opt/pi-agent`, and the project config is `~/<project>/.pi`.
+### Project-level settings
 
-Each project has its own Pi config in `project_mounts/<project-id>/pi/.pi/`. The container sees it as `~/<project>/.pi`, read-write. Change it in a sandbox container (`pi config`, or a shell with `--exec bash`) or edit the files on the host. The changes persist and apply only to that project. Nothing is written to the project folder.
+HOME in the container is your own `$HOME` path (for example `/home/user`), the project is `/work/<project folder name>` (the working folder) and the config folder is `/opt/<harness>`.
 
-Project trust is also per project: `project_mounts/<project-id>/pi/trust.json`, seen as `/opt/pi-agent/trust.json`. Whether you trust or decline a project in Pi, the answer is kept for every later container of that project, and no other project sees it.
+The project config is the project's own `.pi`, `.claude` or `.codex` in the project folder, at `/work/<project>/.pi` (and so on). It is used as it is: no copy, no extra mount. A change made in the sandbox is a change of the project folder.
 
-If the project folder has its own `.pi` (for example from running Pi on the host), the container does not see it. The start script prints a NOTE when it hides one.
+Project trust and the other state of the harness are in the config folder, so they are per project: for pi, `/opt/pi/trust.json` is kept in `project_mounts/<project-id>/pi/config/trust.json`.
 
 ### What a sandbox container can write
 
 | Path in the container | Host location | Access |
 |---|---|---|
-| `~` (your `$HOME` path) | `project_mounts/<project>/home` | read-write (HOME of this project only: extension caches, npm cache, shell history) |
-| `~/<project>` (working folder) | the project folder | read-write |
-| `~/<project>/.pi` | `project_mounts/<project>/pi/.pi` | read-write (project-level Pi config; the project's own `.pi` is hidden) |
-| `/opt/pi-agent/<entry>` for each file and folder in `pi/agent/`, except the ones below | `pi/agent/<entry>` | read-only (`models.json`, `APPEND_SYSTEM.md`, `web-search.json`, ...) |
-| `/opt/pi-agent/auth.json` | `pi/agent/auth.json` | read-write (for the OAuth refresh) |
-| `/opt/pi-agent/sessions` | `project_mounts/<project>/pi/sessions` | read-write (the sessions of this project only) |
-| `/opt/pi-agent/trust.json` | `project_mounts/<project>/pi/trust.json` | read-write (project trust of this project only) |
-| `/opt/pi-agent/settings.json`, `npm/`, `git/` | in the image | read-only (owned by root) |
-| `/opt/pi-agent/<entry>` listed in `persist.conf` | link to `/harness-store/<store-name>`, in `project_mounts/<project>/pi` | read-write, kept for this project |
-| rest of `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | none | read-write, lost when the container stops |
+| `~` (your `$HOME` path) | `project_mounts/<project-id>/home` | read-write (HOME of this project, shared by its harnesses: caches, npm cache, shell history) |
+| `/work/<project>` (working folder) | the project folder | read-write (with its own `.pi`, `.claude`, `.codex`) |
+| `/opt/<harness>` | overlay: the global config (read-only) with `project_mounts/<project-id>/<harness>/config` on top | read-write; every change is kept in the project's layer |
 
-The read-only list is not fixed. The start script mounts each file and folder that is in `pi/agent/` when the container starts, except `settings.json`, `npm`, `git`, `tmp`, `bin` and `models-store.json`. For example, if you add `skills/`, `prompts/` or `AGENTS.md`, the next sandbox container gets them read-only. The list of exceptions is `AGENT_DIR_NOT_READ_ONLY` in `agent_sandbox_start.py`.
+The global config under the overlay is `<harness>/config/` itself. When the image has files in `/opt/<harness>` (pi), it is a cached folder in `<harness>/.cache/`: the image's files (hard links) with `<harness>/config/` on top, built once per image and global content. The start script removes the cached folders no container uses.
 
-### How to keep extension state (persist)
+- A change in `<harness>/config/` shows in every project at the next start, unless the project changed the same file. The project then keeps its own copy, which no longer follows the global file.
+- Each run gets its own overlay work folder, `project_mounts/<project-id>/<harness>/.work/<run>/`, removed after the run. It holds no data and is not visible in the container.
 
-What Pi and the extensions write in `/opt/pi-agent` (caches, state) is lost when the container stops. When the container stops, the start script lists what was lost:
+A container cannot read or change the sessions, config or HOME of other projects. Only the folders of the current project are mounted.
 
+### Per-project config changes
+
+Everything written in the config folder stays with the project: sessions and logins, and also config changes like `pi install`, `pi mcp add`, `claude mcp add`, `codex mcp add` and settings. The global config and other projects never change.
+
+- The TUI's Config tab lists what the project changed (one row per entry of `/opt/<harness>`, sessions included). `d` undoes the selected entry: the global version (if any) applies again at the next start.
+- By hand: remove the entry from `project_mounts/<project-id>/<harness>/config/`. An entry may be owned by a container UID: use `podman unshare rm -rf <path>`.
+- Two sandboxes of the same project and harness at the same time share the project's layer. This works; the start script prints a NOTE.
+
+Known gap: there is no review for now. The harness in the sandbox can change the project's config like you can (add an MCP server, install an extension, change the project's `.pi`, `.claude`, `.codex`), and that runs in later runs of the project. Check the Config tab. A review and monitoring of the project folder (`.git/hooks`, `.claude`, ...) are planned.
+
+Data from the old layout (per-project entries in `project_mounts/<project-id>/<harness>/`, `~/.claude`, `~/.claude.json` and `~/.codex` in the project's HOME) is moved to `config/` at the next start. Old files that are no longer used are removed; an old `.pi` or `project/` copy is left in place with a NOTE.
+
+### Startup scripts
+
+The sandbox image's entrypoint runs startup scripts before the harness. Each image layer has `startup_scripts.d/root/` (run as root) and `startup_scripts.d/user/` (run as you) in its build folder. They are copied to `/etc/sandbox/startup_scripts.d/` in the image.
+
+| Layer | Folder | Numbers |
+|---|---|---|
+| base | `image_build/sandbox_base/startup_scripts.d/` | 000-099 |
+| harness | `image_build/harness_layer/<harness>/startup_scripts.d/` | 100-199 |
+| project | `image_build/project_layer/<project-id>/startup_scripts.d/` | 200-299 |
+
+- Names are `NNN-<name>`, for example `210-seed-db`. Scripts run in name order: all `root/` scripts, then root is dropped, then all `user/` scripts, then the harness. A failing script stops the start.
+- The base layer has `root/010-wireguard`: it brings up the tunnel to the gateway (not with `--bypass-egress`).
+- `sandbox-startup-check` runs at build and stops it on: a bad name, two scripts with the same number in a folder, a new script outside the layer's range, a script that is not a root-owned executable file writable only by root, a lower layer's script changed or removed.
+- At start, it checks that the scripts are exactly those of the build (`.manifest`). The scripts belong to root and the harness runs as you, so they cannot change at run time.
+
+To add one to a project: put the script next to the project's Containerfile in `startup_scripts.d/root/` or `startup_scripts.d/user/`, add these lines to the Containerfile (see `Containerfile.example`) and build the project image:
+
+```dockerfile
+COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+RUN sandbox-startup-check project
 ```
-[sandbox] Not kept (written in /opt/pi-agent):
-          pi-web-access/   (2 files, 14 KB)
-          models-store.json
-        To keep them for the next starts of this project, add them to its persist.conf:
-          ~/agent-sandbox/project_mounts/<project-id>/pi/persist.conf
-        (or to ~/agent-sandbox/pi/persist.conf for every project), or add them in the TUI.
-        This list is saved in ~/agent-sandbox/project_mounts/<project-id>/pi/.persist_report.tsv.
-```
-
-The same list is saved, machine-readable, in the per-project harness store: `project_mounts/<project-id>/pi/.persist_report.tsv` (`/harness-store/.persist_report.tsv` in the container). It has one line per entry, `<name>\t<type>\t<files>\t<kb>`: `type` is `dir`, `file` or `relinked` (listed in `persist.conf` but replaced by a rename, see below); `files` and `kb` are empty unless `type` is `dir`. The file is written atomically (temp file + rename) as your user, and removed when there is nothing to report. The TUI reads it.
-
-To keep an entry, add a line to `pi/persist.conf` (the harness-level default) or `project_mounts/<project-id>/pi/persist.conf` (per-project override). Each line is `<store-name> <container-path>`; add a `/` to either token for a folder:
-
-```
-pi-web-access/    /opt/pi-agent/pi-web-access/
-models-store.json /opt/pi-agent/models-store.json
-```
-
-At each start, `<container-path>` becomes a link to `/harness-store/<store-name>`, a read-write mount of `project_mounts/<project-id>/pi/`. Each project keeps its own copy there. The harness-level list applies to every project; the per-project list adds or overrides, and a conflict (same store-name or container-path with a different mapping) errors.
-
-- If a file is saved by writing a temp file and renaming it over the old one, the rename replaces the link, and the file is not kept. The exit report says so. Keep its folder instead, if it has one.
-- The start script stops with an error if a container-path ends in `npm`, `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`, `auth.json`, `models.json`, a mounted entry, or a malformed line.
-- The report also runs after Ctrl+C and `podman stop`. Only `podman kill` skips it.
-
-A container cannot read or change the sessions, `.pi` or HOME of other projects. Only the folders of the current project are mounted.
 
 ### How to add system packages to one project
 
-The agent cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image_build/project_layer/<project-id>/Containerfile`. Copy `image_build/project_layer/Containerfile.example` as a start. The project ID is the project's folder in `project_mounts/<id>/pi/`, for example `--home-user-my_project-photo_merge--`.
+The harness cannot run `apt-get`, because it is not root. To give one project extra system packages, create `image_build/project_layer/<project-id>/Containerfile`. Copy `image_build/project_layer/Containerfile.example` as a start. The project ID is the project's folder name in `project_mounts/`, for example `--home-user-my_project-photo_merge--`.
 
 ```dockerfile
-# AGENT_IMAGE is passed in by build_sandbox_image.py: the --harness image,
+# HARNESS_IMAGE is passed in by build_sandbox_image.py: the --harness image,
 # for example localhost/pi:latest. Keep these two lines first.
-ARG AGENT_IMAGE
-FROM ${AGENT_IMAGE}
+ARG HARNESS_IMAGE
+FROM ${HARNESS_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libtiff-dev \
     && rm -rf /var/lib/apt/lists/*
-# Pi extensions for this project only (added to the harness's)
+# pi extensions for this project only (added to the harness image's, in /opt/pi)
 RUN pi install npm:<package>
+# Startup scripts for this project (200-299), see "Startup scripts"
+# COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+# RUN sandbox-startup-check project
 ```
 
 Build the project's image:
@@ -310,7 +355,7 @@ The start script then runs the project on that image. It prints `Image: localhos
 - The image is out of date when a file in `image_build/project_layer/<project-id>/` changes or `localhost/pi` is rebuilt. Run the build command again.
 - `image_build/project_layer/<project-id>/` is the build context, so the `Containerfile` can `COPY` files you put next to it.
 - The build runs on the host network, without the egress gateway.
-- The agent cannot change the `Containerfile`: `image_build/` is not mounted into any container.
+- The sandbox cannot change the `Containerfile`: `image_build/` is not mounted into any container.
 - `build_sandbox_image.py --harness pi --project ... --rebuild` builds `sandbox-base`, `localhost/pi` and the project image again without the build cache, so `apt-get` installs the current package versions. Use it to pick up security updates: an unchanged `Containerfile` is otherwise not built again.
 - `--base-image` starts the project with `localhost/pi:latest` instead, for example to check whether a problem comes from the project's image.
 
@@ -322,7 +367,7 @@ Use the `--ipv6` flag. IPv6 traffic goes through the tunnel and the same rules a
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --ipv6
 ```
 
-By default, IPv6 is disabled inside the sandbox container. The agent cannot use IPv6 to bypass the gateway.
+By default, IPv6 is disabled inside the sandbox container. The sandbox cannot use IPv6 to bypass the gateway.
 
 ### How to bypass the gateway
 
@@ -512,7 +557,7 @@ If a sandbox network with the same name already exists (a sandbox id reused afte
 
 ### IPv6 enforcement
 
-By default, IPv6 is disabled inside sandbox containers. The agent cannot use IPv6 to bypass the gateway.
+By default, IPv6 is disabled inside sandbox containers. The sandbox cannot use IPv6 to bypass the gateway.
 
 When you start a sandbox with `--ipv6`, IPv6 traffic goes through the WireGuard tunnel. The gateway applies the same rules to IPv6 as to IPv4:
 
@@ -602,7 +647,7 @@ The controller writes a merged view to `egress/sing-box/merged/<project-id>/`. U
 
 ## File layout
 
-For the folders and files of the sandbox, see [Directory layout in architecture.md](architecture.md#2-directory-layout).
+For the folders and files of the sandbox, see [Files and Folders in architecture.md](architecture.md#files-and-folders).
 
 The gateway image puts the scripts from all three `scripts/` folders in one folder, `/opt/gateway/scripts/`. `image_build/egress/build.sh` copies them. Rebuild the gateway image after you change any of these scripts.
 

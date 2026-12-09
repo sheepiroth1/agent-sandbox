@@ -4,7 +4,7 @@ checks that the up-to-date image exists, never builds).
 
 A project image is built from PROJECT_LAYER_DIR/<project-id>/Containerfile on
 the harness image localhost/<harness>:latest. The Containerfile starts with
-"ARG AGENT_IMAGE" / "FROM ${AGENT_IMAGE}"; build() passes the harness image as
+"ARG HARNESS_IMAGE" / "FROM ${HARNESS_IMAGE}"; build() passes the harness image as
 that build argument, so one Containerfile works with every harness. The folder
 is the build context, so the Containerfile can COPY files kept next to it. It
 is never mounted into a container, so the agent cannot change what is built.
@@ -68,7 +68,7 @@ def build(env: dict, harness: str, project_id: str, rebuild: bool = False, log=p
     if rebuild or previous_id is None:
         log(f"{'Rebuilding (no cache)' if rebuild else 'Building'} {image} from {cfile}")
         subprocess.run(["podman", "build", "--pull=never", *(["--no-cache"] if rebuild else []),
-                        "--build-arg", f"AGENT_IMAGE={base}",
+                        "--build-arg", f"HARNESS_IMAGE={base}",
                         "-t", image, "-f", str(cfile), str(cfile.parent)], check=True)
         # Remove the project's older builds: other tags, and with rebuild the
         # image that had this tag before. One still used by a container stays.
@@ -92,5 +92,5 @@ def build(env: dict, harness: str, project_id: str, rebuild: bool = False, log=p
         subprocess.run(["podman", "rmi", image], capture_output=True)
         raise RuntimeError(f"{cfile} is not built on {base} (the --harness image), so the "
                            f"container would have no {harness} in it. Start it with:\n"
-                           "  ARG AGENT_IMAGE\n  FROM ${AGENT_IMAGE}")
+                           "  ARG HARNESS_IMAGE\n  FROM ${HARNESS_IMAGE}")
     return image

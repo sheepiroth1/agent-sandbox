@@ -135,8 +135,8 @@ def isolate_rules():
     shutil.copytree(real, tmp, ignore=shutil.ignore_patterns("tui_*.conf"))
     _rules.update(rules_dir=tmp, orig=paths.network_rules_dir)
     paths.network_rules_dir = lambda: tmp
-    # Per-project mounts (persist.conf, .persist_report.tsv): an empty temp
-    # dir, so persist tests never write the user's project_mounts/.
+    # Per-project mounts (the harness config layers, approved.json): an empty
+    # temp dir, so config tests never write the user's project_mounts/.
     pm = tmp.parent / "project_mounts"
     pm.mkdir()
     _rules["project_mounts"] = pm

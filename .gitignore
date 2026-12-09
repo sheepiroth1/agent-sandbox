@@ -1,12 +1,17 @@
 # =============================================================================
 # Secrets — NEVER commit these. Live keys live here locally.
-#   pi/agent/models.json holds a real apiKey; track models.json.example instead.
+#   pi/config/models.json holds a real apiKey; track models.json.example instead.
 # =============================================================================
-pi/agent/auth.json
-pi/agent/models-store.json
-pi/agent/trust.json
-pi/agent/web-search.json
-pi/agent/web-search.json.bak
+pi/config/auth.json
+pi/config/models-store.json
+pi/config/trust.json
+pi/config/web-search.json
+pi/config/web-search.json.bak
+# Logins of the other harnesses, if one is ever placed in the global config
+# (they normally stay per project, in project_mounts/<id>/<harness>/config).
+claude/config/.credentials.json
+claude/config/.claude.json
+codex/config/auth.json
 ssl-bump-ca.key
 # Any stray key material
 *.key
@@ -18,7 +23,9 @@ ssl-bump-ca.key
 # =============================================================================
 # Agent runtime data
 # =============================================================================
-pi/agent/npm/node_modules/
+pi/config/npm/node_modules/
+# Harness config folder bottoms built from an image (helper_scripts/harness_config.py)
+*/.cache/
 # Per-project state: project home and per-harness state/persist store of each project
 project_mounts/
 

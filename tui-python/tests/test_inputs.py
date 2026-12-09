@@ -214,17 +214,12 @@ async def run(t: Checker) -> None:
         await pilot.press("space"); await pilot.pause(0.3)
         t.check("space closes the finished build log", not isinstance(app.screen, BuildLogScreen))
 
-    # ---- persist path: tab fills /opt/pi-agent/ ----
+    # ---- the harness's config folder is /opt/<harness> ----
     from tui import reuse
-    from tui.screens.persist import PersistForm
     async with running_app() as (app, pilot):
-        app.push_screen(PersistForm(lambda *a: None)); await pilot.pause(0.4)
-        pp = app.screen.query_one("#pf-path")
-        pp.focus(); await pilot.pause(0.1)
-        await pilot.press("tab"); await pilot.pause(0.2)
-        t.check("persist: tab in the empty path fills its placeholder",
-                pp.value == reuse.CONTAINER_AGENT_DIR + "/" and app.focused is pp, pp.value)
-        await pilot.press("escape"); await pilot.pause(0.2)
+        dirs = {h: reuse.harness_config.config_dir(h) for h in ("pi", "claude", "codex")}
+        t.check("config folder is /opt/<harness> (outside HOME)",
+                dirs == {"pi": "/opt/pi", "claude": "/opt/claude", "codex": "/opt/codex"}, dirs)
 
         # ---- folder: ↓ on the empty field lists the home folders ----
         from tui.screens.create_sandbox import CreateSandboxScreen

@@ -54,7 +54,7 @@ class AgentSandboxApp(App):
     #top-tabs { height: 1fr; }
     /* Data tables fill their panel and scroll internally (height: auto would
        grow to all rows and clip the bottom with no scroll). */
-    #rules-table, #mounts-table, #persist-table, #gr-table, #bi-table { height: 1fr; }
+    #rules-table, #mounts-table, #config-table, #gr-table, #bi-table { height: 1fr; }
     /* Bottom: the message line (errors / warnings, hidden when empty) above
        the keybar (2 lines; more on a narrow terminal). */
     #bottom { dock: bottom; height: auto; }
@@ -265,8 +265,8 @@ class AgentSandboxApp(App):
             except Exception:
                 a = "A:expand all"
             kb.set_left(f"c:create  e:edit  d:delete  space:expand  {a}  s:sort")
-        elif in_right and right_active == "tab-persist":
-            kb.set_left("a:add suggestion  c:create  d:delete")
+        elif in_right and right_active == "tab-config":
+            kb.set_left("d:undo")
         # `/` (search) is global (second line) and applies to the active tab.
         elif in_right and right_active == "tab-netlog":
             kb.set_left("s:sort")
@@ -832,7 +832,7 @@ class AgentSandboxApp(App):
             pass
         for fn in (lambda: self.query_one(GlobalRulesScreen).refresh_table(),
                    lambda: self.query_one(BuildImagesScreen)._render_rows(),
-                   lambda: self.query_one("#persist-table").refresh_entries(),
+                   lambda: self.query_one("#config-table").refresh_entries(),
                    lambda: self.query_one(KeyBar).repaint()):
             try:
                 fn()

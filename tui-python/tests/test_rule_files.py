@@ -25,7 +25,7 @@ async def run(t: Checker) -> None:
     calls = no_side_effects()
     from tui import paths
     from tui.controllers import allowlist as al
-    from tui.controllers import persist as pc
+    from tui.controllers import config_changes as cc
     for n in _AL_WRITES:            # real writes — the dir is the temp copy
         setattr(al, n, _saved[f"al_{n}"])
     rules = _rules["rules_dir"]
@@ -164,55 +164,27 @@ async def run(t: Checker) -> None:
         t.check("project edit domain -> ip moves allowed_domains.conf -> allowed_ips.conf",
                 "proj-edit" not in pd and "10.1.2.3:443" in pi, (pd, pi))
 
-        # ---- Persist ----
+        # ---- Config (the project's own layer of the harness config) ----
         from tui import state
         prof = next(p for p in state.load() if p.id == pid)
         pm = _rules["project_mounts"]
-        t.check("persist writes go to the temp project_mounts", str(paths.project_mounts_dir()) == str(pm))
-        hdir = pc.project_dir(pid, prof.harness)
-        hdir.mkdir(parents=True, exist_ok=True)
-        (hdir / pc.REPORT_FILE).write_text("ext-state\tdir\t12\t340\nnotes.json\tfile\t\t\n")
+        t.check("config reads go to the temp project_mounts", str(paths.project_mounts_dir()) == str(pm))
+        lay = cc.layout(pid, prof.harness)
+        (lay.upper / "sessions").mkdir(parents=True, exist_ok=True)
+        (lay.upper / "sessions" / "s1.jsonl").write_text("x\n")
+        (lay.upper / "mcp.json").write_text('{"mcpServers": {"x": {"command": "echo"}}}\n')
+        (lay.upper / "npm" / "node_modules" / "pkg").mkdir(parents=True)
+        for n in ("index.js", "package.json"):
+            (lay.upper / "npm" / "node_modules" / "pkg" / n).write_text("x\n")
         from tui.screens.main_layout import RightPane
-        app.query_one(RightPane).active = "tab-persist"; await pilot.pause(0.4)
-        pt = app.query_one("#persist-table"); pt.refresh_entries(); pt.focus(); await pilot.pause(0.3)
-        names = [(e.source, e.name) for e in pt._entries]
-        t.check("persist: harness defaults + last run's not-kept suggestions",
-                ("suggested", "ext-state") in names and any(s == "harness" for s, _ in names), names)
-        i = next(i for i, e in enumerate(pt._entries) if e.name == "ext-state")
-        pt.move_cursor(row=i); await pilot.pause(0.1)
-        await pilot.press("a"); await pilot.pause(0.4)
-        conf = pc.project_conf(pid, prof.harness)
-        t.check("a adds the suggestion to the project persist.conf",
-                conf.exists() and "ext-state/ /opt/pi-agent/ext-state/" in conf.read_text(),
-                conf.read_text() if conf.exists() else "-")
-        t.check("...it now shows as kept (project)", any(e.source == "project" and e.name == "ext-state"
-                                                       for e in pt._entries))
-        await pilot.press("c"); await pilot.pause(0.4)
-        f = app.screen
-        f.query_one("#pf-name").value = "settings.json"; await pilot.pause(0.1)
-        f.query_one("#pf-folder").value = False
-        await pilot.press("enter"); await pilot.pause(0.4)
-        fe = f.query_one("FieldError")
-        t.check("forbidden entry refused by the start script's own rules (above the field)",
-                fe.display and "not allowed" in str(fe.render()) and app.screen is f, str(fe.render()))
-        f.query_one("#pf-name").value = "my-cache"; await pilot.pause(0.1)
-        t.check("container path follows the name", f.query_one("#pf-path").value == "/opt/pi-agent/my-cache")
-        f.query_one("#pf-folder").value = True
-        await pilot.press("enter"); await pilot.pause(0.4)
-        t.check("c creates an entry", "my-cache/ /opt/pi-agent/my-cache/" in conf.read_text()
-                and not is_modal(app))
-        h = next(i for i, e in enumerate(pt._entries) if e.source == "harness")
-        pt.focus(); pt.move_cursor(row=h); await pilot.pause(0.1)
+        app.query_one(RightPane).active = "tab-config"; await pilot.pause(0.4)
+        ct = app.query_one("#config-table"); ct.refresh_entries(); ct.focus(); await pilot.pause(0.3)
+        rows = [(e.name, e.files, e.kind) for e in ct._entries]
+        t.check("config: one row per top-level entry of the project's layer",
+                rows == [("mcp.json", 1, "changed"), ("npm", 2, "changed"), ("sessions", 1, "changed")], rows)
+        ct.move_cursor(row=1); await pilot.pause(0.1)
         await pilot.press("d"); await pilot.pause(0.3)
-        pb = app.query_one("#msg-bar")
-        t.check("d on a harness default: banner pointing at the harness file, nothing changed",
-                pb.active and "persist.conf" in str(pb.render()) and not is_modal(app))
-        await pilot.press("escape"); await pilot.pause(0.2)
-        j = next(i for i, e in enumerate(pt._entries) if e.name == "my-cache")
-        pt.move_cursor(row=j); await pilot.pause(0.1)
-        await pilot.press("d"); await pilot.pause(0.3)
-        await pilot.press("y"); await pilot.pause(0.4)
-        t.check("d + y removes a project entry", "my-cache" not in conf.read_text()
-                and "ext-state" in conf.read_text())
-        t.check("persist delete: cursor at the same position (or the last row)",
-                pt.cursor_row == min(j, len(pt._entries) - 1), (j, pt.cursor_row, len(pt._entries)))
+        await pilot.press("y"); await pilot.pause(0.6)
+        t.check("d + y undoes the entry (the project's copy removed)",
+                not (lay.upper / "npm").exists() and (lay.upper / "mcp.json").exists(),
+                sorted(p.name for p in lay.upper.iterdir()))

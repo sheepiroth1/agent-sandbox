@@ -12,7 +12,7 @@ from ..widgets.navigable_table import NavigableDataTable
 
 
 class MountsTable(NavigableDataTable):
-    """Container bind mounts + persist symlinks for the selected sandbox."""
+    """Container mounts for the selected sandbox (ovl: the harness config overlay)."""
 
     # (key, kind, base_width[, weight]) — CONTAINER PATH + HOST SOURCE fill.
     _COL_SPECS = [

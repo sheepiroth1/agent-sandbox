@@ -58,8 +58,11 @@ image_id_of = project_image._image_id
 
 inside_sandbox_dir = start_script.inside_sandbox_dir
 load_paths_env = start_script.load_paths_env
-AGENT_DIR_NOT_READ_ONLY = start_script.AGENT_DIR_NOT_READ_ONLY
-CONTAINER_AGENT_DIR = start_script.CONTAINER_AGENT_DIR
+
+
+# The harness config folder /opt/<harness>, an overlay per project, and undo
+# of a project's changes (helper_scripts/harness_config.py).
+harness_config: ModuleType = start_script.harness_config
 
 normalize_domain = merge_allowlist.normalize_domain
 parse_port_spec = merge_allowlist.parse_port_spec

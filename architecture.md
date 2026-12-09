@@ -1,8 +1,8 @@
 
 # Architecture Overview
-Two rootless containers work together: a **sandbox container** runs the coding agent, and an **egress gateway** controls its network.
+Two rootless containers work together: a **sandbox container** runs the harness (pi, Claude Code or Codex), and an **egress gateway** controls its network.
 - The **egress gateway** is a router and firewall. It uses WireGuard to tell sandboxes apart. It enforces the network allowlist with a DNS filter (answers only allowed names), nftables (checks the destination address) and sing-box (checks the name in the connection). See `allowlist_rework_plan.md`.
-- The **sandbox container** runs the agent. `agent_sandbox_start.py` generates WireGuard keys, mounts the project, and starts the container.
+- The **sandbox container** runs the harness. `agent_sandbox_start.py` generates WireGuard keys, mounts the project, and starts the container.
 - Each sandbox reaches the gateway through its own isolated network (`sandbox-net-<id>`, where `<id>` is the sandbox id). Sandboxes cannot talk to each other, and a sandbox can reach the internet only through the gateway.
 # Main Considerations
 ## Rootless
@@ -20,7 +20,7 @@ Even if a sandbox container manages to change its network configuration, it cann
 ### Fail-Closed
 The sandbox container connects to the Egress Gateway via WireGuard. 
 If the Egress Gateway is down, the sandbox container loses all network connection. 
-If the agent manages to modify the routing settings, the network traffic does not route as the agent cannot reach any other gateway
+If the harness manages to modify the routing settings, the network traffic does not route as the sandbox cannot reach any other gateway
 
 ## Layered Image
 To provide modularity, the sandbox container images are built on layers. 
@@ -32,7 +32,7 @@ A project_layer builds on the `sandbox-base` + harness to install per-project to
 This design supports running multiple harnesses to work on the project as each sandbox has a harness-project-3-hex-character identification.
 
 ## Easy to Use
-User requires minimal configuration to start using this agent-sandbox
+User requires minimal configuration to start using agent-sandbox
 A starter script `agent_sandbox_start.py` runs the sandbox container, sets everything properly, then shows the harness TUI just like how a user would run `claude`, `codex` on the project
 User still needs to do some setup and maintenance such as
 - Putting the API Key's environment variable in secrets.env
@@ -41,7 +41,7 @@ User still needs to do some setup and maintenance such as
 - Rebuilding the container image if required (the starter script will indicate and provide command)
 
 ## Minimal Disruption for Runtime Config Changes
-As the user uses this agent-sandbox, some runtime config may change. For example
+As the user uses agent-sandbox, some runtime config may change. For example
 - Adding or removing a network ACL
 - Initializing a new container which creates a new WireGuard connection
 Hence, this design uses software stack that supports runtime configuration reload without requiring a restart. It also has helper scripts to cover feature gaps by compiling the changes and triggering the reload 
@@ -51,16 +51,18 @@ Hence, this design uses software stack that supports runtime configuration reloa
 Legend
 - ▣ = mounted to sandbox container
 - ⇄ = mounted to egress gateway
-- ro = read-only, rw = read-write
+- ro = read-only, rw = read-write, ov = overlay (read-only lower folder + read-write upper folder, seen as one folder)
 - icon on a folder = the whole folder is mounted; icon on a file = only that file is mounted
+- → <path> = where it is mounted in the container
 
 ~/agent-sandbox/
-├─ agent_sandbox_start.py                 # Starter script to run the agent-sandbox
+├─ agent_sandbox_start.py                 # Starter script: runs a sandbox
 ├─ paths.env                              # Shared path definitions and internal constants
 ├─ settings.conf                          # User-tunable settings (DNS upstream, @wsl-host / @container-host overrides)
 ├─ architecture.md
 ├─ helper_scripts/
 │  ├─ project_image.py                    # helper script to manage image name, tag and build
+│  ├─ harness_config.py                   # Config folder overlay, lower folder cache (JSON merge), changes, undo
 │  └─ merge_allowlist.py                  # Shared merge core (union, source-tagged originals, coverage bounds)
 │                                         
 ├─ network_rules/                         # Source allowlists (NETWORK_RULES_DIR). Not sing-box-specific
@@ -122,25 +124,35 @@ Legend
 │     └─ scripts/
 │        └─ wg_keygen.sh
 │
-├─ pi/                                      # Pi harness runtime dir (common config only)
-│  ├─ persist.conf                          # Harness-level persist list to specify files to be persisted on host
+├─ pi/                                      # pi harness runtime dir (claude/, codex/ alike)
 │  ├─ secrets.env.example                   # Secrets template
 │  ├─ secrets.env                           # Runtime secrets via env vars (read by start script, passed as --env-file)
-│  ├─ agent/                                # Global Pi config
-│  │  ├─ settings.json                      # Merged with per-project's settings.json
-│  │  ├─ models.json ---------------- ▣ro   # /opt/pi-agent/models.json
-│  │  ├─ auth.json ------------------ ▣rw   # /opt/pi-agent/auth.json
-│  │  └─ other unmentioned files ---- ▣ro   # APPEND_SYSTEM.md, web-search.json, etc. /opt/pi-agent/<name>
+│  ├─ config/ ----------------------- ▣ov   # Global harness config, the overlay's lower (read-only) folder:
+│  │  │                                     #   claude/config → /opt/claude, codex/config → /opt/codex.
+│  │  │                                     #   For pi, its copy in .cache/ (below) → /opt/pi. Never written by a sandbox
+│  │  ├─ settings.json                      # pi: merged with the image's /opt/pi/settings.json in .cache/ (JSON merge)
+│  │  └─ models.json, other files           # → /opt/pi/<name> (APPEND_SYSTEM.md, web-search.json, ...), read-only
+│  └─ .cache/ ----------------------- ▣ov   # Only when the image has files in /opt/<harness> (pi): the overlay's lower
+│     │                                     #   folder is built here instead of config/ → /opt/pi
+│     ├─ image-<image id>/                  # /opt/pi copied out of the image (extensions npm/ git/, settings.json)
+│     └─ lower-<image id>-<hash>/           # image-<id>/ (hard links) with config/ copied on top, JSON files merged:
+│                                           #   the lower folder used. Rebuilt when the image or config/ changes;
+│                                           #   unused ones removed
 │
-├─ project_mounts/                          # Per-project data mounted onto containers for persist on host
+├─ project_mounts/                          # Per-project data mounted onto containers, kept on host
 │  └─ <project-id>/
-│     ├─ home/ ---------------------- ▣rw   # $HOME (shared across harnesses)
-│     └─ pi/                                # Per-project Pi state + persist store (mounted at /harness-store)
-│        ├─ persist.conf                    # Per-project persist list (optional; merged with harness-level, conflicts error)
-│        ├─ sessions/ --------------- ▣rw   # /opt/pi-agent/sessions
-│        ├─ trust.json -------------- ▣rw   # /opt/pi-agent/trust.json
-│        ├─ .pi/ -------------------- ▣rw   # ~/<project>/.pi
-│        └─ <persist entries> ------- ▣rw   # e.g. pi-web-access/ — /opt/pi-agent/<name> symlinked here via persist.conf
+│     ├─ home/ ---------------------- ▣rw   # → $HOME (the host's $HOME path, e.g. /home/user), shared across harnesses
+│     └─ pi/                                # Per-project harness folder; never mounted as a whole (claude/, codex/ alike)
+│        ├─ config/ ----------------- ▣ov   # Upper (read-write) folder of the overlay → /opt/pi: what this project
+│        │                                  #   wrote there (login, sessions, trust.json, pi install, mcp add,
+│        │                                  #   settings changes). Kept
+│        └─ .work/<run>/                    # Scratch folder the overlay needs while one container runs (podman's
+│                                           #   "workdir"; not visible in the container, holds no data). The start
+│                                           #   script deletes it when that container exits
+│
+│  (outside ~/agent-sandbox)
+│  <your project>/ ------------------ ▣rw   # → /work/<project folder name> (the working folder), with its own
+│                                           #   project config (.pi, .claude, .codex) used as it is
 │
 ├─ image_build/                             # To build image
 │  ├─ build_sandbox_image.py                # Builds the sandbox images
@@ -152,15 +164,24 @@ Legend
 │  ├─ egress/                               # Gateway image (localhost/egress-gateway)
 │  │  ├─ Containerfile
 │  │  └─ build.sh
-│  ├─ sandbox_base/                           # For baseline packages and tools
-│  │  ├─ Containerfile                       
-│  │  └─ sandbox_wg_up.sh                   
-│  ├─ harness_layer/                        # For harness-specific packages and extensions
-│  │  └─ pi/                                
-│  │     └─ Containerfile                                                      
+│  ├─ sandbox_base/                         # Baseline packages and tools (localhost/sandbox-base)
+│  │  ├─ Containerfile                      # ENTRYPOINT sandbox-entrypoint
+│  │  ├─ sandbox_wg_up.sh                   # → /usr/local/bin/sandbox_wg_up: brings up the tunnel
+│  │  ├─ sandbox-entrypoint.sh              # → /usr/local/bin/sandbox-entrypoint: check, root scripts, drop root
+│  │  ├─ sandbox-run-user.sh                # → /usr/local/lib/sandbox/run-user: user scripts, then the command
+│  │  ├─ sandbox-startup-check.sh           # → /usr/local/bin/sandbox-startup-check: build and start checks
+│  │  └─ startup_scripts.d/                 # → /etc/sandbox/startup_scripts.d/ (copied at build), 000-099
+│  │     ├─ root/010-wireguard              # Brings up the tunnel when SANDBOX_EGRESS=1
+│  │     └─ user/                           # (.gitkeep)
+│  ├─ harness_layer/                        # One folder per harness (HARNESS_LAYER_DIR)
+│  │  └─ pi/, claude/, codex/
+│  │     ├─ Containerfile                   # Installs the harness, ENV <its var>=/opt/<harness>, CMD
+│  │     └─ startup_scripts.d/root/, user/  # Harness startup scripts, 100-199 (none yet: .gitkeep)
 │  └─ project_layer/                        # For per-project packages (PROJECT_LAYER_DIR)
 │     ├─ Containerfile.example              
-│     └─ <project-id>/                      
+│     └─ <project-id>/
+│        ├─ Containerfile                   # ARG HARNESS_IMAGE / FROM ${HARNESS_IMAGE}
+│        └─ startup_scripts.d/root/, user/  # Optional project startup scripts, 200-299
 ```
 
 # Network Architecture
@@ -168,7 +189,7 @@ Legend
 To ensure all outbound traffic routes through the egress gateway, each sandbox is deployed on a dedicated and isolated Podman network connected exclusively to the gateway, with cross-container DNS resolution disabled via `--disable-dns`.
 To provide cryptographic source identification of the sandbox for per-project network allowlist enforcement, WireGuard is used to achieve this objective
 > [!NOTE]
-> Technically we can use IP-MAC as the identity also. E.g., during startup, we can setup project-A-pi to use `X.Y.1.Z` and project-B-pi to use `X.Y.2.Z`. If the agent managed to modify that IP, it can't route. But IP is not meant to identify the source. Hence, WireGuard is used instead. 
+> Technically we can use IP-MAC as the identity also. E.g., during startup, we can setup project-A-pi to use `X.Y.1.Z` and project-B-pi to use `X.Y.2.Z`. If the sandbox managed to modify that IP, it can't route. But IP is not meant to identify the source. Hence, WireGuard is used instead. 
 
 Hence, there are two layers to this network setup
 1. The first layer is the eth layer for connectivity
@@ -222,9 +243,9 @@ This setup uses the following IP convention
     - `10.90.N.2` – sandbox eth IP
     - `10.90.N.254` – egress gateway eth IP
     - `fd10:100::/64` – sandbox eth IPv6 if `--ipv6`
-- WireGuard network IP convention – `10.100.0.N/24` where `N` is the subnet allocated to the agent-egress isolated network
+- WireGuard network IP convention – `10.100.0.N/24` where `N` is the subnet allocated to the sandbox-egress isolated network
     - `10.100.0.1` – egress gateway WireGuard IP
-    - `10.100.0.N` – sandbox WireGuard IP where `N` is the subnet allocated to the the agent sandbox
+    - `10.100.0.N` – sandbox WireGuard IP where `N` is the subnet allocated to the sandbox
     - `fd10:100::N` – sandbox WireGuard IP if `--ipv6`
 
 The diagram below illustrates the zoomed-in configuration
@@ -288,8 +309,8 @@ Two implementations, the same rules (`address_check.SandboxPlan`) and the same n
 | Allowlist change | restarts that sandbox's dnsmasq | in-memory update |
 
 The network policy uses two files: `allowed_domains.conf` and `allowed_ips.conf`.
-- `allowed_domains.conf` applies when the agent connects to the server by domain name: the name resolves, its addresses become reachable on its ports, and the name in the connection is checked.
-- `allowed_ips.conf` applies when the agent connects to the server by IP address.
+- `allowed_domains.conf` applies when the sandbox connects to the server by domain name: the name resolves, its addresses become reachable on its ports, and the name in the connection is checked.
+- `allowed_ips.conf` applies when the sandbox connects to the server by IP address.
 - `@wsl-host` / `@container-host` entries in `allowed_ips.conf` also allow the host's names (for example `<hostname>.local`) on the same ports.
 If there are entries of the same domain or network, the script performs a union. 
 > [!NOTE]
@@ -471,7 +492,7 @@ host                                                     TUI / scripts (read-onl
 - Per project, not per sandbox: the allowlist is per project, so all its
   sandboxes (e.g. two harnesses) share one log.
 - Everything stays in `egress/gateway/logs/` (`/var/log/egress` in the
-  gateway). It is never mounted into a sandbox, so an agent cannot read or
+  gateway). It is never mounted into a sandbox, so a sandbox cannot read or
   change its own log.
 - Each tool writes a small raw file through its own settings (no pipe, so
   logging never slows traffic). `netlog.py` (Python standard library) reads
@@ -523,7 +544,7 @@ The start script also connects the gateway container to the new sandbox's isolat
 - Both sandbox and gateway containers run rootless (no sudo anywhere).
 - Sandbox containers get NET_ADMIN for WireGuard interface setup.
 - Gateway container gets NET_ADMIN only.
-- Agent-controlled project directories cannot modify gateway policy.
+- Project directories (writable by the sandbox) cannot modify gateway policy.
 - Baseline and project allowlists are mounted read-only inside the gateway.
 - WireGuard keys directory is mounted read-only inside the gateway.
 - Merged policies, runtime-generated files and logs are mounted separately.
@@ -577,10 +598,10 @@ This provides transparent interception of ALL protocols — HTTP, HTTPS, SSH, DN
 ## Sandbox container WireGuard setup
 The sandbox container uses `boringtun-cli` (Cloudflare's userspace WireGuard implementation) because rootless podman cannot use the kernel WireGuard module. The setup flow:
 
-1. Agent-sandbox-start generates a random sandbox ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the sandbox in `sandboxes.json`. It creates an isolated podman network (`sandbox-net-<sandbox-id>`) and connects the gateway to it if the gateway is running.
-2. Agent-sandbox-start passes `--network sandbox-net-<sandbox-id>:ip=10.90.N.2`, `--device /dev/net/tun`, `--cap-add NET_ADMIN`, `--no-hosts`, and the WireGuard config to the sandbox container. The container is named `<project>-<harness>-<sandbox-id>`.
+1. `agent_sandbox_start.py` generates a random sandbox ID (3 hex chars, collision-checked), creates a fresh WireGuard keypair, and registers the sandbox in `sandboxes.json`. It creates an isolated podman network (`sandbox-net-<sandbox-id>`) and connects the gateway to it if the gateway is running.
+2. `agent_sandbox_start.py` passes `--network sandbox-net-<sandbox-id>:ip=10.90.N.2`, `--device /dev/net/tun`, `--cap-add NET_ADMIN`, `--no-hosts`, and the WireGuard config to the sandbox container. The container is named `<project>-<harness>-<sandbox-id>`.
 3. The container mounts the sandbox's WireGuard config at `/etc/wireguard/wg0.conf`.
-4. The entrypoint (running as root inside the user namespace) runs `sandbox_wg_up` (built into the sandbox-base image). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
+4. The entrypoint (`sandbox-entrypoint`, running as root inside the user namespace) runs the base startup script `root/010-wireguard`, which runs `sandbox_wg_up` (built into the sandbox-base image) because `SANDBOX_EGRESS=1` (see "Startup scripts"). `wg-quick up` is not used: it writes to /proc/sys, which is read-only in a rootless container. Only `wg-quick strip` is called, to parse `wg0.conf` into a `wg setconf` payload.
 5. sandbox_wg_up starts `boringtun-cli`, which creates a userspace TUN
    device and establishes the WireGuard tunnel to the gateway at
    10.90.N.254:51820.
@@ -588,8 +609,8 @@ The sandbox container uses `boringtun-cli` (Cloudflare's userspace WireGuard imp
    servers from `wg0.conf` (the gateway's tunnel addresses, 10.100.0.1
    and fd10:100::1 with --ipv6) to `/etc/resolv.conf`, and writes a
    loopback-only `/etc/hosts`.
-7. The entrypoint drops privileges via setpriv and runs the Pi
-   agent (see Pi configuration and harness integrity). The agent cannot kill boringtun after this point (it runs
+7. After the other startup scripts, the entrypoint drops privileges via setpriv and runs the harness
+   (see "Startup scripts"). The harness cannot kill boringtun after this point (it runs
    as root inside the container and an unprivileged process cannot
    signal a root process).
 
@@ -620,7 +641,7 @@ Why traffic cannot avoid the tunnel (checked by
 `network_rule_tests/sandbox_tunnel_bypass_test.py`):
 
 - The default route is wg0. The only other route is the sandbox's own /24 on eth0, which leads nowhere outside the network.
-- The agent process runs as the host user (setpriv) without NET_ADMIN or NET_RAW in effect. It cannot change routes, take wg0 down, or bind a socket to eth0 (SO_BINDTODEVICE).
+- The harness process runs as the host user (setpriv) without NET_ADMIN or NET_RAW in effect. It cannot change routes, take wg0 down, or bind a socket to eth0 (SO_BINDTODEVICE).
 - On eth0, the bridge refuses connections, the bridge has no DNS
   server, and the gateway does not answer on its sandbox-network
   address.
@@ -766,8 +787,8 @@ Sandbox container                  Gateway container
 
 The sandbox's nameserver is the gateway's tunnel address (the `DNS` line in `wg0.conf`, written by `agent_sandbox_start.py`). Every DNS query on port 53, to that address or to any other, is redirected to the sandbox's DNS filter. The sandbox can reach no other port on the gateway.
 
-### Can the agent bypass the DNS filter?
-- Plain DNS (UDP/TCP 53) to any resolver: redirected to the DNS filter. The agent can set any nameserver in `/etc/resolv.conf`; the answer still comes from the filter.
+### Can the sandbox bypass the DNS filter?
+- Plain DNS (UDP/TCP 53) to any resolver: redirected to the DNS filter. The sandbox can set any nameserver in `/etc/resolv.conf`; the answer still comes from the filter.
 - DoT (port 853) or DoH (port 443): the resolver must be in the allowlist, or the connection is rejected. If it is, the addresses it returns are not in the sandbox's sets (the gateway's DNS did not return them), so connections to them are dropped unless they are in the IP allowlist.
 - Direct IP (no DNS): decided by the IP allowlist (`allowed_ips.conf`) only. This is by design.
 - An allowed name sent in the SNI to an address that the gateway's DNS did not return for it (fake SNI): dropped by the address check.
@@ -854,7 +875,7 @@ Other ports on both hosts stay blocked. A rule can also go into one
 sandbox's project allowlist instead of the baseline.
 
 ### When an address changes
-Restart the gateway (stop_gateway.sh, then `start_gateway.py`). It detects the new addresses and updates the DNS answers and the keyword rules. Agent configuration (for example Pi's `http://openet-pc.local:8080/v1`) does not change. The gateway answers use sing-box's default DNS TTL, so a sandbox that caches DNS may keep an old address briefly; restart it if needed.
+Restart the gateway (stop_gateway.sh, then `start_gateway.py`). It detects the new addresses and updates the DNS answers and the keyword rules. Harness configuration (for example pi's `http://openet-pc.local:8080/v1`) does not change. The gateway answers use sing-box's default DNS TTL, so a sandbox that caches DNS may keep an old address briefly; restart it if needed.
 
 ### Bypass mode
 With `--bypass-egress`, the gateway is not used and none of this applies. Podman's `/etc/hosts` maps `host.containers.internal` to the container host (169.254.1.2, all ports). The WSL host (Windows) is reachable on every port by address (see Bypass mode).
@@ -902,159 +923,146 @@ Stale sandboxes are cleaned up:
 - Sandbox directory deleted (keys, config, metadata).
 - Orphaned sandbox networks removed (their `net_name`, if no remaining sandbox uses it; the gateway is disconnected first).
 
-## Pi configuration and harness integrity
-The Pi harness is what Pi loads: extensions, settings, and model definitions.
-The agent must not change these, because they run with the agent's permissions in every later session.
+## Harness configuration and integrity
+The harness config is what the harness loads: extensions, settings, MCP
+servers, hooks and model definitions. It runs with the harness's
+permissions in every later session. Each project has its own layer of it:
+whatever is changed in a sandbox stays with that project.
 
 ### Where the files live
-Pi's agent folder in the container is `/opt/pi-agent`, in the image.
-The pi Containerfile sets `ENV PI_CODING_AGENT_DIR=/opt/pi-agent`, so the `pi install` lines of the build write there (`npm/`, `git/`, and `packages` in `settings.json`), and Pi reads the same folder at run
-Time. 
-A project image (`FROM ${AGENT_IMAGE}`) adds its own `pi install` lines; they append to the same `packages` list.
+Each harness has one config folder in the container, `/opt/<harness>`:
+`/opt/pi`, `/opt/claude`, `/opt/codex`. The harness's Containerfile
+points the harness there with its own env var (`ENV PI_CODING_AGENT_DIR=/opt/pi`,
+`ENV CLAUDE_CONFIG_DIR=/opt/claude`, `ENV CODEX_HOME=/opt/codex`), so it is
+set for the default command and for `--exec` alike.
 
-Not `~/.pi/agent`: HOME is a mount (`project_mounts/<project-id>/home`), which
+Not in HOME: HOME is a mount (`project_mounts/<project-id>/home`), which
 would hide anything the image puts there, and the image does not know
-the host user's `$HOME`. `/opt` is not mounted.
+the host user's `$HOME`. `/opt` is not mounted as a whole.
 
-The global Pi config dir is `pi/agent/` on the host. `pi/` is the pi harness runtime dir — `<AGENT_SANDBOX_ROOT>/<harness>/`, selected by `--harness` — so the same layout (`agent/`, `persist.conf`) applies to any harness that follows it; today only `pi` is wired up. Its `settings.json` holds only preferences (no `packages`). The build passes the folder as the build context `host-settings` (`podman build --build-context`); the containerfile copies `settings.json` and merges it into the image's, keeping the image's `packages`. This step comes after the installs, so a settings change does not rerun them (the ownership/chmod and the  .built `stamp run after it). It changes the harness image ID, so project images go stale and must be rebuilt.
+The image may fill `/opt/<harness>`. For pi, the `pi install` lines of the
+pi Containerfile write there (`npm/`, `git/`, and `packages` in
+`settings.json`), then the Containerfile removes everything else there. A
+project image (`FROM ${HARNESS_IMAGE}`) adds its own `pi install` lines;
+they append to the same `packages` list. The host's config is not part of
+any build.
 
-In the image, `npm/`, `git/` and `settings.json` are owned by root and
-not writable by the container user. `/opt/pi-agent` itself is mode 1777
-(like `/tmp`), so Pi and the extensions can write their own files there.
-The last build step creates the stamp `/opt/pi-agent/.built`.
+The global config of a harness is `<harness>/config/` on the host
+(`<harness>/` is the harness runtime dir `<AGENT_SANDBOX_ROOT>/<harness>/`,
+selected by `--harness`). No sandbox writes to it.
 
-HOME is the host user's own `$HOME` path, and the project is
-`~/<project folder name>`, the working folder, with its project config
-in `~/<project>/.pi`.
+### The config folder: an overlay per project
+
+The config folder is a podman overlay mount
+(`<lower>:/opt/<harness>:O,upperdir=<upper>,workdir=<work>`,
+`helper_scripts/harness_config.py`):
+
+| Layer | Host folder | Access |
+|---|---|---|
+| lower | the global config `<harness>/config/`; if the image has files in `/opt/<harness>` (pi), a cached folder `<harness>/.cache/lower-<image id>-<hash>/` | read-only |
+| upper | `project_mounts/<project-id>/<harness>/config/` | read-write, kept |
+| work | `project_mounts/<project-id>/<harness>/.work/<run>/` | one per run, removed after it |
+
+- Everything the harness writes in the config folder lands in the
+  project's upper folder: its state (sessions, history, logins, caches) and
+  every config change (`pi install`, `pi mcp add`, `claude mcp add`,
+  `codex mcp add`, settings). So these work in the sandbox, are kept, and
+  apply only to that project. The global config and other projects never
+  change.
+- Logins are per project too (pi's `auth.json`, Claude Code's
+  credentials, Codex's `auth.json`): there is no shared login.
+- A change to the global config shows in every project at the next start,
+  unless the project changed that same file: the project then keeps its
+  own copy, which no longer follows the global file. A deleted global
+  entry is a whiteout in the upper folder; a folder the project replaced
+  as a whole is opaque (its global content is hidden).
+- A path with `,` or `:` cannot be part of the mount; the start script
+  refuses it (also the project folder name).
+
+The lower folder (`lower_dir()`): the image's `/opt/<harness>` is copied
+out once per image (`<harness>/.cache/image-<image id>/`, `podman create`
++ `podman cp`). If it is empty (claude, codex), the lower folder is
+`<harness>/config/` itself. Otherwise it is a folder of hard links to the
+image copy (`cp -al`) with the entries of `<harness>/config/` copied on top.
+An entry in both is the global one, except a JSON file in both (pi's
+`settings.json`), which is merged (`merge_json()`): objects key by key,
+lists joined (image entries first, no duplicates), the global value wins
+anything else. So the image's `packages` and the user's settings are both
+kept. The folder is named after the image ID and a hash of the global
+content, so a change in `<harness>/config/` or a new image builds a new one
+at the next start. It is never written to. `gc_cache()` removes the cached
+folders that no container names in its mounts (`podman inspect`).
+
+Two sandboxes of the same project and harness at the same time share the
+upper folder, each with its own work folder. This is allowed; the start
+script prints a NOTE when another work folder exists.
 
 ### Sandbox container mounts
 
 | Container path | Source | Access |
 |---|---|---|
-| `~` (the host's `$HOME` path, HOME) | `project_mounts/<project-id>/home` | read-write |
-| `/opt/pi-agent/<entry>`, each top-level entry of `pi/agent/` except those below | `pi/agent/<entry>` | read-only |
-| `/opt/pi-agent/auth.json` | `pi/agent/auth.json` | read-write |
-| `/opt/pi-agent/sessions` | `project_mounts/<project-id>/pi/sessions` | read-write |
-| `/opt/pi-agent/trust.json` | `project_mounts/<project-id>/pi/trust.json` | read-write |
-| `/opt/pi-agent/settings.json`, `npm/`, `git/` | the image | read-only (root's) |
-| `/opt/pi-agent/<entry>` listed in `pi/persist.conf` | link to `/harness-store/<entry>` | read-write, kept per project |
-| anything else in `/opt/pi-agent` (extension state, `tmp`, `bin`, `models-store.json`, lock files) | the container's own layer | read-write, lost at exit |
-| `~/<project>` (working folder) | the project | read-write |
-| `~/<project>/.pi` | `project_mounts/<project-id>/pi/.pi` (hides the project's own `.pi`) | read-write |
+| `~` (the host's `$HOME` path, HOME) | `project_mounts/<project-id>/home` | read-write, shared by the project's harnesses |
+| `/opt/<harness>` | overlay: lower (above) + upper `project_mounts/<project-id>/<harness>/config` | read-write, writes kept per project |
+| `/work/<project>` (working folder) | the project | read-write |
+| `/etc/wireguard/wg0.conf` | `egress/gateway/sandboxes/<sandbox-id>/wg0.conf` | read-only (not with `--bypass-egress`) |
 
-`/opt/pi-agent` is never mounted as a whole: that would hide the
-image's `npm/`, `git/` and `settings.json`. The mount points of the
-single entries are in the container's own layer, so nothing is created
-on the host for them. Mount points inside host folders must exist, or
-podman creates them owned by a container UID the user cannot remove.
-The start script creates them as the user: `<project>/` in the HOME
-folder and `.pi/` in the project (removed after the run if it created
-it).
+`project_mounts/<project-id>/` and `project_mounts/<project-id>/<harness>/`
+are never mounted as a whole.
 
-The read-only list is built when the container starts, from whatever is
-in `pi/agent/` at that time. Only `AGENT_DIR_NOT_READ_ONLY` in the start
-script is excluded: `settings.json`, `npm` and `git` (in the image),
-`auth.json` (read-write), `sessions` and `trust.json` (per project), and
-`tmp`, `bin` and `models-store.json`, which Pi writes while it runs. So
-anything added later (`skills/`, `prompts/`, `themes/`, `extensions/`,
-`mcp.json`, `AGENTS.md`, `SYSTEM.md`, ...) reaches sandbox containers
-read-only without a script change.
+`agent_sandbox_start.harness_mounts()` describes the config folder mount.
+The TUI's Mounts tab uses it too (type `ovl`, host `<lower> + <upper>`).
 
-The start script stops if `pi/agent/settings.json` has `packages`: it
-would be ignored. `build_sandbox_image.py` stops too.
+### Config changes (no review)
 
-### Extension state: lost unless listed in persist.conf
+Nothing is reviewed or approved for now. The TUI's Config tab lists the
+project's layer, one row per top-level entry of `/opt/<harness>`
+(`harness_config.changes()`: `changed`, `deleted` for a whiteout,
+`replaced` for an opaque folder; state like sessions included). `d` undoes
+an entry (`harness_config.reset()`: `podman unshare rm -rf`, since
+whiteouts and copied-up folders can be owned by container UIDs); the global
+version, if any, applies again at the next start.
 
-Pi and its extensions write files of their own into their agent folder (for example `models-store.json`, `pi-web-access/`, `web-search-cache/`, `tmp/`, `bin/`, lock files).
-In the container, whatever is written in `/opt/pi-agent` outside the mounted entries lands in the container's own layer and is deleted when the container stops
-
-Entries worth keeping (caches that save tokens, API calls and time) are listed in `persist.conf`: `<store-name> <container-path>` per line,  a trailing `/` on either token for a folder. The harness-level `pi/persist.conf` is the default list; a per-project `project_mounts/<project-id>/pi/persist.conf` adds or overrides. The two are merged; a conflict (same store-name or container-path with a different mapping) errors. What is kept is stored per project, in that project's `project_mounts/<project-id>/pi/` dir. The shipped default keeps only `pi-web-access/`; 
-
-At start:
-1. The start script merges the two confs and checks each entry (`read_persist(harness_conf, project_conf, mounted)`, with `mounted = mounted_entries(pi/agent)`: the read-only entries from `read_only_entries()` plus `auth.json`, `sessions`, `trust.json`). It stops  with an error on a container-path whose final component is `npm`,  `git`, `settings.json`, `extensions`, `skills`, `prompts`, `themes`, `auth.json`, `models.json`, `.built` (PERSIST_FORBIDDEN), the mounted  entries, or a malformed line.
-2. As the user, it creates a folder in `project_mounts/<project-id>/pi/<store-name>` for each folder entry. A folder created by root in the container would not be the user's.
-3. It passes the merged list to the container in `PI_PERSIST` as `<name>=<container-path>` pairs (space-separated), the mounted entry names in `PI_AGENT_MOUNTS`, and the host paths of the two confs in `PI_PERSIST_HARNESS_CONF` / `PI_PERSIST_PROJECT_CONF` (for the exit report's hint).
-4. The entrypoint, still root, replaces each `<container-path>` with a symlink to `/harness-store/<store-name>` (`/harness-store` is a read-write mount of `project_mounts/<project-id>/pi/`). Then it drops to the user and runs the command.
-
-A folder entry keeps everything written in it. A file entry is created
-in the store by the first write through the link. A file saved by
-writing a temp file and renaming it over the original replaces the link
-with a plain file, so that save is lost; keep its folder instead.
-
-At exit, the entrypoint (root again, after the command ends, also after
-a non-zero exit) prints what was written in `/opt/pi-agent` and is lost:
-top-level entries that hold anything newer than `.built` and not owned
-by root, except the mounted ones, the links, `npm`, `git`,
-`settings.json`, `tmp` and `*.lock`; and listed entries whose link was
-replaced by a plain file. It keeps the command's exit status. The
-`root` filter leaves out what a project image's `pi install` wrote at
-build time (newer than the harness's `.built`, but owned by root).
-
-The report goes to stderr (prefix `[sandbox]`), with a hint to add the
-entries to the project's `project_mounts/<project-id>/<harness>/persist.conf`,
-to `pi/persist.conf` (every project), or in the TUI. The same list is saved,
-machine-readable, as `/harness-store/.persist_report.tsv`
-(`project_mounts/<project-id>/<harness>/.persist_report.tsv` on the host):
-one line per entry, `<name>\t<type>\t<files>\t<kb>`, where type is `dir`,
-`file`, or `relinked` (listed in persist.conf but replaced by a rename);
-files and kb are empty unless dir. It is written as the host user (via
-`setpriv`), atomically (temp file + `mv`), and removed when there is
-nothing to report. A name with a tab or newline is printed but not saved.
-
-The entrypoint runs as PID 1 (`sh`). It traps INT and QUIT, so Ctrl+C
-ends only the command and the report still runs (without the trap, sh
-ends too). The command runs in the background and sh waits for it, so
-the TERM of `podman stop` (and HUP) is passed on at once and the report
-runs; with the command in the foreground, sh could not pass it on and
-podman killed the container after 10 s. A background command gets
-`/dev/null` as stdin and ignores INT and QUIT, so stdin is passed
-through fd 3 and `env --default-signal=INT,QUIT` resets the signals.
-Only SIGKILL (`podman kill`, or `podman stop` when the command does not
-exit within 10 s) skips the report.
-
-The persist store is the per-project harness dir
-(`project_mounts/<project-id>/pi/`), mounted read-write at
-`/harness-store`. The agent can change the cached content, but nothing
-Pi loads code or settings from can be listed (PERSIST_FORBIDDEN). For
-project-specific skills, `SYSTEM.md` and so on,
-use the project's `.pi` (`project_mounts/<project-id>/pi/.pi`).
+Known gap: the harness in the sandbox can make the same changes as the
+user (add an MCP server, install an extension, change the project's
+`.pi`, `.claude`, `.codex`), and they run in later runs of that project.
+Future: a review of these changes, and monitoring of the project folder
+(`.git/hooks`, `.claude`, ...). Startup files in HOME (`.bashrc`,
+`.gitconfig`) are not covered either.
 
 ### Project trust
 
-`trust.json` is per project: `project_mounts/<project-id>/pi/trust.json`, a single-file
-mount at `/opt/pi-agent/trust.json`. Pi rewrites it in place
-(`writeFileSync`, no rename), so a file mount works. Trusting or
-declining a project in one container is kept for every later container
-of that project, and no other project sees it. The file starts as `{}`,
-so Pi asks for trust at the first start of each project.
+Pi's `trust.json` is per project: it is state in the project's config
+layer (`project_mounts/<project-id>/pi/config/trust.json`). Trusting or
+declining a project in one container is kept for every later container of
+that project, and no other project sees it. Pi loads project resources
+only after project trust is granted.
 
-`auth.json` stays writable so that OAuth token refresh works. The agent
-can read and change it, so keep only credentials that the agent may use.
+### Project config
 
-### Project-level Pi config
+Harnesses read project-level config from a folder in the working folder
+(pi's `.pi`, Claude Code's `.claude`, Codex's `.codex`). That is the
+project's own folder at `/work/<project>/.pi` (and so on), used as it is:
+no copy and no extra mount. The harness merges the global and the project
+config itself. A change made in the sandbox is a change of the project
+folder.
 
-Pi reads project-level config only from `<cwd>/.pi` (`settings.json`,
-`extensions/`, `skills/`, `prompts/`, `themes/`, `SYSTEM.md`,
-`APPEND_SYSTEM.md`, project packages in `npm/` and `git/`). The start
-script mounts `project_mounts/<project-id>/pi/.pi` read-write at `~/<project>/.pi`, so
-`pi config`, settings changes and project packages persist on the host,
-in the sandbox, and never in the project folder. This keeps the project
-folder free of harness files, so it can be used with other harnesses.
+### Old layout
 
-If the project has its own `.pi` (for example from running Pi on the
-host), it is hidden under the mount and left unchanged; the start script
-logs a NOTE. If the project has no `.pi`, the start script creates an
-empty `.pi` as the mount point (podman would otherwise create it owned
-by a container UID the user cannot remove) and removes it after the run.
-
-The agent can change its project's `.pi`, including adding extensions
-or replacing `SYSTEM.md`. The change applies to later runs of the same
-project only: no other project and no host Pi reads `project_mounts/<project-id>/pi/.pi`.
-Pi loads project resources only after project trust is granted (see
-Project trust).
+`migrate_legacy_layout()` moves a project's files from the layout before
+the overlay, at its next start:
+- `project_mounts/<project-id>/<harness>/<entry>` (pi's `sessions/`,
+  `trust.json`, other stores) to `config/<entry>`; `persist.conf`,
+  `.persist_report.tsv` and `approved.json` are removed; an old `.pi` or
+  `project/` copy is left in place with a NOTE (the project's own config is
+  used now);
+- `.claude`, `.claude.json` (claude) and `.codex` (codex) from the
+  project's HOME to `config/`;
+- pi's session folder `--home-<user>-<name>--` to `--work-<name>--` (the
+  project moved to `/work/<name>`);
+- the old mount point `home/<name>/`, if empty.
 
 ### Container HOME
-`project_mounts/<project-id>/home` (`PROJECT_MOUNTS_DIR` in `paths.env`) is the container's `$HOME`, mounted at the host's `$HOME` path with the same `HOME`. Pi's config and sessions are in `/opt/pi-agent`, and the project is a separate mount, so neither lands in this folder. It is for other tools that write under `~`. (Persisted `/opt/pi-agent` caches live in `project_mounts/<project-id>/pi/`, not here — see "Extension state".)
+`project_mounts/<project-id>/home` (`PROJECT_MOUNTS_DIR` in `paths.env`) is the container's `$HOME`, mounted at the host's `$HOME` path with the same `HOME`. The harness config is in its config folder and the project is at `/work/<project>`, so neither lands in this folder. It is for other tools that write under `~`:
 - Extension caches, for example pi-lens (`~/.pi-lens`: downloaded tools, grammars, logs),
 - Npm and yarn caches (`~/.npm`, `~/.yarn`), `~/.cache`
 - shell history (`~/.bash_history`) in `--exec` shells.
@@ -1063,8 +1071,8 @@ The container runs as the host user, so it needs a writable HOME; it is
 on disk rather than tmpfs so caches survive between runs (otherwise
 pi-lens downloads its tools at every start). It is one folder per
 project, so nothing written there is shared between projects. It sits
-outside `pi/` because it is not specific to Pi: other agent harnesses
-can use the same per-project HOME.
+outside `<harness>/` because it is not specific to a harness: all harnesses
+of a project use the same HOME.
 
 ### Project image
 
@@ -1075,7 +1083,7 @@ harness), and an optional project image.
 A project normally runs on `localhost/<harness>:latest`. If
 `image_build/project_layer/<project-id>/Containerfile` exists
 (`PROJECT_LAYER_DIR` in `paths.env`), the project runs on its own image
-built from it, for system packages the agent cannot install itself.
+built from it, for system packages the harness cannot install itself.
 
 Building and running are separate. `image_build/build_sandbox_image.py`
 builds; `agent_sandbox_start.py` only runs and never builds. Both use
@@ -1086,7 +1094,7 @@ the start script looks for exactly the image the build script made.
   example `localhost/pi/home-user-my_project-photo_merge-c15`. The 3 hex
   characters are a hash of the project id, so the name stays the same at
   every build and two folders with the same name still differ. It is tagged with a fingerprint of every file in
-  `image_build/project_layer/<project-id>/` and the ID of the agent
+  `image_build/project_layer/<project-id>/` and the ID of the harness
   image. An image with that tag is up to date.
 - The start script checks that `sandbox-base`, the harness image and (if
   the project has a layer) the up-to-date project image exist. If one is
@@ -1105,58 +1113,123 @@ the start script looks for exactly the image the build script made.
   replaced are removed, except one a container still uses.
 - The build runs on the host network as root inside the build, outside
   the egress gateway. `image_build/` is never mounted into a container,
-  so the agent cannot change what is built.
-- The project `Containerfile` starts with `ARG AGENT_IMAGE` and
-  `FROM ${AGENT_IMAGE}`. `project_image.build()` passes the `--harness`
-  image as `--build-arg AGENT_IMAGE=localhost/<harness>:latest`,
+  so a sandbox cannot change what is built.
+- The project `Containerfile` starts with `ARG HARNESS_IMAGE` and
+  `FROM ${HARNESS_IMAGE}`. `project_image.build()` passes the `--harness`
+  image as `--build-arg HARNESS_IMAGE=localhost/<harness>:latest`,
   so one `Containerfile` works with every harness; each harness gets its
-  own project image, because the agent image ID is part of the tag.
-  `project_layer/Containerfile.example` is a template.
-- After the build, `build_sandbox_image.py` checks that the agent image's
+  own project image, because the harness image ID is part of the tag.
+  `project_layer/Containerfile.example` is a template; it also shows
+  per-project `pi install` lines and startup scripts (200-299).
+- After the build, `build_sandbox_image.py` checks that the harness image's
   layers are the start of the project image's layers. A `Containerfile`
   `FROM sandbox-base` (or any other image) would build, but the container
   would have no harness in it, so the script removes that image and
   stops with an error naming the two lines to use.
-- `--base-image` runs the project on the agent image anyway.
+- `--base-image` runs the project on the harness image anyway.
 - The runtime config dir and mounts are harness-parameterized: the start
   script derives `<AGENT_SANDBOX_ROOT>/<harness>/` from `--harness` and uses
-  the same `agent/`, `persist.conf` layout for any
-  harness. Today only the `pi` harness has an image and an agent contract
-  (`/opt/pi-agent`, the `pi` command, the entrypoint); a second harness needs
-  its own Containerfile in `image_build/harness_layer/<name>/` and its own
-  agent contract before it can run.
+  the same `config/`, `.cache/`, `secrets.env` layout for any harness.
+
+### Adding a harness
+
+Nothing in the start script, the image build or the TUI names a harness.
+A harness is `image_build/harness_layer/<name>/Containerfile` (plus its
+`startup_scripts.d/`), a plain Containerfile:
+
+```dockerfile
+FROM localhost/sandbox-base:latest
+RUN npm install -g <package>                 # install the harness (and Node etc.)
+ENV <its own var>=/opt/<name>                # its config folder
+COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+RUN sandbox-startup-check harness            # its startup scripts, 100-199
+CMD ["<name>"]
+```
+
+| Harness | Config env var | CMD |
+|---|---|---|
+| pi | `PI_CODING_AGENT_DIR=/opt/pi` | `pi` |
+| claude | `CLAUDE_CONFIG_DIR=/opt/claude` | `claude` |
+| codex | `CODEX_HOME=/opt/codex` | `codex` |
+
+The folder name is the harness name: the `--harness` choice, the image
+`localhost/<name>:latest`, the config folder `/opt/<name>` and the host
+folders `<name>/config/`, `project_mounts/<id>/<name>/`. What the image
+puts in `/opt/<name>` becomes the bottom of the config folder (see "The
+config folder: an overlay per project").
+
+### Startup scripts
+
+`sandbox-base` sets `ENTRYPOINT ["/usr/local/bin/sandbox-entrypoint"]`. The
+start script runs the container with `--user 0`, `--init` and no
+`--entrypoint`; the command is the image's `CMD` (the harness), or
+`sh -c "<command>"` with `--exec "<command>"`.
+
+1. `sandbox-entrypoint` (as root) runs `sandbox-startup-check --verify`.
+2. It runs `/etc/sandbox/startup_scripts.d/root/*` in name order, as root.
+3. It drops root: `setpriv` to `HOST_UID`/`HOST_GID`, no groups, no
+   capabilities (inheritable and bounding sets cleared), and runs
+   `/usr/local/lib/sandbox/run-user`.
+4. `run-user` runs `/etc/sandbox/startup_scripts.d/user/*` in name order,
+   as the host user.
+5. It `exec`s the command, as the host user.
+
+A failing script stops the start. `--init` makes a small init PID 1: it
+passes Ctrl+C and the TERM of `podman stop` on to the command and reaps
+children.
+
+Each layer's build folder has `startup_scripts.d/root/` and
+`startup_scripts.d/user/` (an empty one holds `.gitkeep`). The layer's
+Containerfile copies them into `/etc/sandbox/startup_scripts.d/` and runs
+the check for its layer:
+
+| Layer | Folder | Range |
+|---|---|---|
+| base | `image_build/sandbox_base/startup_scripts.d/` | 000-099 |
+| harness | `image_build/harness_layer/<harness>/startup_scripts.d/` | 100-199 |
+| project | `image_build/project_layer/<project-id>/startup_scripts.d/` (optional) | 200-299 |
+
+Base has `root/010-wireguard`: it runs `sandbox_wg_up` (the tunnel, see
+"Sandbox container WireGuard setup") only when `SANDBOX_EGRESS=1`, which
+the start script sets unless `--bypass-egress`. The harnesses have none yet.
+
+`sandbox-startup-check` (`image_build/sandbox_base/sandbox-startup-check.sh`,
+POSIX sh, one script for all layers):
+
+| When | Fails on |
+|---|---|
+| build (`sandbox-startup-check base\|harness\|project`) | a name that is not `NNN-<letters, digits, . _ ->`; two scripts in one folder with the same number; a new script outside the layer's range; a script that is not a root-owned executable file writable only by root (or a folder `root/`, `user/` that is not root's); a lower layer's script changed or removed |
+| start (`--verify`) | any script added, changed or removed since the build |
+
+At build it appends each new script (layer, path, sha256) to
+`/etc/sandbox/startup_scripts.d/.manifest`; `--verify` compares the scripts
+with it. The image's files belong to root and the harness runs as the host
+user without capabilities, so the scripts cannot be changed at run time
+(verified); `--verify` checks it anyway.
 
 ### Environment and command
-
-`PI_CODING_AGENT_DIR` comes from the image, so `pi` behaves the
-same whether it is the default command or run with `--exec`:
 
 | Variable / option | Value |
 |---|---|
 | `HOME` | the host's `$HOME` (for example `/home/user`) |
-| `PI_CODING_AGENT_DIR` | `/opt/pi-agent` (`ENV` in the pi Containerfile) |
-| `PI_PERSIST` | the checked entries of `pi/persist.conf` |
-| `PI_AGENT_MOUNTS` | the entry names mounted on `/opt/pi-agent` (for the exit report) |
-| `PI_PERSIST_HARNESS_CONF`, `PI_PERSIST_PROJECT_CONF` | host paths of the two persist.conf files (for the exit report's hint) |
-| working folder (`--workdir`) | `$HOME/<project folder name>` |
+| `USER` | the host user |
+| `PATH` | the image's `PATH`, then `~/.local/bin` (last, so it cannot replace a system command) |
+| `HOST_UID`, `HOST_GID` | the host user's IDs (the entrypoint drops root to them) |
+| `SANDBOX_EGRESS` | `1` unless `--bypass-egress` (base `010-wireguard` brings up the tunnel) |
+| the harness's config var | from the image's `ENV` (for example `PI_CODING_AGENT_DIR=/opt/pi`) |
+| working folder (`--workdir`) | `/work/<project folder name>` |
 
-The entrypoint (`ENTRYPOINT` in the start script, run by `/bin/sh` as
-root) creates the persist links, drops root (`setpriv` to the host
-user) and runs the command without `exec`, then prints the exit report
-(and saves it to `/harness-store/.persist_report.tsv`) and exits with the command's status. The command is `pi` by default, or `sh -c "<command>"` with `--exec "<command>"`.
-The start script does not pass arguments
-through `--`; options for Pi go in the `--exec` command, for example
-`--exec "pi --resume"`.
+The start script does not pass arguments through `--`; options for the
+harness go in the `--exec` command, for example `--exec "pi --resume"`.
 
 ### Session isolation
 
 Each container sees only its own project's state. The start script
-mounts `project_mounts/<project-id>/pi/sessions`, `project_mounts/<project-id>/pi/trust.json`,
-`project_mounts/<project-id>/pi/.pi` and `project_mounts/<project-id>/home`, and
-never mounts `project_mounts/<id>/pi/` or `project_mounts/<id>/home/`, which hold every
-project's. Sessions are not stored inside the config dir. `pi/agent/sessions/` is
-never mounted; the start script refuses to run if it is not empty (the
-old layout).
+mounts the project's config layer (`project_mounts/<project-id>/<harness>/config`,
+as the overlay's upper folder) and `project_mounts/<project-id>/home`, and
+never mounts `project_mounts/`, `project_mounts/<id>/` or
+`project_mounts/<id>/<harness>/`. Sessions are state in the project's
+config layer, never in the global config.
 
-As on a host, Pi files sessions in a subfolder named after the working
-folder, for example `project_mounts/<project-id>/pi/sessions/--home-node-photo_merge--/`.
+As on a host, pi files sessions in a subfolder named after the working
+folder, for example `project_mounts/<project-id>/pi/config/sessions/--work-photo_merge--/`.

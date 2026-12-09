@@ -1,0 +1,33 @@
+# Claude Code harness: sandbox-base + Node and Claude Code.
+FROM localhost/sandbox-base:latest
+
+# Node 24 (copied from the official image so no extra apt repository is needed).
+COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# Development tools the agent uses for terminal tasks.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl python3 python3-venv python3-pip fd-find ripgrep \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g @anthropic-ai/claude-code && claude --version
+
+# The image is rebuilt to update; no self-update (the install is root's) and no
+# traffic beyond the API (telemetry, error reporting), which the allowlist
+# would block anyway.
+ENV DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+
+# claude's config folder: /opt/<harness>, like every harness. At run time the
+# start script mounts it as an overlay: the global config claude/config/ at the
+# bottom, the project's own changes on top, kept per project (login, sessions,
+# `claude mcp add`, settings changes).
+ENV CLAUDE_CONFIG_DIR=/opt/claude
+
+# This layer's startup scripts (100-199; none yet), checked.
+COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+RUN sandbox-startup-check harness
+
+CMD ["claude"]

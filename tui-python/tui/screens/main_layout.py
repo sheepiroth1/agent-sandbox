@@ -20,7 +20,7 @@ from ..widgets.filter_bar import FilterBar
 from .mounts import MountsTable
 from .network_log import NetworkLog
 from .network_rule_per_project import NetworkRules
-from .persist import PersistTable
+from .config_changes import ConfigTable
 
 # Status icon + row colour. The icon carries the meaning (play = running,
 # stop square = stopped, half circle = creating); the colour reinforces it.
@@ -204,7 +204,7 @@ class SandboxList(VerticalScroll):
 
 
 class RightPane(TabbedContent):
-    """Right pane: Network Log / Network Rules / Mounts / Persist sub-tabs.
+    """Right pane: Network Log / Network Rules / Mounts / Config sub-tabs.
 
     The tab bar's LEFT is overridden so that at the leftmost sub-tab (Network
     Log) it exits to the sandbox list instead of switching tabs; elsewhere LEFT
@@ -257,8 +257,8 @@ class MainLayout(Horizontal):
             with TabPane("Mounts", id="tab-mounts"):
                 yield FilterBar(noun="mounts", id="mounts-filter")
                 yield MountsTable()
-            with TabPane("Persist", id="tab-persist"):
-                yield PersistTable()
+            with TabPane("Config", id="tab-config"):
+                yield ConfigTable()
 
     @property
     def sandbox_list(self) -> SandboxList:
@@ -309,6 +309,6 @@ class MainLayout(Horizontal):
         except Exception:
             pass
         try:
-            self.query_one(PersistTable).set_profile(pid)
+            self.query_one(ConfigTable).set_profile(pid)
         except Exception:
             pass

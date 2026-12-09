@@ -1,6 +1,7 @@
-# Base image of every harness: the network plumbing only.
+# Base image of every harness: the network plumbing and the entrypoint.
 # Each harness in harness_layer/<name>/ builds FROM this image and adds its own
-# runtime (Node, Python, ...) and tools. Image tag: localhost/sandbox-base.
+# runtime (Node, Python, ...), tools and CMD. Image tag: localhost/sandbox-base.
+# Build context: image_build/ (hence the sandbox_base/ prefix below).
 FROM docker.io/library/debian:bookworm-slim
 
 # wireguard-tools and iproute2: tunnel setup (sandbox_wg_up). ca-certificates:
@@ -13,9 +14,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     util-linux \
     && rm -rf /var/lib/apt/lists/*
 
-COPY packages/boringtun-cli /usr/local/bin/boringtun-cli
-COPY sandbox_base/sandbox_wg_up.sh /usr/local/bin/sandbox_wg_up
-RUN chmod +x /usr/local/bin/boringtun-cli /usr/local/bin/sandbox_wg_up
+COPY --chmod=755 packages/boringtun-cli /usr/local/bin/boringtun-cli
+COPY --chmod=755 sandbox_base/sandbox_wg_up.sh /usr/local/bin/sandbox_wg_up
+
+# The entrypoint: checks and runs the startup scripts of every layer
+# (/etc/sandbox/startup_scripts.d/root/ as root, then user/ as the host user),
+# then the command (the harness's CMD, or --exec).
+COPY --chmod=755 sandbox_base/sandbox-entrypoint.sh /usr/local/bin/sandbox-entrypoint
+COPY --chmod=755 sandbox_base/sandbox-run-user.sh /usr/local/lib/sandbox/run-user
+COPY --chmod=755 sandbox_base/sandbox-startup-check.sh /usr/local/bin/sandbox-startup-check
+
+# This layer's startup scripts (000-099), checked. Every later layer does the
+# same with its own folder and range (harness 100-199, project 200-299).
+COPY --chmod=755 sandbox_base/startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+RUN sandbox-startup-check base
 
 # No user is created here: the start script adds the host user (name, UID,
 # HOME path) to /etc/passwd at run time and mounts the project's HOME there.
+ENTRYPOINT ["/usr/local/bin/sandbox-entrypoint"]

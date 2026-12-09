@@ -1,0 +1,7 @@
+#!/bin/sh
+# Base layer: bring up the WireGuard tunnel to the egress gateway and route all
+# traffic through it. Only when the sandbox uses the gateway: the start script
+# then sets SANDBOX_EGRESS=1 and mounts /etc/wireguard/wg0.conf. With
+# --bypass-egress there is no tunnel.
+[ "${SANDBOX_EGRESS:-}" = 1 ] || exit 0
+exec sandbox_wg_up

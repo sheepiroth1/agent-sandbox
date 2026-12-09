@@ -19,7 +19,7 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 +------------------------------------------------------------------------+
 | [Sandboxes]   [Network Rules (Global)]   [Build & Images]              |  top tab bar (L0)
 +--------------------------+---------------------------------------------+
-| >  NAME           HARNESS |  Network Log  Network Rules  Mounts         |  right-pane sub-tabs
+| >  NAME           HARNESS |  Network Log  Network Rules  Mounts  Config |  right-pane sub-tabs
 |    photo_merge    pi      |                                             |
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
@@ -65,7 +65,7 @@ key bold in the key colour, `: `, action text, a dim ` • ` between entries
 |---|---|
 | Sandbox list | `c: create • e: edit • d: delete • space: start/stop • s: shell • i: info` |
 | Right pane — Network Rules | `c: create • e: edit • d: delete • space: expand • A: expand all • s: sort` (`A:collapse all` once everything is expanded) |
-| Right pane — Persist | `a: add suggestion • c: create • d: delete` |
+| Right pane — Config | `d: undo` |
 | Right pane — Mounts | *(empty; `/` search is global)* |
 | Right pane — Network Log | `s: sort` (`/` search is global) |
 | Top tab bar / right-pane tab bar | *(empty)* |
@@ -79,7 +79,7 @@ reloaded. It is generic: a widget takes part by defining
 focused widget to the first one with `refresh_view`; on a tab bar it takes the
 first one in that bar's active tab (`App._refresh_target`). A new tab only
 needs `refresh_view` on its widget. Today: sandbox list, Network Log, Network
-Rules, Mounts, Persist, Network Rules (Global), Build & Images. On Build & Images every `b` and
+Rules, Mounts, Config (`refreshed config`), Network Rules (Global), Build & Images. On Build & Images every `b` and
 `r` asks first (the gateway, an image others are built on, or a per-project
 image alike).
 
@@ -301,7 +301,7 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
 - PORTS wraps after commas, so a port or range is never split
   (`textutil.wrap_ports`) — both rules tables.
 - FILE wraps via `textwrap`; so do the Mounts paths (CONTAINER PATH, HOST
-  SOURCE) and the Persist NAME / CONTAINER PATH / NOTE.
+  SOURCE) and the Config ENTRY / CHANGE.
 - Row height = max wrapped lines across cells; passed to `add_row(height=)`.
 
 ### Scroll behaviour — CRITICAL (this was a recurring bug)
@@ -428,6 +428,15 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
 | Global rules | ENTRY(d) PORTS(f) FILE(d) |
 | Build & Images | IMAGE(d, tree-indented) STATE(f) SIZE(f) BUILT(f) SECTION(f) |
 | Mounts | CONTAINER PATH(d) HOST SOURCE(d) MODE(f) TYPE(f) PERSIST(f) |
+| Config | ENTRY(d) FILES(f) CHANGE(d) |
+
+Mounts: TYPE is `bind`, `ovl` (overlay) or `dev`. The harness config folder
+(`/opt/<harness>`, e.g. `/opt/pi`) is one `ovl` row, MODE `rw`, HOST SOURCE
+`<lower> + <upper>` (the global config, then
+`project_mounts/<id>/<harness>/config`); the project is at
+`/work/<project>` (its own `.pi`, `.claude`, `.codex` inside; no separate
+project-config row).
+PERSIST `*` = kept on the host.
 
 ---
 
@@ -438,7 +447,7 @@ Principle: **arrows are logical and hierarchical; never randomly jump focus.**
 ### Levels
 - L0: top tab bar (Sandboxes / Network Rules (Global) / Build & Images).
 - L1: Sandboxes tab splits into left sandbox list and right pane (Network Log /
-  Network Rules / Mounts sub-tabs).
+  Network Rules / Mounts / Config sub-tabs).
 - L2: a table/tree.
 
 ### Rules
@@ -527,16 +536,15 @@ Every popup (forms, search, command, help, confirm, info, sort) shares one base:
     `↓` re-enters it) or, in a Select (Type / Harness), stays on it.
     In a plain single-line field (`↑`/`↓` with no dropdown) nothing happens.
 - **Two-step tab** (every text field with ghost text or a dropdown —
-  `widgets/assist_input.py`: project folder, rule category, IP prefix,
-  persist container path):
+  `widgets/assist_input.py`: project folder, rule category, IP prefix):
   1. ghost text showing, or the dropdown open → `tab` **accepts** it (the
      ghost text, else the dropdown's first option), closes the dropdown and
      stays in the field;
   2. nothing to accept → `tab` moves to the next field.
   `shift+tab` always moves back — it never accepts.
   *Ghost text* = the faded completion after the cursor, or — in an empty
-  field whose placeholder is a real value (`/home/user`, `32`,
-  `/opt/pi-agent/`) — that placeholder. Descriptive placeholders ("blank =
+  field whose placeholder is a real value (`/home/user`, `32`)
+  — that placeholder. Descriptive placeholders ("blank =
   catch-all…") are never filled.
 - **suppress_ghost**: `backspace` / `delete` set it (ghost text hidden,
   dropdown closed — so `tab` right after erasing moves on instead of
@@ -598,25 +606,28 @@ Same popup in edit mode: the folder is shown (fixed); harness, **Route via
 Egress Gateway** and **Enable IPv6** can change (`enter:save`). The profile is
 updated; the new settings apply the next time the sandbox starts.
 
-### Persist (right-pane sub-tab, after Mounts)
+### Config (right-pane sub-tab, after Mounts, `tab-config`)
 ```
- STATE     NAME             CONTAINER PATH                  FROM      NOTE
- kept      pi-web-access/   /opt/pi-agent/pi-web-access/    harness
- kept      ext-state/       /opt/pi-agent/ext-state/        project
- not kept  notes.json       /opt/pi-agent/notes.json        last run  file
+ ENTRY                  FILES  CHANGE
+ mcp.json                   1  changed
+ npm                      214  changed
+ sessions                  12  changed
 ```
-- Kept = the merge of `<harness>/persist.conf` (harness default, read-only
-  here) and `project_mounts/<id>/<harness>/persist.conf` (per project).
-- **not kept** = what the last run wrote in /opt/pi-agent and lost — the start
-  script saves its exit report to `project_mounts/<id>/<harness>/.persist_report.tsv`
-  (`name\ttype\tfiles\tkb`, type = dir | file | relinked).
-- `a` adds the selected suggestion to the project file; `c` creates an entry
-  (store name → container path auto-filled under /opt/pi-agent — `tab` in an
-  empty path fills `/opt/pi-agent/` — folder checkbox); `d` removes a project entry (confirm; the saved data stays on
-  disk). `d` on a harness default shows a message pointing at that file.
-- Every change is validated with the start script's own `read_persist`
-  (forbidden names like settings.json/npm, already-mounted entries, conflicts
-  between the two files) before writing, and applies at the next start.
+- `#config-table`. What the selected sandbox's project wrote in its harness
+  config folder `/opt/<harness>`: its own layer over the global config
+  (`project_mounts/<id>/<harness>/config/`). One row per top-level entry,
+  state like sessions included. No status column: there is no approval.
+- FILES: files under the entry in the project's layer.
+- CHANGE: `changed` (the project's own copy, or a new entry), `deleted`
+  (hides the global entry), `replaced` (a folder that hides the global one's
+  content).
+- `d` undoes the selected entry (confirm): removes the project's copy
+  (`podman unshare rm -rf`, `harness_config.reset`); the global version, if
+  any, applies at the next start.
+- Empty: `no changes — the project uses the global config`.
+- F5 refreshes it (`refreshed config`).
+- The same functions as the start script (`helper_scripts/harness_config.py`),
+  so the TUI and the start never differ.
 
 ## 8d. Build & Images tree
 
@@ -625,7 +636,7 @@ no panel title):
 ```
 localhost/sandbox-base:latest
 ├─ localhost/pi:latest                      (FROM sandbox-base)
-│  └─ localhost/pi/<project>:<tag>          (FROM ${AGENT_IMAGE} = harness)
+│  └─ localhost/pi/<project>:<tag>          (FROM ${HARNESS_IMAGE} = harness)
 └─ localhost/claude:latest
 localhost/egress-gateway:latest             (independent root, FROM debian)
 ```
@@ -657,9 +668,8 @@ table), not the tab bar.
 moved up into the deleted row's place — or on the last row if that position
 no longer exists; never back at the top. Every table and tree: sandbox list,
 both rules tables (per-project keeps the *position*, not the deleted row's
-bound id, which a reload may give to another bound), Persist (by position,
-not by name — the deleted name can come back as a "not kept" row
-elsewhere), Build & Images (after prune / rebuild). This applies to add/edit/delete in both rules tables,
+bound id, which a reload may give to another bound), Config (by position,
+not by name), Build & Images (after prune / rebuild). This applies to add/edit/delete in both rules tables,
 sandbox stop/remove, and build actions.
 
 In Textual this required: the form modal calls `self.dismiss()` (not
@@ -776,7 +786,7 @@ scroll natively and would be the right choice.
 | `tui/widgets/navigable_table.py` | `NavigableDataTable` — arrow focus hand-off at table edges, scroll keep / centre |
 | `tui/widgets/form.py` | Shared popup layout: `row()`, `FieldError`, `ErrorPanel` (build log only), `ActionPanel`, `PlainCheckbox`, `SpaceSelect`, `IPv4Field` |
 | `tui/screens/rule_file_error.py` | Sticky message + `x:delete that line` for a rules file the gateway can't load |
-| `tui/controllers/persist.py`, `tui/screens/persist.py` | Persist sub-tab: kept entries, last-run suggestions, add/create/delete |
+| `tui/controllers/config_changes.py`, `tui/screens/config_changes.py` | Config sub-tab: the project's config changes per entry, undo |
 | `tui/widgets/popup.py` | `Popup` base: priority esc, enter = submit, tab / shift+tab between fields, anchored errors |
 | `tui/widgets/assist_input.py` | `AssistInput` + `AssistDropdown` — ghost text, two-step tab, suppress_ghost, auto dropdown |
 | `tui/widgets/banner.py` | `InlineBanner` — the message line above the keybar (errors / warnings, next-step keys) |

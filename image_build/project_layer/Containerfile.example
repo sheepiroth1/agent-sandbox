@@ -1,20 +1,26 @@
 # Example project image. Copy it to project_layer/<project-id>/Containerfile.
 #
-# AGENT_IMAGE is passed in by image_build/build-sandbox-image.py --project
-# (helper_scripts/project_image.py, podman build --build-arg AGENT_IMAGE=...).
+# HARNESS_IMAGE is passed in by image_build/build_sandbox_image.py --project
+# (helper_scripts/project_image.py, podman build --build-arg HARNESS_IMAGE=...).
 # It is the image of the harness chosen with --harness, for example
 # localhost/pi:latest, so this one file works with every harness.
-# agent-sandbox-start.py never builds; it only runs the built image.
+# agent_sandbox_start.py never builds; it only runs the built image.
 # Keep these two lines first.
-ARG AGENT_IMAGE
-FROM ${AGENT_IMAGE}
+ARG HARNESS_IMAGE
+FROM ${HARNESS_IMAGE}
 
 # Add what the project needs. The build runs as root, on the host network.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Pi extensions for this project only, added to the ones of the harness image
-# (/opt/pi-agent). One line per extension, npm or git:
+# pi extensions for this project only, added to the ones of the harness image
+# (/opt/pi). One line per extension, npm or git:
 # RUN pi install npm:<package>
 # RUN pi install https://github.com/<user>/<repo>
+
+# Startup scripts for this project (200-299): put them in
+# startup_scripts.d/root/ (run as root) or startup_scripts.d/user/ (run as the
+# host user), next to this file, named NNN-<name>, then uncomment:
+# COPY --chmod=755 startup_scripts.d/ /etc/sandbox/startup_scripts.d/
+# RUN sandbox-startup-check project

@@ -5,13 +5,12 @@ Layers, always in this order:
   localhost/sandbox-base       image_build/sandbox_base/Containerfile
   localhost/<harness>            image_build/harness_layer/<harness>/Containerfile (FROM sandbox-base)
   project image (optional)     image_build/project_layer/<project-id>/Containerfile
-                               (FROM ${AGENT_IMAGE}, the --harness image)
+                               (FROM ${HARNESS_IMAGE}, the --harness image)
 
 The gateway and boringtun have their own build.sh in egress/ and boringtun_cli/.
 """
 
 import argparse
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -91,22 +90,10 @@ def build_harness(env: dict, harness: str, rebuild: bool):
     log(f"{'Rebuilding (no cache) ' if rebuild else ''}{image}")
     # --pull=never keeps FROM localhost/sandbox-base local. Other images the
     # Containerfile copies from (e.g. node for pi) are fetched as needed.
-    extra = []
-    if harness == "pi":
-        # Pi's host preferences go into the image's settings.json. The
-        # Containerfile reads them with COPY --from=host-settings. The harness
-        # runtime config dir is <AGENT_SANDBOX_ROOT>/<harness>/ (selected by
-        # --harness, not in paths.env); its agent/ holds settings.json.
-        pi_agent_dir = Path(env["AGENT_SANDBOX_ROOT"]) / harness / "agent"
-        settings = pi_agent_dir / "settings.json"
-        if not settings.is_file():
-            sys.exit(f"ERROR: {settings} not found. Create it (an empty {{}} is enough).")
-        if "packages" in json.loads(settings.read_text()):
-            log(f"NOTE: {settings} has \"packages\", which is ignored. Specify packages to "
-                "install in the Containerfile (RUN pi install ...) instead.")
-        extra = ["--build-context", f"host-settings={pi_agent_dir}"]
+    # The host's global harness config is not part of the build: the start
+    # script puts it on top of the image's /opt/<harness> at run time.
     subprocess.run(["podman", "build", "--pull=never", *(["--no-cache"] if rebuild else []),
-                    *extra, "-t", image, "-f", str(folder / "Containerfile"), str(folder)],
+                    "-t", image, "-f", str(folder / "Containerfile"), str(folder)],
                    check=True)
 
 
