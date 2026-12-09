@@ -129,6 +129,11 @@ class PersistTable(NavigableDataTable):
         self._profile_id = profile_id
         self.refresh_entries()
 
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh)."""
+        self.refresh_entries()
+        return "persist"
+
     def refresh_entries(self, select: str | None = None, by_position: bool = False) -> None:
         """Reload. Cursor: on `select`, else on the same entry, or with
         `by_position` (after a delete) at the same position / the last row."""

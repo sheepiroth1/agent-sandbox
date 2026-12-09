@@ -87,6 +87,11 @@ class GlobalRulesScreen(Vertical):
             return theme.c(self._PLACEHOLDER_COLOR)
         return theme.c(self._KIND_COLOR.get(r.kind, "text"))
 
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh)."""
+        self.refresh_table()
+        return "global rules"
+
     def refresh_table(self, select: al.Rule | None = None, center: bool = False) -> None:
         """Rebuild rows, keeping the cursor + viewport (or selecting `select`,
         optionally centred)."""

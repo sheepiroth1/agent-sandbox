@@ -239,16 +239,35 @@ def _api_failed() -> None:
         _state.update(ok=False, checked=0.0)
 
 
+_event_conns: set = set()   # open events streams (watch_events)
+
+
+def _close_event_streams() -> None:
+    """End the open events streams. `podman system service` does not exit on
+    SIGTERM while a client connection is open (measured: still running 15 s
+    later), and shutting the socket down also wakes the thread reading it."""
+    with _lock:
+        conns = list(_event_conns)
+    for conn in conns:
+        try:
+            if conn.sock is not None:
+                conn.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
 def shutdown() -> None:
     """Stop the private service if this process started it."""
     global _proc
+    _close_event_streams()
     proc, _proc = _proc, None
     if proc is None or proc.poll() is not None:
         return
     proc.terminate()
     try:
         proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        # Still busy, or ctrl+c again while waiting: stop it now, quietly.
         proc.kill()
     try:
         os.unlink(private_socket())
@@ -396,6 +415,8 @@ def watch_events(on_event, stop: threading.Event) -> None:
             stop.wait(2.0)
             continue
         conn = _UnixHTTPConnection(_state["path"], timeout=None)
+        with _lock:
+            _event_conns.add(conn)
         try:
             conn.request("GET", f"{_API}/events?stream=true&filters={flt}",
                          headers={"Host": "d"})
@@ -420,8 +441,11 @@ def watch_events(on_event, stop: threading.Event) -> None:
                 name = ((e.get("Actor") or {}).get("Attributes") or {}).get("name", "")
                 on_event(name, action)
         except (OSError, http.client.HTTPException):
-            _api_failed()
+            if not stop.is_set():
+                _api_failed()
         finally:
+            with _lock:
+                _event_conns.discard(conn)
             conn.close()
         stop.wait(0.5)
 

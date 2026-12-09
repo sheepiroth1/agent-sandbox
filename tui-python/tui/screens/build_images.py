@@ -254,6 +254,11 @@ class BuildImagesScreen(Vertical):
     def on_resize(self, event) -> None:
         self._fit_columns()
 
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh)."""
+        self.refresh_table()
+        return "images"
+
     def refresh_table(self) -> None:
         """Reload the image inventory off the UI thread (podman is slow), then
         render. Resizes/tab switches only re-render the cached rows."""
@@ -337,37 +342,38 @@ class BuildImagesScreen(Vertical):
         if not row:
             self.app.show_banner("No image selected.")
             return
-        self._confirm_gateway(row.name, lambda: self._with_cascade(row.name, rebuild=False))
+        self._confirm_build(row.name, rebuild=False)
 
     def action_rebuild(self) -> None:
         row = self._selected()
         if not row:
             self.app.show_banner("No image selected.")
             return
-        self._confirm_gateway(row.name, lambda: self._with_cascade(row.name, rebuild=True))
+        self._confirm_build(row.name, rebuild=True)
 
-    def _confirm_gateway(self, ref: str, go) -> None:
-        """The egress gateway image: confirm first (every sandbox's traffic
-        goes through it); other images go straight on."""
-        if ref != imgc.GATEWAY:
-            go()
+    def _confirm_build(self, ref: str, rebuild: bool) -> None:
+        """Every build / rebuild asks once, then runs:
+        - the egress gateway: a warning (every sandbox's traffic goes through it);
+        - an image other images are built on: the list of those (they become stale);
+        - any other image (e.g. a per-project image): a plain confirmation."""
+        verb = "rebuild" if rebuild else "build"
+        go = lambda: self._run_build(ref, rebuild)  # noqa: E731
+        if ref == imgc.GATEWAY:
+            self.app.push_screen(ConfirmScreen(
+                f"{verb} egress gateway", [], go,
+                header=f"{verb.capitalize()} the egress gateway image? A running gateway "
+                       "keeps the old image until it restarts (g, then r).", footer=""))
             return
-        self.app.push_screen(ConfirmScreen(
-            "build egress gateway", [], go,
-            header="Build the egress gateway image? A running gateway keeps the old "
-                   "image until it restarts (g, then r).", footer=""))
 
-    def _with_cascade(self, ref: str, rebuild: bool) -> None:
         # The affected-children lookup queries podman — do it off the UI loop.
         def done(affected):
             if affected:
-                self.app.push_screen(ConfirmScreen(
-                    f"{'rebuild' if rebuild else 'build'} {ref}",
-                    affected,
-                    lambda: self._run_build(ref, rebuild),
-                ))
+                self.app.push_screen(ConfirmScreen(f"{verb} {ref}", affected, go))
             else:
-                self._run_build(ref, rebuild)
+                how = " without the build cache" if rebuild else ""
+                self.app.push_screen(ConfirmScreen(
+                    f"{verb} image", [ref], go,
+                    header=f"{verb.capitalize()} this image{how}?", footer=""))
         self.app.run_bg(lambda: imgc.cascade_affected(ref), done)
 
     def action_rebuild_tree(self) -> None:

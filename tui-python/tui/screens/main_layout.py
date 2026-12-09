@@ -179,6 +179,11 @@ class SandboxList(VerticalScroll):
             except Exception:
                 pass
 
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh): reload the sandbox status."""
+        self.app._refresh_status()
+        return "sandboxes"
+
     def refresh_rows(self) -> None:
         """Instant repaint from the profile cache, then a background status
         reload (never blocks on podman)."""
@@ -237,10 +242,7 @@ class MainLayout(Horizontal):
     #nl-tally { height: 1; padding: 0 1; }
     """
 
-    # Sandboxes-tab-wide keys (not active on the other top tabs).
-    BINDINGS = [
-        ("r", "app.refresh", "refresh"),
-    ]
+    # Refresh is F5, global (App.action_refresh): it reloads the active tab.
 
     def compose(self) -> ComposeResult:
         yield SandboxList()

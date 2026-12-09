@@ -116,6 +116,25 @@ async def run(t: Checker) -> None:
             argv = imgc.build_argv("localhost/egress-gateway:latest", True)
             t.check("gateway image builds with image_build/egress/build.sh",
                     argv is not None and argv[-1].endswith("image_build/egress/build.sh"), argv)
+        # A per-project image (nothing built on it): b and r ask too.
+        proj_row = next((i for i, nm in enumerate(names) if "/pi/" in nm), None)
+        t.check("build: a per-project image is listed", proj_row is not None, names)
+        if proj_row is not None:
+            proj_ref = bs._visible_rows()[proj_row].name
+            for key, rebuild in (("b", False), ("r", True)):
+                b.focus(); b.move_cursor(row=proj_row); await pilot.pause(0.1)
+                n = len(calls)
+                await pilot.press(key); await pilot.pause(0.5)
+                scr = app.screen
+                t.check(f"{key} on a per-project image: asks first, nothing built yet",
+                        type(scr).__name__ == "ConfirmScreen" and len(calls) == n
+                        and proj_ref in str(scr.query_one(".c-list").render()), type(scr).__name__)
+                await pilot.press("n"); await pilot.pause(0.3)
+                t.check(f"{key}, then n: nothing built", not [c for c in calls[n:] if c[0] == "build"])
+                await pilot.press(key); await pilot.pause(0.5)
+                await pilot.press("y"); await pilot.pause(0.4)
+                t.check(f"{key}, then y: the project image {'re' if rebuild else ''}build starts (stubbed)",
+                        ("build", proj_ref, rebuild) in calls, calls[-2:])
         # a: rebuild this and every child, in order
         b.move_cursor(row=0); await pilot.pause(0.1)
         await pilot.press("a"); await pilot.pause(0.6)

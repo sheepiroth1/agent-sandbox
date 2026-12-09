@@ -15,7 +15,7 @@ from ..widgets.popup import Popup
 
 
 _HELP = """[b]Sandboxes[/b]
-  c:create • e:edit • d:delete • space:start/stop • s:shell • i:info • r:refresh
+  c:create • e:edit • d:delete • space:start/stop • s:shell • i:info
 
 [b]Network Rules (per sandbox)[/b]
   c:create • e:edit • d:delete • space:expand • A:expand all • s:sort
@@ -39,7 +39,8 @@ _HELP = """[b]Sandboxes[/b]
   ↑/↓ move inside an open list • space toggles / opens a list • enter submits
 
 [b]Everywhere[/b]
-  /:search • g:gateway • S:settings • ?:help • esc:back • ctrl-c:exit • arrows:navigate"""
+  /:search • f5:refresh • g:gateway • S:settings • ?:help • esc:back
+  ctrl-c:exit • arrows:navigate"""
 
 
 HELP_W = 76 - 2 - 4      # popup width - border - padding

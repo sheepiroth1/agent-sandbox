@@ -67,6 +67,11 @@ class MountsTable(NavigableDataTable):
         self._needle = needle.lower()
         self.refresh_mounts()
 
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh)."""
+        self.refresh_mounts()
+        return "mounts"
+
     def refresh_mounts(self, keep_cursor: bool = True) -> None:
         cur = self.cursor_row if keep_cursor else 0
         self.clear()

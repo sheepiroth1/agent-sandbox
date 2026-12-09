@@ -160,7 +160,9 @@ async def run(t: Checker) -> None:
         pop = app.screen
         t.check("s opens the sort popup", isinstance(pop, SortScreen))
         acts = str(pop.query_one("ActionPanel").render())
-        t.check("sort actions: no ↑/↓select, no esc", acts == "space: asc/desc • shift+↑/↓: priority • r: reset", acts)
+        # Wrapped only between entries (never inside "r: reset").
+        t.check("sort actions: no ↑/↓select, no esc; whole entries per line",
+                acts.split("\n") == ["space: asc/desc • shift+↑/↓: priority", "r: reset"], acts)
         await pilot.press("down", "down"); await pilot.pause(0.1)      # PORTS
         await pilot.press("space"); await pilot.pause(0.2)
         t.check("space flips PORTS to desc; selection stays on PORTS",

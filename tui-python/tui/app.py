@@ -70,6 +70,7 @@ class AgentSandboxApp(App):
     # never fire from another tab.
     BINDINGS = [
         ("?", "help", "help"),
+        ("f5", "refresh", "refresh"),
         ("g", "gateway", "gateway"),
         ("S", "settings", "settings"),
         ("escape", "back", "back"),
@@ -272,7 +273,7 @@ class AgentSandboxApp(App):
         elif in_right:
             kb.set_left("")
         else:
-            kb.set_left("c:create  e:edit  d:delete  space:start/stop  s:shell  i:info  r:refresh")
+            kb.set_left("c:create  e:edit  d:delete  space:start/stop  s:shell  i:info")
 
     # ---- focus helpers ----
     def action_back(self) -> None:
@@ -639,19 +640,60 @@ class AgentSandboxApp(App):
             footer="",
         ))
 
-    def action_refresh(self) -> None:
-        self._refresh_status()
-        self._refresh_gateway_async()
+    # ---- F5: refresh ----
+    # Any widget can take part: define `refresh_view(self) -> str` that reloads
+    # it and returns its name for the message ("network log"). Nothing else to
+    # register — a new tab whose widget has refresh_view works with F5 as is.
+
+    @staticmethod
+    def _refreshable(node) -> bool:
+        return callable(getattr(node, "refresh_view", None))
+
+    def _refresh_target(self):
+        """The widget F5 reloads: the nearest refreshable widget at or above
+        the focused one (a table inside a tab finds its tab's widget). If the
+        walk reaches a tab container first (focus on its tab bar), the first
+        refreshable widget in its active tab. Without focus: the active top tab."""
+        node = self.focused
+        while node is not None:
+            if self._refreshable(node):
+                return node
+            if isinstance(node, TabbedContent) and node.active:
+                found = self._first_refreshable(node.get_pane(node.active))
+                if found is not None:
+                    return found
+            node = node.parent
         try:
-            from .screens.mounts import MountsTable
-            from .screens.network_rule_per_project import NetworkRules
-            self.query_one(NetworkRules).refresh_rules()
-            self.query_one(MountsTable).refresh_mounts()
-            from .screens.persist import PersistTable
-            self.query_one(PersistTable).refresh_entries()
+            top = self.query_one("#top-tabs", TabbedContent)
+            return self._first_refreshable(top.get_pane(top.active))
         except Exception:
-            pass
-        self.notify("refreshed")
+            return None
+
+    def _first_refreshable(self, root):
+        """`root` or its first refreshable descendant (document order)."""
+        if root is None:
+            return None
+        if self._refreshable(root):
+            return root
+        return next((w for w in root.walk_children() if self._refreshable(w)), None)
+
+    def action_refresh(self) -> None:
+        """F5 (global): reload only the part the user is in (see
+        _refresh_target) and say which. The gateway status (top right) is
+        always reloaded."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        self._refresh_gateway_async()
+        target = self._refresh_target()
+        if target is None:
+            self.notify("refreshed gateway status")
+            return
+        try:
+            what = target.refresh_view()
+        except Exception as e:
+            self.notify(f"refresh failed: {e}", severity="error")
+            return
+        self.notify(f"refreshed {what}")
 
     def action_help(self) -> None:
         self.push_screen(HelpOverlay())

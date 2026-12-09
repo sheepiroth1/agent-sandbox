@@ -17,7 +17,7 @@ from .form import ActionBar
 
 # Global commands, shown below the per-tab actions (no ?:help — the `?` key
 # still opens the help overlay, it just isn't advertised in the bar).
-_COMMON = "ctrl-c:exit  /:search  g:gateway  S:settings  esc:back"
+_COMMON = "ctrl-c:exit  /:search  f5:refresh  g:gateway  S:settings  esc:back"
 
 
 def pairs(text: str) -> list[tuple[str, str]]:

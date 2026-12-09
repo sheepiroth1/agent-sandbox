@@ -24,8 +24,8 @@ Three vertical bands: a top bar, a tab area, and a bottom hint bar.
 |    ...            ...     |  <active sub-tab content here>              |
 +--------------------------+---------------------------------------------+
 | Couldn't stop photo_merge: ...                                         |  message line (errors /
-| c:create • e:edit • d:delete • space:start/stop • s:shell • i:info • r:refresh |  warnings; hidden if none)
-| ctrl-c:exit • /:search • g:gateway • esc:back                          |  global commands
+| c:create • e:edit • d:delete • space:start/stop • s:shell • i:info          |  warnings; hidden if none)
+| ctrl-c:exit • /:search • f5:refresh • g:gateway • S:settings • esc:back |  global commands
 +------------------------------------------------------------------------+
 ```
 
@@ -63,14 +63,25 @@ key bold in the key colour, `: `, action text, a dim ` • ` between entries
 ### Contextual hints by location
 | Focus | Left hint |
 |---|---|
-| Sandbox list | `c: create • e: edit • d: delete • space: start/stop • s: shell • i: info • r: refresh` |
+| Sandbox list | `c: create • e: edit • d: delete • space: start/stop • s: shell • i: info` |
 | Right pane — Network Rules | `c: create • e: edit • d: delete • space: expand • A: expand all • s: sort` (`A:collapse all` once everything is expanded) |
 | Right pane — Persist | `a: add suggestion • c: create • d: delete` |
-| Right pane — Mounts | `/:filter` |
-| Right pane — Network Log | *(empty — placeholder)* |
+| Right pane — Mounts | *(empty; `/` search is global)* |
+| Right pane — Network Log | `s: sort` (`/` search is global) |
 | Top tab bar / right-pane tab bar | *(empty)* |
 | Network Rules (Global) tab | `c: create • e: edit • d: delete • s: sort` |
 | Build & Images tab | `b: build • r: rebuild • a: rebuild+children • R: rebuild-stale • p: prune • l: log` |
+
+`f5: refresh` is global (second line): it reloads only the part the user is
+in and says which (`refreshed network log`). The gateway status is always
+reloaded. It is generic: a widget takes part by defining
+`refresh_view(self) -> str` (reload, return its name). F5 walks up from the
+focused widget to the first one with `refresh_view`; on a tab bar it takes the
+first one in that bar's active tab (`App._refresh_target`). A new tab only
+needs `refresh_view` on its widget. Today: sandbox list, Network Log, Network
+Rules, Mounts, Persist, Network Rules (Global), Build & Images. On Build & Images every `b` and
+`r` asks first (the gateway, an image others are built on, or a per-project
+image alike).
 
 The sandbox-list hint is **the same whatever the selected sandbox's status**
 (`space` starts a stopped one, stops a running one), so the bar never jumps.

@@ -197,6 +197,11 @@ class NetworkRules(NavigableDataTable):
         self._project_id = project_id
         self.refresh_rules()
 
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh)."""
+        self.refresh_rules()
+        return "network rules"
+
     def refresh_rules(self) -> None:
         if not self._project_id:
             self.clear()

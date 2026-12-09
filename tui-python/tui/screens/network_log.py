@@ -143,6 +143,11 @@ class NetworkLog(NavigableDataTable):
         self.refresh_log(force=True)
 
     # ---- refresh ----
+    def refresh_view(self) -> str:
+        """F5 (App.action_refresh)."""
+        self.refresh_log(force=True)
+        return "network log"
+
     def refresh_log(self, force: bool = False) -> None:
         if not self._project_id:
             self._entries = []

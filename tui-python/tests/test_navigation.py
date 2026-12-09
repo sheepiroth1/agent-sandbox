@@ -18,10 +18,85 @@ async def run(t: Checker) -> None:
         # ---- keybar per focus ----
         app._focus_table(); await pilot.pause(0.2)
         t.check("keybar: sandbox list", keybar(app) ==
-                "c: create • e: edit • d: delete • space: start/stop • s: shell • i: info • r: refresh", keybar(app))
+                "c: create • e: edit • d: delete • space: start/stop • s: shell • i: info", keybar(app))
         common = str(app.query_one("#kb-common", Static).render())
-        t.check("keybar: global commands on line 2", common == "ctrl-c: exit • /: search • g: gateway • S: settings • esc: back",
+        t.check("keybar: global commands on line 2 (f5: refresh is global)",
+                common == "ctrl-c: exit • /: search • f5: refresh • g: gateway • S: settings • esc: back",
                 common)
+
+        # ---- f5: refresh only the active tab ----
+        from tui.screens.build_images import BuildImagesScreen
+        from tui.screens.network_rule_global import GlobalRulesScreen
+        from tui.screens.network_rule_per_project import NetworkRules
+        hits = []
+        stubs = {
+            "status": (app, "_refresh_status"),
+            "rules": (app.query_one(NetworkRules), "refresh_rules"),
+            "global": (app.query_one(GlobalRulesScreen), "refresh_table"),
+            "images": (app.query_one(BuildImagesScreen), "refresh_table"),
+        }
+        saved = {k: getattr(o, m) for k, (o, m) in stubs.items()}
+        for k, (o, m) in stubs.items():
+            setattr(o, m, (lambda k: lambda *a, **kw: hits.append(k))(k))
+        msgs = []
+        real_notify = app.notify
+        app.notify = lambda m, **kw: msgs.append(str(m))
+        # (Switching tabs reloads the new tab by itself, so count after it.)
+        rp.active = "tab-rules"; app._focus_table(); await pilot.pause(0.3)
+        hits.clear()
+        await pilot.press("f5"); await pilot.pause(0.2)
+        t.check("f5 in the sandbox list: the sandbox list only, 'refreshed sandboxes'",
+                hits == ["status"] and msgs[-1:] == ["refreshed sandboxes"], (hits, msgs[-1:]))
+        app.query_one(NetworkRules).focus(); await pilot.pause(0.2)
+        hits.clear()
+        await pilot.press("f5"); await pilot.pause(0.2)
+        t.check("f5 in Network Rules (right pane): that sub-tab only, 'refreshed network rules'",
+                hits == ["rules"] and msgs[-1:] == ["refreshed network rules"], (hits, msgs[-1:]))
+        rp.active = "tab-netlog"; await pilot.pause(0.2)
+        app.query_one("#nl-table").focus(); await pilot.pause(0.2)
+        hits.clear()
+        await pilot.press("f5"); await pilot.pause(0.2)
+        t.check("f5 in Network Log: that sub-tab only, 'refreshed network log'",
+                hits == [] and msgs[-1:] == ["refreshed network log"], (hits, msgs[-1:]))
+        app.query_one("#nl-table").focus(); await pilot.press("up"); await pilot.pause(0.2)
+        t.check("f5 on the right-pane tab bar: the active sub-tab",
+                (await pilot.press("f5"), await pilot.pause(0.2), msgs[-1:])[2] == ["refreshed network log"],
+                msgs[-1:])
+
+        # A new tab needs nothing but refresh_view() on its widget.
+        from textual.widgets import TabPane
+
+        class NewTab(Static, can_focus=True):
+            def refresh_view(self) -> str:
+                hits.append("new tab")
+                return "new tab"
+        await rp.add_pane(TabPane("New", NewTab("new", id="new-tab-widget"), id="tab-new"))
+        rp.active = "tab-new"; await pilot.pause(0.2)
+        app.query_one("#new-tab-widget").focus(); await pilot.pause(0.2)
+        hits.clear()
+        await pilot.press("f5"); await pilot.pause(0.2)
+        t.check("f5 in a newly added tab: refreshes it with no other change",
+                hits == ["new tab"] and msgs[-1:] == ["refreshed new tab"], (hits, msgs[-1:]))
+        await rp.remove_pane("tab-new"); rp.active = "tab-netlog"; await pilot.pause(0.2)
+
+        await goto_tab(app, pilot, "tab-build"); app.query_one("#bi-table").focus(); await pilot.pause(0.3)
+        hits.clear()
+        await pilot.press("f5"); await pilot.pause(0.2)
+        t.check("f5 on Build & Images: images only", hits == ["images"] and msgs[-1:] == ["refreshed images"],
+                (hits, msgs[-1:]))
+        await goto_tab(app, pilot, "tab-global"); await pilot.pause(0.3)
+        hits.clear()
+        await pilot.press("f5"); await pilot.pause(0.2)
+        t.check("f5 on Network Rules (Global): global rules only",
+                hits == ["global"] and msgs[-1:] == ["refreshed global rules"], (hits, msgs[-1:]))
+        app.notify = real_notify
+        await goto_tab(app, pilot, "tab-sandboxes"); app._focus_table(); await pilot.pause(0.3)
+        hits.clear()
+        await pilot.press("r"); await pilot.pause(0.2)
+        t.check("r no longer refreshes", hits == [], hits)
+        for k, (o, m) in stubs.items():
+            setattr(o, m, saved[k])
+        rp.active = "tab-netlog"; await pilot.pause(0.2)
         await focus_rules(app, pilot)
         t.check("keybar: rules", keybar(app) ==
                 "c: create • e: edit • d: delete • space: expand • A: expand all • s: sort", keybar(app))

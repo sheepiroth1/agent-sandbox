@@ -82,14 +82,14 @@ async def run(t: Checker) -> None:
         await pilot.press("y"); await pilot.pause(0.6)
         t.check("confirmed -> remove called (stubbed)", any(c[0] == "remove" for c in calls))
 
-        # ---- r refreshes BOTH status and gateway ----
+        # ---- f5 refreshes BOTH status and gateway ----
         applied = []
         oa, og = app._apply_rows, app._apply_gateway
         app._apply_rows = lambda r: (applied.append("rows"), oa(r))
         app._apply_gateway = lambda g: (applied.append("gw"), og(g))
         app._focus_table(); await pilot.pause(0.1)
-        await pilot.press("r"); await pilot.pause(1.2)
-        t.check("r refreshes status AND gateway", "rows" in applied and "gw" in applied, applied)
+        await pilot.press("f5"); await pilot.pause(1.2)
+        t.check("f5 refreshes status AND gateway", "rows" in applied and "gw" in applied, applied)
         app._apply_rows, app._apply_gateway = oa, og
 
         # ---- / filters loaded rows in memory ----
