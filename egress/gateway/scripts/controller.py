@@ -216,7 +216,7 @@ DOMAIN_NAME_REGEX = r"^[^:]*[^0-9.:][^:]*$"
 # Optional extra DNS records, read at start. One per line:
 #   <name> <address>          A/AAAA record
 #   <name> CNAME <target>     CNAME, followed by the target's own records
-# network_rule_tests/run_network_tests.py uses it for its test names.
+# tests/network/run_network_tests.py uses it for its test names.
 EXTRA_HOSTS_FILE = RUNTIME_DIR / "extra_hosts"
 
 

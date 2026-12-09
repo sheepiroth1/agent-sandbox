@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))  # tui-python/ (the `tui` package)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "tui-python"))  # the `tui` package
 
 
 class Checker:

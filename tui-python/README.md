@@ -38,8 +38,8 @@ tui-python/.venv/bin/agent-sandbox
 ## Tests
 
 ```sh
-tui-python/.venv/bin/python tui-python/tests/run.py           # headless UI suites
-tui-python/.venv/bin/python tui-python/tests/run.py --podman  # + podman integration
+tui-python/.venv/bin/python tests/tui/run.py           # headless UI suites
+tui-python/.venv/bin/python tests/tui/run.py --podman  # + podman integration
 ```
 
 See `tui-design/*.md` for the full design and `tui-design/implementation_plan.md`

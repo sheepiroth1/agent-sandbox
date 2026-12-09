@@ -13,7 +13,7 @@ Allowlist rule under test: every entry must name its ports. An entry without por
 ## How to run
 
 ```bash
-cd ~/agent-sandbox/network_rule_tests
+cd ~/agent-sandbox/tests/network
 python3 run_network_tests.py                         # all tests, then 2 sandboxes at the same time
 python3 run_network_tests.py sandbox_ipv4_single_port_test.py   # one test
 python3 run_network_tests.py --multi                 # only the 2-sandbox check
@@ -27,7 +27,7 @@ A run leaves no files behind. Without `--keep`, the runner removes everything it
 ## Test setup
 
 ```
-sandbox container (this folder = ~/network_rule_tests, the working folder)
+sandbox container (this folder = /work/network, the working folder)
    │  WireGuard tunnel
    ▼
 egress gateway (sing-box applies the allowlist)

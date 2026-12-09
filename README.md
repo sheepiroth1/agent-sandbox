@@ -387,7 +387,7 @@ The container uses the pasta option `--no-map-gw`. Without this option, the defa
 
 `agent_sandbox_start.py` refuses to start if the current folder is the sandbox folder (`AGENT_SANDBOX_ROOT` in `paths.env`) or any folder inside it. The project folder is mounted read-write in the container. From inside the sandbox folder, that mount can expose the Pi config, `auth.json`, the sessions, `.pi` and HOME folders of every project, and the gateway files.
 
-Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use it, because they start sandboxes from `network_rule_tests/`.
+Use the `--bypass-sandbox-dir-check` flag to start anyway. The network tests use it, because they start sandboxes from `tests/network/`.
 
 ```bash
 ~/agent-sandbox/agent_sandbox_start.py --harness pi --bypass-sandbox-dir-check
@@ -551,7 +551,7 @@ All sandbox traffic goes through the WireGuard tunnel to the gateway:
 - The sandbox network has no DNS server (`--disable-dns`). The gateway is the only DNS server for the sandbox.
 - Pi runs as a normal user. It cannot change routes, stop the tunnel or send packets out of another interface.
 
-The test `network_rule_tests/sandbox_tunnel_bypass_test.py` checks these points.
+The test `tests/network/sandbox_tunnel_bypass_test.py` checks these points.
 
 If a sandbox network with the same name already exists (a sandbox id reused after a crash) with another subnet or without `--internal`/`--disable-dns`, the start script removes and recreates it; a stale sandbox network on the same subnet is removed too. If containers still use such a network, the script stops with an error: stop them, remove the network (`podman network rm <name>`), and start again.
 
@@ -605,14 +605,17 @@ The IP rules apply to TCP and UDP. An IP entry does not permit a name: a connect
 
 `@wsl-host` and `@container-host` are the addresses of the WSL host (Windows) and the container host. The gateway finds these addresses when it starts. See "How to reach the container host and the WSL host".
 
-### How to test the network rules
+### How to run the tests
 
-The `network_rule_tests/` folder contains automated tests for the allowlists. See `network_rule_tests/network_tests.md` for details.
+All tests are in `tests/`, one folder per kind. `tests/README.md` lists them with what each needs.
 
 ```bash
-cd ~/agent-sandbox/network_rule_tests
-python3 run_network_tests.py
-python3 run_network_tests.py --dns-filter builtin   # test the other DNS filter
+cd ~/agent-sandbox
+python3 tests/unit/unit_union_merge.py               # unit tests (also unit_domain_ports.py, unit_netlog.py)
+tui-python/.venv/bin/python tests/tui/run.py         # the TUI, headless
+tests/images/startup_scripts_test.sh                 # startup scripts of the sandbox images
+cd tests/network && python3 run_network_tests.py     # network rules, end to end (see network_tests.md)
+python3 run_network_tests.py --dns-filter builtin    # ... with the other DNS filter
 ```
 
 ### Network log

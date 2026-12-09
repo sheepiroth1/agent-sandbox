@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True     # keep egress/gateway/scripts free of __pycache__
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]   # tests/unit -> the repo
 spec = importlib.util.spec_from_file_location("netlog", ROOT / "egress/gateway/scripts/netlog.py")
 nl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nl)

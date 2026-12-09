@@ -10,7 +10,7 @@ What still holds:
   - an allowed name on a port not allowed for it is denied
   - an unlisted name is denied even to a listed IP (sandbox_domain_ip_separation_test.py)
 
-Rules under test (network_rule_tests/allowlist/):
+Rules under test (tests/network/allowlist/):
   allowed_domains.conf  sep-dom.nrt.test:9470    github.com:443,22
   allowed_ips.conf      10.89.77.10:9471,9473
 Servers (remote container): HTTPS 9470-9472 (accept any SNI), HTTP 9473.

@@ -7,7 +7,7 @@ arbitrary address reachable. Also covers protocols without a name (SSH-like
 raw TCP): they are allowed by the address the lookup returned, which works
 through CNAME chains.
 
-Rules under test (network_rule_tests/allowlist/):
+Rules under test (tests/network/allowlist/):
   allowed_domains.conf  ssh.nrt.test:9101      (CNAME -> ssh.nrt.test-target -> 10.89.77.10)
                         sep-dom.nrt.test:9470  github.com:443,22
   allowed_ips.conf      10.89.77.10:9471,9473

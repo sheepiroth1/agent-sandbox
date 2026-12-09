@@ -55,7 +55,7 @@ async def run(t: Checker) -> None:
     t.check("exactly one service", len(_service_pids(priv)) == 1, _service_pids(priv))
     r = subprocess.run([sys.executable, "-c", "import os; os.environ.pop('AGENT_SANDBOX_PODMAN_SOCK', None);"
                         "from tui import podman; print(podman.warm_up())"],
-                       capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(__file__)))
+                       capture_output=True, text=True, cwd=os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tui-python"))
     t.check("a 2nd TUI process reuses it", r.stdout.strip() == "api" and len(_service_pids(priv)) == 1,
             (r.stdout.strip(), _service_pids(priv)))
 

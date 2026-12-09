@@ -957,11 +957,12 @@ c: create • e: edit • d: delete • space: start/stop
 
 ## 15. Tests
 
-`tui-python/tests/` — dependency-free headless suites (Textual Pilot):
+`tests/tui/` (in the repo's `tests/` folder) — dependency-free headless suites (Textual Pilot),
+run from the repo folder:
 ```
-.venv/bin/python tests/run.py              # UI suites (navigation, sandboxes, rules, global/build)
-.venv/bin/python tests/run.py --podman     # + podman integration (throwaway alpine containers)
-.venv/bin/python tests/run.py rules        # only suites matching a word
+tui-python/.venv/bin/python tests/tui/run.py              # UI suites (navigation, sandboxes, rules, global/build)
+tui-python/.venv/bin/python tests/tui/run.py --podman     # + podman integration (throwaway alpine containers)
+tui-python/.venv/bin/python tests/tui/run.py rules        # only suites matching a word
 ```
 - UI suites never change real state: stop/remove/clipboard/admin scripts and
   profile registration are stubbed at the lowest level, so the real popups,

@@ -4,7 +4,7 @@
 # from a --bypass-egress sandbox. Run from anywhere: bash bypass_egress_check.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-A="$(dirname "$HERE")"
+A="$(dirname "$(dirname "$HERE")")"   # tests/network -> the repo
 python3 -m http.server 9876 --bind 0.0.0.0 >/dev/null 2>&1 & S1=$!
 python3 -m http.server 9877 --bind 127.0.0.1 >/dev/null 2>&1 & S2=$!
 trap 'kill $S1 $S2 2>/dev/null; rm -f "$HERE/_bypass_probe.py"' EXIT

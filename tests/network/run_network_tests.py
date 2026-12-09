@@ -7,7 +7,7 @@ Test layout (see network_tests.md for why):
     The gateway joins that network, so it plays the part of an internet server
     with both an IPv4 and an IPv6 address.
   - The sandbox is started with the real agent_sandbox_start.py (--ipv6 --exec), and
-    each sandbox_*_test.py runs inside it. This folder is the sandbox's working folder (~/network_rule_tests).
+    each sandbox_*_test.py runs inside it. This folder is the sandbox's working folder (/work/network).
 
 Steps:
   1. Start the gateway if needed; create nrt-remote-net and the remote container.
@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parents[1]   # tests/network -> the repo
 SINGBOX = ROOT / "egress/sing-box"
 NETWORK_RULES = ROOT / "network_rules"
 GATEWAY_DIR = ROOT / "egress/gateway"

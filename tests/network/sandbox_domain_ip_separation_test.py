@@ -10,7 +10,7 @@ checked against the IP allowlist only. Anything not allowed is denied.
 The test names resolve to 10.89.77.10 through the gateway's DNS (extra_hosts,
 written by run_network_tests.py); 10.89.77.11 is never returned for any name.
 
-Rules under test (network_rule_tests/allowlist/):
+Rules under test (tests/network/allowlist/):
   allowed_domains.conf  sep-dom.nrt.test:9470    github.com:22
   allowed_ips.conf      10.89.77.10:9471,9473    1.0.0.1:443
 Servers (remote container): HTTPS 9470-9472, HTTP 9473. It also answers on 10.89.77.11.

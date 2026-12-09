@@ -20,7 +20,7 @@ from pathlib import Path
 # which makes image_build/egress/build.sh fail (it copies files only).
 sys.dont_write_bytecode = True
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]   # tests/unit -> the repo
 tmp = Path(tempfile.mkdtemp(prefix="nrt-union-"))
 
 # controller.py imports watchdog at module level; stub it so this runs on the host.

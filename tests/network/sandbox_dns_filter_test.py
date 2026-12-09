@@ -6,7 +6,7 @@ address, over UDP or TCP - is answered by the sandbox's own dnsmasq on the
 gateway. Names not in the allowlist get NXDOMAIN; their lookups never leave
 the gateway.
 
-Rules under test (network_rule_tests/allowlist/allowed_domains.conf):
+Rules under test (tests/network/allowlist/allowed_domains.conf):
   dnsf.nrt.test:9443          exact name only: subdomains must not resolve
   *.dnsf-wild.nrt.test:9443   subdomains only: the apex must not resolve
   github.com:443              (also :22) a real internet name

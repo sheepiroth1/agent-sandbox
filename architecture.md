@@ -182,6 +182,14 @@ Legend
 │     └─ <project-id>/
 │        ├─ Containerfile                   # ARG HARNESS_IMAGE / FROM ${HARNESS_IMAGE}
 │        └─ startup_scripts.d/root/, user/  # Optional project startup scripts, 200-299
+│
+└─ tests/                                   # All tests (tests/README.md: what each needs, how to run)
+   ├─ unit/                                 # Gateway parts without containers (merge, ports, network log)
+   ├─ tui/                                  # The TUI, headless (run.py)
+   ├─ images/                               # Startup scripts of the sandbox images
+   └─ network/ ---------------------- ▣rw   # Network rules end to end (run_network_tests.py) → /work/network
+      ├─ allowlist/                         #   the test allowlists
+      └─ originals/                         #   older versions, kept for reference (not run)
 ```
 
 # Network Architecture
@@ -638,7 +646,7 @@ removed the same way first, because podman refuses a subnet in use; any
 other network on that subnet is an error.
 
 Why traffic cannot avoid the tunnel (checked by
-`network_rule_tests/sandbox_tunnel_bypass_test.py`):
+`tests/network/sandbox_tunnel_bypass_test.py`):
 
 - The default route is wg0. The only other route is the sandbox's own /24 on eth0, which leads nowhere outside the network.
 - The harness process runs as the host user (setpriv) without NET_ADMIN or NET_RAW in effect. It cannot change routes, take wg0 down, or bind a socket to eth0 (SO_BINDTODEVICE).
@@ -674,7 +682,7 @@ own `/etc/hosts`:
 The internet, the WSL host (Windows) and the LAN are reachable on all
 ports.
 
-Tested 2026-11-10 (`network_rule_tests/`bypass_egress_check.sh):
+Tested 2026-11-10 (`tests/network/bypass_egress_check.sh`):
 
 | From a --bypass-egress sandbox | Result |
 |---|---|

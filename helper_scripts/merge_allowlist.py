@@ -35,7 +35,7 @@ from pathlib import Path
 
 # Domain validation prefers the `idna` + `validators` libraries (pinned in the
 # gateway image and the TUI venv). When they are not importable (e.g. running
-# network_rule_tests with bare host python3), fall back to stdlib equivalents so
+# tests/network with bare host python3), fall back to stdlib equivalents so
 # the merge logic — and the union-semantics oracle — stays host-runnable. The
 # fallback matches the original controller.py semantics.
 try:
