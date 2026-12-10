@@ -43,6 +43,9 @@ RUNTIME_DIR = Path(os.getenv("RUNTIME_DIR", "/var/lib/egress"))
 WG_KEYS_DIR = Path(os.getenv("WG_KEYS_DIR", "/etc/egress/wg-keys"))
 RULE_DIR = RUNTIME_DIR / "rules"
 CONFIG_FILE = RUNTIME_DIR / "config.json"
+# Project -> slot (address_check.ProjectSlots). On the host (RUNTIME_DIR is a
+# host folder), so a restarted gateway gives every project the same slot.
+PROJECT_SLOTS_FILE = RUNTIME_DIR / "project_slots.json"
 
 WG_LISTEN_PORT = int(os.getenv("WG_LISTEN_PORT", "51820"))
 WG_GATEWAY_IP = os.getenv("WG_GATEWAY_IP", "10.100.0.1")
@@ -89,8 +92,8 @@ SANDBOX_POLL_SECONDS = 2.0
 # lookup of its name or new connection to it (address_check.py).
 DNS_SET_TIMEOUT = int(os.getenv("DNS_SET_TIMEOUT", "3600"))
 # Which DNS filter answers the sandboxes (address_check.py):
-#   dnsmasq  one dnsmasq per sandbox (dns_filter_dnsmasq.py)
-#   builtin  one filter inside this controller for all sandboxes (dns_filter_builtin.py)
+#   dnsmasq  one dnsmasq per project, port 5300 + project slot (dns_filter_dnsmasq.py)
+#   builtin  one filter inside this controller for all projects (dns_filter_builtin.py)
 DNS_FILTER = os.getenv("DNS_FILTER", "dnsmasq")
 DNSMASQ_CONF_DIR = RUNTIME_DIR / "dnsmasq"
 LOG_DIR = Path(os.getenv("LOG_DIR", "/var/log/egress"))
@@ -485,27 +488,39 @@ def make_dns_filter():
 
 
 class AddressCheck:
-    """Keeps the nftables sets/chains and the DNS filter in line with the sandboxes."""
+    """Keeps the nftables sets/chains and the DNS filter in line with the
+    sandboxes. Everything is per project: the sandboxes of a project share its
+    rules, sets, chain and DNS filter."""
 
-    def __init__(self):
-        self.plans = {}
+    def __init__(self, slots_file=PROJECT_SLOTS_FILE):
+        self.plans = {}            # project -> ProjectPlan
+        self.slots = addr.ProjectSlots(slots_file)
         self.dns_filter = make_dns_filter()
         self.dns_filter.start()
         log.info("DNS filter: %s", self.dns_filter.name)
 
     def apply(self, sandboxes, policies):
-        new_plans = {}
+        by_project = {}
         for s in sandboxes:
-            new_plans[s["id"]] = addr.build_plan(
-                s, policies[s["id"]],
+            by_project.setdefault(s["project"], []).append(s)
+        slots = self.slots.update(by_project)
+        new_plans = {}
+        for project, members in by_project.items():
+            if project not in slots:
+                continue           # no free slot (logged): its sandboxes reach nothing
+            new_plans[project] = addr.build_plan(
+                project, slots[project], members, policies[members[0]["id"]],
                 host_names_by_network=host_names_by_network(),
                 stand_in_by_real={real: stand_in for stand_in, real in ADDRESS_OVERRIDES.items()})
-        removed = [p for sid, p in self.plans.items() if sid not in new_plans]
-        # 1. sets and chains of current sandboxes, 2. dispatch/redirects, 3. removals:
+        # A plan is only an update of the previous one if the slot is the same.
+        previous = {pr: p for pr, p in self.plans.items()
+                    if pr in new_plans and new_plans[pr].slot == p.slot}
+        removed = [p for pr, p in self.plans.items() if pr not in previous]
+        # 1. sets and chains of current projects, 2. dispatch/redirects, 3. removals:
         # one transaction, so no packet sees a half-updated table.
-        script = "".join(addr.sandbox_script(p, self.plans.get(sid), has_ipv6=HAS_IPV6,
+        script = "".join(addr.project_script(p, previous.get(pr), has_ipv6=HAS_IPV6,
                                              set_timeout=DNS_SET_TIMEOUT)
-                         for sid, p in new_plans.items())
+                         for pr, p in new_plans.items())
         script += addr.dispatch_script(new_plans, self.dns_filter.ports(new_plans),
                                        has_ipv6=HAS_IPV6)
         script += "".join(addr.remove_script(p, has_ipv6=HAS_IPV6) for p in removed)

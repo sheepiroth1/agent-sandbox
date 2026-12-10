@@ -40,10 +40,11 @@ async def run(t: Checker) -> None:
                 "create baseline rule" in str(form.query_one(".popup-box").border_title)
                 and form.query("#rf-category") and labels[-1] == "Category", labels)
         form.query_one("#rf-domain").value = "example.org"
-        form.query_one("#rf-ports").value = "443"; await pilot.pause(0.1)
+        form.query_one("#rf-ports").value = "443"
+        form.query_one("#rf-proto").value = "tcp"; await pilot.pause(0.1)
         await pilot.press("enter"); await pilot.pause(0.4)
         t.check("saved via add_baseline (stubbed) + closed",
-                any(c[0] == "add_baseline" and c[3] == "example.org:443" for c in calls) and not is_modal(app),
+                any(c[0] == "add_baseline" and c[3] == "example.org:443/tcp" for c in calls) and not is_modal(app),
                 calls[-2:])
         # delete asks first
         g.focus(); await pilot.pause(0.1)

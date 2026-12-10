@@ -68,6 +68,17 @@ The multi-sandbox check starts two sandboxes together, from two project folders 
 
 Each sandbox counts as one entry in the summary (10 checks each).
 
+### Two sandboxes of one project
+
+`run_same_project()` starts two sandboxes from one project folder it creates (`same_project/`, allowlist `xl-allowed.nrt.test:9470/tcp`). Both run `sandbox_same_project_probe.py`. It checks that:
+
+- the project has one slot in `egress/sing-box/runtime/project_slots.json` and one dnsmasq (`pNN.conf`), also while both sandboxes run,
+- the second sandbox, which never looks the name up, can use the address the first sandbox's lookup returned (one set per project), but nothing outside the project's allowlist,
+- after the gateway is stopped and started again (as after a crash), the project has the same slot (restored from the state file), its dnsmasq is back, and the first sandbox's DNS and connections work again,
+- after the last sandbox stops, the slot is released and the dnsmasq stopped.
+
+The dnsmasq checks are skipped with `--dns-filter builtin`.
+
 ### Why the servers do not run on the container host
 
 The first plan was to run the servers on the container host. This did not work:
@@ -88,13 +99,13 @@ A separate container on a dual-stack podman network gives one test target for bo
 `allowlist/allowed_ips.conf`:
 
 ```
-10.89.77.10:9101
-10.89.77.10:9110-9112
-10.89.77.10:9120,9122,9124
-[fd00:6e72:7400::10]:9201
-[fd00:6e72:7400::10]:9210-9212
-[fd00:6e72:7400::10]:9220,9222
-@container-host:9301
+10.89.77.10:9101/tcp,udp
+10.89.77.10:9110-9112/tcp,udp
+10.89.77.10:9120,9122,9124/tcp
+[fd00:6e72:7400::10]:9201/tcp,udp
+[fd00:6e72:7400::10]:9210-9212/tcp
+[fd00:6e72:7400::10]:9220,9222/tcp
+@container-host:9301/tcp
 10.89.77.11
 [fd00:6e72:7400::11]
 ```
@@ -104,11 +115,11 @@ A separate container on a dual-stack podman network gives one test target for bo
 ```
 noport.nrt.test
 *.noport-wild.nrt.test
-single.nrt.test:9443
-*.wild.nrt.test:9443
-range.nrt.test:9450-9452
-multi.nrt.test:9460,9462
-http.nrt.test:9463
+single.nrt.test:9443/tcp
+*.wild.nrt.test:9443/tcp
+range.nrt.test:9450-9452/tcp
+multi.nrt.test:9460,9462/tcp
+http.nrt.test:9463/tcp
 ```
 
 ## Test files

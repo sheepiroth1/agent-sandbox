@@ -75,15 +75,17 @@ def write_merged_files(project_id, result: ac.MergedResult, merged_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     domain_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
     for d in sorted(result.exact_domains):
-        domain_lines.append(f"{d}:{ac.format_port_spec(result.exact_domains[d])}\n")
+        for spec in ac.format_service_specs(result.exact_domains[d]):
+            domain_lines.append(f"{d}:{spec}\n")
     for d in sorted(result.suffix_domains):
-        domain_lines.append(f"*.{d}:{ac.format_port_spec(result.suffix_domains[d])}\n")
+        for spec in ac.format_service_specs(result.suffix_domains[d]):
+            domain_lines.append(f"*.{d}:{spec}\n")
     atomic_write(out_dir / "allowed_domains.conf", "".join(domain_lines))
     ip_lines = ["# Merged allowlist (baseline + project). Auto-generated.\n"]
-    for network, ports in sorted(result.ip_port_entries.items()):
-        ps = ac.format_port_spec(ports)
+    for network, svcs in sorted(result.ip_port_entries.items()):
         body = f"[{network}]" if ipaddress.ip_network(network).version == 6 else network
-        ip_lines.append(f"{body}:{ps}\n")
+        for spec in ac.format_service_specs(svcs):
+            ip_lines.append(f"{body}:{spec}\n")
     atomic_write(out_dir / "allowed_ips.conf", "".join(ip_lines))
 
 
@@ -91,7 +93,8 @@ def write_merged_files(project_id, result: ac.MergedResult, merged_dir: Path):
 
 def policy_dict(result: ac.MergedResult) -> dict:
     """The policy dict the gateway's rule-builder and tests expect:
-    {exact_domains, domain_suffixes, ip_port_entries: [(net, sorted_ports), ...]}."""
+    {exact_domains, domain_suffixes, ip_port_entries: [(net, sorted_services), ...]}.
+    Services are (protocol, port) pairs."""
     return {
         "exact_domains": result.exact_domains,
         "domain_suffixes": result.suffix_domains,
@@ -132,7 +135,7 @@ def local_host_names():
 
 def build_rules(sandboxes, policies) -> list:
     """Turn per-sandbox policies into sing-box domain rules (one per distinct
-    port set per sandbox)."""
+    protocol + port set per sandbox). A rule for one protocol sets `network`."""
     domain_rules = []
     host_names = local_host_names()
     for sandbox in sandboxes:
@@ -146,13 +149,17 @@ def build_rules(sandboxes, policies) -> list:
         for network, ports in policy["ip_port_entries"]:
             for name in host_names.get(network, []):
                 domain_groups.setdefault(tuple(sorted(ports)), ([], []))[0].append(name)
-        for ports, (exact, suffixes) in sorted(domain_groups.items()):
-            rule = {"source_ip_cidr": source, "port": list(ports)}
-            if exact:
-                rule["domain"] = sorted(set(exact))
-            if suffixes:
-                rule["domain_suffix"] = sorted(set(suffixes))
-            domain_rules.append(rule)
+        for svcs, (exact, suffixes) in sorted(domain_groups.items()):
+            for protocols, ports in ac.service_groups(svcs):
+                rule = {"source_ip_cidr": source}
+                if protocols != ac.PROTOCOLS:
+                    rule["network"] = list(protocols)
+                rule["port"] = sorted(ports)
+                if exact:
+                    rule["domain"] = sorted(set(exact))
+                if suffixes:
+                    rule["domain_suffix"] = sorted(set(suffixes))
+                domain_rules.append(rule)
     return domain_rules
 
 

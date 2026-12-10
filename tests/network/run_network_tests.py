@@ -48,9 +48,9 @@ START = [sys.executable, str(ROOT / "agent_sandbox_start.py"), "--harness", "pi"
          "--bypass-sandbox-dir-check"]
 
 SERVERS = [
-    ["remote_server_tcp.py", "9101-9103", "9109-9113", "9120-9124", "9130", "9190",
+    ["remote_server_tcp.py", "9101-9103", "9109-9113", "9120-9124", "9130", "9140-9145", "9190",
      "9201-9203", "9209-9213", "9220-9222", "9230", "9299"],
-    ["remote_server_udp.py", "9101-9102", "9110", "9113", "9190", "9201-9202"],
+    ["remote_server_udp.py", "9101-9102", "9110", "9113", "9140-9145", "9190", "9201-9202"],
     ["remote_server_https.py", "9443-9444", "9449-9453", "9460-9462", "9470-9472"],
     ["remote_server_http.py", "9463", "9473"],
 ]
@@ -84,7 +84,7 @@ TEST_NAMES = [
     "sep-dom.nrt.test", "sep-unlisted.nrt.test",
     "xl-allowed.nrt.test", "xl-denied.nrt.test", "cname-target.nrt.test",
     "ssh.nrt.test-target", "dnsf.nrt.test", "sub.dnsf.nrt.test", "dnsf-wild.nrt.test",
-    "a.dnsf-wild.nrt.test",
+    "a.dnsf-wild.nrt.test", "proto-tcp.nrt.test", "proto-udp.nrt.test", "proto-tls.nrt.test",
 ]
 # Names answered with a CNAME to a test name (sandbox_cdn_test.py,
 # sandbox_address_check_test.py).
@@ -201,7 +201,7 @@ def run_live_update(test):
         out.append(line)
         if line.startswith("WAITING_FOR_ADD"):
             seen.add("WAITING_FOR_ADD")
-            ips.write_text(ips.read_text() + "10.89.77.10:9103\n")
+            ips.write_text(ips.read_text() + "10.89.77.10:9103/tcp\n")
         elif line.startswith("WAITING_FOR_REMOVE"):
             seen.add("WAITING_FOR_REMOVE")
             shutil.copy(HERE / "allowlist" / "allowed_ips.conf", ips)
@@ -229,8 +229,8 @@ def category_add():
     dom, ips = category_files(".conf")
     for f in (dom, ips):
         f.parent.mkdir(exist_ok=True)
-    dom.write_text("# Custom category created by sandbox_category_files_test.py\ncatfile.nrt.test:9443\n")
-    ips.write_text("# Custom category created by sandbox_category_files_test.py\n10.89.77.10:9102\n")
+    dom.write_text("# Custom category created by sandbox_category_files_test.py\ncatfile.nrt.test:9443/tcp\n")
+    ips.write_text("# Custom category created by sandbox_category_files_test.py\n10.89.77.10:9102/tcp\n")
 
 
 def category_rename(old, new):
@@ -240,7 +240,7 @@ def category_rename(old, new):
 
 def txt_add():
     f = project_dir() / "allowed_domains.conf"
-    f.write_text(f.read_text() + "maintxt.nrt.test:9443\n")
+    f.write_text(f.read_text() + "maintxt.nrt.test:9443/tcp\n")
 
 
 def category_restore():
@@ -321,7 +321,7 @@ def run_multi_sandbox():
         shutil.copy(HERE / MULTI_PROBE, folder)
         allow = NETWORK_RULES / "project_rules" / multi_project_id(name)
         allow.mkdir(parents=True, exist_ok=True)
-        (allow / "allowed_ips.conf").write_text(f"{REMOTE4}:{own}\n")
+        (allow / "allowed_ips.conf").write_text(f"{REMOTE4}:{own}/tcp\n")
         (allow / "allowed_domains.conf").write_text("")
         home = ROOT / "project_mounts" / multi_project_id(name) / "home"
         home.mkdir(parents=True, exist_ok=True)
@@ -365,8 +365,8 @@ def run_multi_sandbox():
 
 
 CROSS_SANDBOXES = [  # (folder, role, allowed_domains.conf)
-    ("cross_lookup_resolver", "resolver", "xl-allowed.nrt.test:9470\nxl-denied.nrt.test:9470\n"),
-    ("cross_lookup_user", "user", "xl-allowed.nrt.test:9470\n"),
+    ("cross_lookup_resolver", "resolver", "xl-allowed.nrt.test:9470/tcp\nxl-denied.nrt.test:9470/tcp\n"),
+    ("cross_lookup_user", "user", "xl-allowed.nrt.test:9470/tcp\n"),
 ]
 CROSS_PROBE = "sandbox_cross_lookup_probe.py"
 
@@ -402,6 +402,96 @@ def run_cross_lookup():
     return results
 
 
+SAME_PROJECT = "same_project"         # folder (= project) of run_same_project
+SAME_PROBE = "sandbox_same_project_probe.py"
+SLOTS_FILE = SINGBOX / "runtime" / "project_slots.json"
+
+
+def project_slot(project):
+    """The project's slot in the gateway's state file, or None."""
+    try:
+        return json.loads(SLOTS_FILE.read_text()).get("slots", {}).get(project)
+    except (OSError, ValueError):
+        return None
+
+
+def dnsmasq_count(key):
+    """Number of dnsmasq processes running with the config <key>.conf (pNN)."""
+    out = sh("podman", "exec", GATEWAY, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' "
+             "| grep -o 'conf-file=[^ ]*' ", check=False).stdout.split()
+    return sum(1 for c in out if c.endswith(f"/{key}.conf"))
+
+
+def run_same_project(dns_filter):
+    """Two sandboxes of one project share one slot, one DNS filter and the
+    project's address sets. The slot survives a gateway restart (state file)
+    and is released after the last sandbox stops."""
+    project = multi_project_id(SAME_PROJECT)
+    folder = HERE / SAME_PROJECT
+    folder.mkdir(exist_ok=True)
+    (folder / "gateway-restarted").unlink(missing_ok=True)
+    shutil.copy(HERE / "nrt_common.py", folder)
+    shutil.copy(HERE / SAME_PROBE, folder)
+    allow = NETWORK_RULES / "project_rules" / project
+    allow.mkdir(parents=True, exist_ok=True)
+    (allow / "allowed_domains.conf").write_text("xl-allowed.nrt.test:9470/tcp\n")
+    (allow / "allowed_ips.conf").write_text("")
+    checks = []
+
+    def check(name, ok, detail=""):
+        checks.append(f"{'PASS' if ok else 'FAIL'}  runner: {name:<50} {detail}")
+
+    first = subprocess.Popen(
+        [*START, "--exec", f"sleep {GATEWAY_SETTLE} && exec python3 {SAME_PROBE} first"],
+        cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL)
+    out = []
+    for line in first.stdout:            # the project's set now holds the address
+        out.append(line)
+        if line.startswith("RESOLVED"):
+            break
+    slot = project_slot(project)
+    check("project has a slot in the state file", slot is not None, f"slot={slot}")
+    key = f"p{slot:02d}" if slot else "p??"
+    builtin = (dns_filter or gateway_env("DNS_FILTER")) == "builtin"
+    if not builtin:
+        check("one dnsmasq for the project (1 sandbox)", dnsmasq_count(key) == 1, key)
+
+    second = start_sandbox_in(folder, f"python3 {SAME_PROBE} second")
+    check("second sandbox: same slot", project_slot(project) == slot, f"{project_slot(project)}")
+    if not builtin:
+        check("still one dnsmasq for the project (2 sandboxes)", dnsmasq_count(key) == 1, key)
+
+    # Gateway stops (crash or by hand) and starts again: the slot is restored.
+    start_gateway(dns_filter)
+    sh("podman", "network", "connect", NET, GATEWAY, check=False)
+    logs = sh("podman", "logs", GATEWAY, check=False)
+    restored = f"{project}={slot}" in (logs.stdout + logs.stderr)
+    check("gateway restart: slot restored from the state file",
+          restored and project_slot(project) == slot, f"slot={project_slot(project)}")
+    if not builtin:
+        time.sleep(1)
+        check("gateway restart: the project's dnsmasq is back", dnsmasq_count(key) == 1, key)
+    (folder / "gateway-restarted").write_text("")
+    rest, _ = first.communicate(timeout=180)
+
+    # The last sandbox is gone: the gateway releases the slot (it polls every 2 s).
+    for _ in range(20):
+        if project_slot(project) is None:
+            break
+        time.sleep(1)
+    check("last sandbox stopped: slot released", project_slot(project) is None,
+          f"slot={project_slot(project)}")
+    if not builtin:
+        check("last sandbox stopped: dnsmasq stopped", dnsmasq_count(key) == 0, key)
+
+    runner_out = "\n".join(checks + [f"RESULT {sum(c.startswith('PASS') for c in checks)}/"
+                                      f"{len(checks)} passed"])
+    return [("first", first.returncode, "".join(out) + rest),
+            ("second", second.returncode, second.stdout),
+            ("runner", 0 if all(c.startswith("PASS") for c in checks) else 1, runner_out)]
+
+
 def start_sandbox_in(folder, command):
     return subprocess.run(
         [*START, "--exec", f"sleep {GATEWAY_SETTLE} && exec {command}"],
@@ -414,7 +504,7 @@ def clean_up_files():
     # The gateway rewrites merged/<project> until it has seen the sandboxes leave
     # sandboxes.json (it polls every 2 s). Wait for that so nothing is recreated.
     time.sleep(GATEWAY_SETTLE)
-    for name, _, _ in MULTI_SANDBOXES + CROSS_SANDBOXES:
+    for name, _, _ in MULTI_SANDBOXES + CROSS_SANDBOXES + [(SAME_PROJECT, None, None)]:
         project = multi_project_id(name)
         for path in (HERE / name,
                      NETWORK_RULES / "project_rules" / project,
@@ -576,6 +666,13 @@ def main():
                 print(f"--- {name}\n" + "\n".join(lines))
                 result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
                 summary.append((f"cross-lookup: {name}", code == 0, result))
+            print("\n===== two sandboxes of one project (slot, restart, release)", flush=True)
+            for name, code, out in run_same_project(dns_filter):
+                lines = [l for l in out.splitlines()
+                         if not l.startswith("[sandbox]") and not l.startswith("sandbox-net")]
+                print(f"--- {name}\n" + "\n".join(lines))
+                result = next((l for l in lines if l.startswith("RESULT")), "no RESULT line")
+                summary.append((f"same-project: {name}", code == 0, result))
         print("\n===== SUMMARY")
         for test, ok, result in summary:
             print(f"{'PASS' if ok else 'FAIL'}  {test:<36} {result}")

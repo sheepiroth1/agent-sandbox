@@ -5,6 +5,7 @@
     │ Entry                     example.com or *.example.com   │   domain
     │                           [10.0.0.1             ] / [32] │   ip (32 = faded hint)
     │ Ports                     443 · 80,443 · 8000-8100       │   required
+    │ Protocol                  choose                      ▼  │   tcp · udp · tcp,udp
     │ Category                  (baseline only; ghost text +   │
     │                            dropdown of existing ones)    │
     │                                                          │
@@ -14,6 +15,9 @@
 Errors appear in a red box directly above the field that's wrong, on top of
 the row above (Popup.show_error) — the form never shifts. Ports are
 required: the gateway ignores a rule without ports ("allows nothing").
+
+Protocol is required and has no default: ``tcp``, ``udp`` or ``tcp,udp``,
+written as ``:<ports>/<protocol>``. A rule without one allows nothing.
 
 Type ``ip`` = an address box + a prefix box. An existing ip rule those can't
 show (an ``@keyword`` like ``@wsl-host``, IPv6) is edited in one plain text box.
@@ -33,6 +37,7 @@ from ..widgets.form import (PORTS_RESTRICT, ActionPanel, IPv4Field, SpaceSelect,
 from ..widgets.popup import Popup
 
 KINDS = [("domain", "domain"), ("ip", "ip")]
+PROTOCOLS = [("tcp", "tcp"), ("udp", "udp"), ("tcp,udp", "tcp,udp")]
 
 
 def split_raw(raw: str) -> tuple[str, str]:
@@ -52,6 +57,14 @@ class RuleForm(Popup):
         self._title = title
         self._kind = kind if kind in ("domain", "ip") else "domain"
         self._entry = entry
+        # 'ports/proto' (from split_raw) -> ports + protocol. No protocol (or an
+        # unknown one) -> none selected: the user must choose.
+        ports, sep, proto = ports.rpartition('/') if '/' in ports else (ports, '', '')
+        try:
+            self._protocol = ','.join(al.reuse.merge_allowlist.parse_protocol(proto)) if sep \
+                else None
+        except ValueError:
+            self._protocol = None
         self._ports = ports
         self._category = category       # None = no File row (per-project form)
         self._editing = editing
@@ -75,6 +88,10 @@ class RuleForm(Popup):
             yield row("Ports", Input(self._ports, id="rf-ports", compact=True, classes="field",
                                      restrict=PORTS_RESTRICT,
                                      placeholder="443 · 80,443 · 8000-8100"))
+            proto_kw = {"value": self._protocol} if self._protocol else {}
+            yield row("Protocol", SpaceSelect(PROTOCOLS, id="rf-proto", classes="field",
+                                              allow_blank=True, prompt="choose",
+                                              **proto_kw))
             if self._category is not None:
                 names = sorted({c.name for k in ("domain", "ip")
                                 for c in al.baseline_category_files(k) if c.name})
@@ -85,7 +102,7 @@ class RuleForm(Popup):
                     suggester=SuggestFromList(names, case_sensitive=False),
                     candidates=prefix_candidates(lambda: names),
                     placeholder="blank = catch-all; a new name creates one"))
-            yield ActionPanel(("enter", "save" if self._editing else "create"), ("space", "select type"),
+            yield ActionPanel(("enter", "save" if self._editing else "create"), ("space", "select"),
                               nav=True)
 
     def on_mount(self) -> None:
@@ -161,7 +178,11 @@ class RuleForm(Popup):
         if err:
             raise self._Bad(err, ports_in)
         self._check(ports_in, al.parse_port_spec, ports)
-        full = f"{entry}:{ports}"
+        proto_in = self.query_one("#rf-proto", Select)
+        if proto_in.is_blank():
+            raise self._Bad("choose a protocol: tcp, udp or tcp,udp "
+                            "(a rule without one allows nothing)", proto_in)
+        full = f"{entry}:{ports}/{proto_in.value}"
         if kind == "ip":
             self._check(w, al.parse_ip_port_entry, full)
         self._entry_field = w

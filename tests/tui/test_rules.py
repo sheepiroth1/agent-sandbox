@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from rich.style import Style
 from textual import events
-from textual.widgets import DataTable
+from textual.widgets import Select, DataTable
 
 from harness import Checker, focus_rules, goto_tab, is_modal, keybar, no_side_effects, running_app
 
@@ -188,7 +188,7 @@ async def run(t: Checker) -> None:
         await pilot.pause(0.3)
         t.check("clicking it again flips it", tb._sort.direction("FILE") == "desc")
         await pilot.press("s", "r", "escape"); await pilot.pause(0.3)
-        t.check("r resets to the default order", tb._sort.columns == ["ENTRY", "SOURCE", "PORTS", "FILE"]
+        t.check("r resets to the default order", tb._sort.columns == ["ENTRY", "SOURCE", "PORTS", "FILE", "PROTO"]
                 and all(tb._sort.direction(c) == "asc" for c in tb._sort.columns))
 
         # ---- filter bar + esc clears ----
@@ -206,7 +206,7 @@ async def run(t: Checker) -> None:
             form.query_one(".popup-box").border_title))
         t.check("no overlap line any more", not form.query("#rf-overlap"))
         acts = str(form.query_one("ActionPanel").render())
-        t.check("form actions in keybar style", acts == "enter: create • space: select type • tab: next • shift+tab: prev", acts)
+        t.check("form actions in keybar style", acts == "enter: create • space: select • tab: next • shift+tab: prev", acts)
         await pilot.press(*"example.com"); await pilot.pause(0.3)
         t.check("typing a domain works (was a crash)", form.query_one("#rf-domain").value == "example.com")
         fe = form.query_one(FieldError)
@@ -262,9 +262,16 @@ async def run(t: Checker) -> None:
         await pilot.press("escape"); await pilot.pause(0.3)
         t.check("next key removes the hint; esc closes only the list",
                 not fe.display and not kind.expanded and is_modal(app))
+        proto = form.query_one("#rf-proto")
+        t.check("protocol has no default", proto.is_blank(), proto.value)
+        await pilot.press("enter"); await pilot.pause(0.4)
+        t.check("no protocol -> error above Protocol, not saved",
+                fe.display and "choose a protocol" in str(fe.render()) and app.focused is proto
+                and is_modal(app), str(fe.render()))
+        proto.value = "udp"; await pilot.pause(0.1)
         await pilot.press("enter"); await pilot.pause(0.5)
-        t.check("enter with the list closed saves (stubbed), form closed",
-                ("add_project", tb._project_id, "ip", "10.0.0.7:443") in calls and not is_modal(app),
+        t.check("enter with the list closed saves (stubbed) with /udp, form closed",
+                ("add_project", tb._project_id, "ip", "10.0.0.7:443/udp") in calls and not is_modal(app),
                 calls[-2:])
         t.check("focus back on the rules table", app.focused is tb)
 

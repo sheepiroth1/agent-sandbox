@@ -1,28 +1,30 @@
 """DNS filter, single-process variant (DNS_FILTER=builtin).
 
-One DNS filter for all sandboxes, built into the gateway controller (no extra
-process), instead of one dnsmasq each
+One DNS filter for all projects, built into the gateway controller (no extra
+process), instead of one dnsmasq per project
 (dns_filter_dnsmasq.py). nftables redirects all DNS (port 53, any address,
 UDP/TCP) from every sandbox to this filter on BUILTIN_PORT. The redirect keeps the
-source address, so the filter knows which sandbox asked. Per query:
+source address, so the filter knows which sandbox, and so which project, asked.
+Per query:
 
-  1. The name must be in that sandbox's domain allowlist (plan.resolves).
+  1. The name must be in that project's domain allowlist (plan.resolves).
      Otherwise: NXDOMAIN, nothing is sent upstream.
   2. The query goes to sing-box's DNS (127.0.0.1:5300), which does the upstream
      (DNS-over-TLS), the HTTPS/SVCB blanking and the local names.
-  3. Every A/AAAA address in the answer is added to the sandbox's nftables set
+  3. Every A/AAAA address in the answer is added to the project's nftables set
      for the asked name's port group (plan.group_for) BEFORE the answer is sent,
      so the client cannot connect before the address check knows the address.
      The answer may be a CNAME chain: the asked name decides, not the A owner.
 
-Same rules and nftables sets as the dnsmasq variant (address_check.SandboxPlan);
+Same rules and nftables sets as the dnsmasq variant (address_check.ProjectPlan);
 the cost does not grow with the number of sandboxes. Set elements are added
 through libnftables (python3-nftables), about 0.03 ms each.
 
 Network log: each blocked query and each allowed A/AAAA answer is appended to
-the sandbox's dns-<sandbox-id>.log (read by netlog.py), one line each:
-  <unix ms> <qtype> <name> NXDOMAIN
-  <unix ms> <qtype> <name> ok <address>,<address>...
+the project's dns-pNN.log (read by netlog.py), one line each, with the asking
+sandbox's tunnel address:
+  <unix ms> <source> <qtype> <name> NXDOMAIN
+  <unix ms> <source> <qtype> <name> ok <address>,<address>...
 The file is opened for every line, so renaming it (rotation) needs no signal.
 """
 from __future__ import annotations
@@ -40,7 +42,7 @@ import address_check as addr
 
 log = logging.getLogger("egress-controller")
 
-BUILTIN_PORT = 5299                 # below the dnsmasq ports (5300 + N)
+BUILTIN_PORT = 5299                 # below the dnsmasq ports (5300 + slot)
 UPSTREAM = ("127.0.0.1", addr.DNS_UPSTREAM_PORT)
 UPSTREAM_TIMEOUT = 5.0
 QTYPE_A, QTYPE_AAAA = 1, 28
@@ -112,7 +114,7 @@ class BuiltinFilter:
         self.listen6 = listen6 if has_ipv6 else None
         self.port = port
         self.lock = threading.Lock()
-        self.by_source = {}         # sandbox tunnel address -> SandboxPlan
+        self.by_source = {}         # sandbox tunnel address -> its project's ProjectPlan
         self.servers = []
         self.threads = []
         import nftables             # python3-nftables (libnftables binding)
@@ -121,14 +123,13 @@ class BuiltinFilter:
 
     # ── interface used by controller.py (same as DnsmasqFilter) ──
     def ports(self, plans: dict) -> dict:
-        return {sid: self.port for sid in plans}
+        return {project: self.port for project in plans}
 
     def apply(self, plans: dict):
         by_source = {}
         for plan in plans.values():
-            by_source[plan.wg4] = plan
-            if plan.wg6:
-                by_source[plan.wg6] = plan
+            for _, address in plan.addresses():
+                by_source[address] = plan
         with self.lock:
             self.by_source = by_source
 
@@ -158,15 +159,15 @@ class BuiltinFilter:
             if rc != 0:
                 log.warning("built-in DNS filter: %s failed: %s", cmd, err.strip())
 
-    def _log(self, plan, qtype, qname, result):
+    def _log(self, plan, source, qtype, qname, result):
         """One network-log line (see the module docstring). Never raises."""
         if self.log_dir is None:
             return
         kind = {QTYPE_A: "A", QTYPE_AAAA: "AAAA"}.get(qtype, f"TYPE{qtype}")
-        line = f"{int(time.time() * 1000)} {kind} {qname or '.'} {result}\n"
+        line = f"{int(time.time() * 1000)} {source} {kind} {qname or '.'} {result}\n"
         try:
             # O_APPEND: lines from several threads never interleave.
-            with open(self.log_dir / f"dns-{plan.sandbox_id}.log", "a") as fh:
+            with open(self.log_dir / f"dns-{plan.key}.log", "a") as fh:
                 fh.write(line)
         except OSError:
             pass
@@ -181,7 +182,7 @@ class BuiltinFilter:
         if plan is None:
             return nxdomain(query, qend)
         if not plan.resolves(qname):
-            self._log(plan, qtype, qname, "NXDOMAIN")
+            self._log(plan, source, qtype, qname, "NXDOMAIN")
             return nxdomain(query, qend)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as up:
@@ -201,7 +202,7 @@ class BuiltinFilter:
             if group:
                 self._learn(plan, group, addresses)
             if addresses:
-                self._log(plan, qtype, qname, "ok " + ",".join(addresses))
+                self._log(plan, source, qtype, qname, "ok " + ",".join(addresses))
         return reply
 
     # ── sockets ──

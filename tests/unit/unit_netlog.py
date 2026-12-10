@@ -93,22 +93,23 @@ def singbox_conn(cid, src, dst, name=None, *, udp=False, outcome="allowed", prot
     append("singbox.log", lines)
 
 
-def dnsmasq(sid, n, name, answers=None, qtype="A"):
+def dnsmasq(key, n, name, answers=None, qtype="A", client="10.100.0.2"):
+    """Lines of the project's dnsmasq (dns-<key>.log, key = pNN), asked by `client`."""
     t = dm_time(clock[0])
-    pre = f"{t} dnsmasq[41]: {n} 10.100.0.2/5000"
-    lines = [f"{pre} query[{qtype}] {name} from 10.100.0.2"]
+    pre = f"{t} dnsmasq[41]: {n} {client}/5000"
+    lines = [f"{pre} query[{qtype}] {name} from {client}"]
     if answers is None:
         lines.append(f"{pre} config {name} is NXDOMAIN")
     else:
         lines.append(f"{pre} forwarded {name} to 127.0.0.1#5300")
         for ip in answers:
             lines.append(f"{pre} reply {name} is {ip}")
-    append(f"dns-{sid}.log", lines)
+    append(f"dns-{key}.log", lines)
 
 
-def nft_drop(sid, src, sport, dst, dport, proto=6):
+def nft_drop(key, src, sport, dst, dport, proto=6):
     append("nft-drops.json", [json.dumps({
-        "oob.prefix": f"D {sid} ", "oob.time.sec": int(clock[0] // 1000), "oob.time.usec": 5000,
+        "oob.prefix": f"D {key} ", "oob.time.sec": int(clock[0] // 1000), "oob.time.usec": 5000,
         "ip.protocol": proto, "src_ip": src, "src_port": sport, "dest_ip": dst, "dest_port": dport})])
 
 
@@ -131,7 +132,7 @@ sandboxes(("abc", A, "10.100.0.2", "fd10:100::2"), ("def", A, "10.100.0.3", None
 log = nl.NetLog(LOGS, SBX, DB)
 
 # 1. sing-box connections
-dnsmasq("abc", 1, "api.example.com", ["93.184.216.34"])
+dnsmasq("p01", 1, "api.example.com", ["93.184.216.34"])
 tick(log, 0)
 singbox_conn(1, "10.100.0.2:40000", "93.184.216.34:443", "api.example.com")
 singbox_conn(2, "[fd10:100::2]:40001", "[2606:4700::1]:443", "cloudflare-quic.com", udp=True, proto="quic")
@@ -153,24 +154,24 @@ check("1 sing-box events", rows(A), [
     ("www.google.com", 443, "blocked_name", 1)])
 
 # 2. blocked lookup, A + AAAA once
-dnsmasq("abc", 2, "blocked.test")
-dnsmasq("abc", 3, "blocked.test", qtype="AAAA")
+dnsmasq("p01", 2, "blocked.test")
+dnsmasq("p01", 3, "blocked.test", qtype="AAAA")
 tick(log)
 check("2 DNS blocked once, no port",
       [r for r in rows(A) if r[0] == "blocked.test"], [("blocked.test", None, "blocked", 1)])
 
 # 3. nftables drop with retransmissions; named from the DNS answer
-nft_drop("abc", "10.100.0.2", 50000, "93.184.216.34", 9999)
+nft_drop("p01", "10.100.0.2", 50000, "93.184.216.34", 9999)
 tick(log)
-nft_drop("abc", "10.100.0.2", 50000, "93.184.216.34", 9999)            # SYN retransmission
-nft_drop("abc", "10.100.0.2", 50001, "198.51.100.7", 53, proto=17)
+nft_drop("p01", "10.100.0.2", 50000, "93.184.216.34", 9999)            # SYN retransmission
+nft_drop("p01", "10.100.0.2", 50001, "198.51.100.7", 53, proto=17)
 tick(log)
 check("3 nftables drops", [r for r in rows(A) if r[2] == "blocked" and r[1]], [
     ("198.51.100.7", 53, "blocked", 1), ("api.example.com", 9999, "blocked", 1)])
 
-# 4. builtin DNS filter lines (sandbox def, same project A)
-append("dns-def.log", [f"{nl.now_ms()} A pkg.example.org ok 203.0.113.5,203.0.113.6",
-                       f"{nl.now_ms()} AAAA denied.example.org NXDOMAIN"])
+# 4. builtin DNS filter lines (sandbox def, same project A, same file as abc)
+append("dns-p01.log", [f"{nl.now_ms()} 10.100.0.3 A pkg.example.org ok 203.0.113.5,203.0.113.6",
+                       f"{nl.now_ms()} 10.100.0.3 AAAA denied.example.org NXDOMAIN"])
 tick(log)
 singbox_conn(9, "10.100.0.3:40010", "203.0.113.6:80")
 tick(log)
@@ -179,6 +180,20 @@ check("4 builtin lines + 5 second sandbox of the project",
       [("denied.example.org", None, "blocked", 1), ("pkg.example.org", 80, "allowed", 1)])
 check("5 other project sees nothing", rows(B), [])
 
+# 5b. one project file, lines of several sandboxes and projects: the address decides
+dnsmasq("p01", 4, "def-blocked.test", client="10.100.0.3")      # A's second sandbox
+dnsmasq("p01", 5, "b-blocked.test", client="10.100.0.4")        # B (slot reused later)
+nft_drop("p02", "10.100.0.4", 50002, "198.51.100.8", 25)
+# Logs of the per-sandbox design: no address in the line, the file name is the sandbox id.
+append("dns-ghi.log", [f"{nl.now_ms()} A old-format.test NXDOMAIN"])
+nft_drop("ghi", "", 50003, "198.51.100.9", 26)
+tick(log)
+check("5b line's address decides the project (A)",
+      [r for r in rows(A) if r[0] == "def-blocked.test"], [("def-blocked.test", None, "blocked", 1)])
+check("5b line's address decides the project (B)", rows(B), [
+    ("198.51.100.8", 25, "blocked", 1), ("198.51.100.9", 26, "blocked", 1),
+    ("b-blocked.test", None, "blocked", 1), ("old-format.test", None, "blocked", 1)])
+
 # 6. reuse: abc stops; a project C sandbox gets id abc and the same address
 sandboxes(("def", A, "10.100.0.3", None), ("ghi", B, "10.100.0.4", None))
 tick(log, 5)
@@ -186,7 +201,7 @@ sandboxes(("abc", C, "10.100.0.2", None), ("def", A, "10.100.0.3", None),
           ("ghi", B, "10.100.0.4", None))
 tick(log, 5)
 singbox_conn(10, "10.100.0.2:40020", "93.184.216.34:443", "reused.example.com")
-dnsmasq("abc", 1, "c-blocked.test")
+dnsmasq("p03", 1, "c-blocked.test")
 tick(log)
 check("6 reuse: new owner gets the events", rows(C), [
     ("c-blocked.test", None, "blocked", 1), ("reused.example.com", 443, "allowed", 1)])
@@ -205,15 +220,15 @@ check("7 restart: no lost or repeated lines", sum(r[3] for r in rows(C)), before
 # 8. rotation
 nl.RAW_CAP = 1                       # rotate as soon as read
 singbox_conn(12, "10.100.0.2:40022", "93.184.216.34:443", "reused.example.com")
-dnsmasq("abc", 2, "rot1.test")
+dnsmasq("p03", 2, "rot1.test")
 tick(log)
 check("8 sing-box log truncated", (LOGS / "singbox.log").stat().st_size, 0)
-check("8 DNS log renamed, writer signalled", ((LOGS / "dns-abc.log.old").exists(), "dnsmasq" in signals),
+check("8 DNS log renamed, writer signalled", ((LOGS / "dns-p03.log.old").exists(), "dnsmasq" in signals),
       (True, True))
-dnsmasq_old = LOGS / "dns-abc.log.old"
+dnsmasq_old = LOGS / "dns-p03.log.old"
 with open(dnsmasq_old, "a") as fh:   # the writer had not reopened yet
     fh.write(f"{dm_time(clock[0])} dnsmasq[41]: 3 10.100.0.2/5 config rot2.test is NXDOMAIN\n")
-dnsmasq("abc", 4, "rot3.test")       # after reopen: the new file
+dnsmasq("p03", 4, "rot3.test")       # after reopen: the new file
 singbox_conn(13, "10.100.0.2:40023", "93.184.216.34:443", "reused.example.com")
 tick(log)
 tick(log, nl.ROTATE_DRAIN_SECONDS + 1)

@@ -88,12 +88,19 @@ rule that compares the SNI's DNS answer with the destination address.
 | DNS to any other resolver on port 53 | redirected to the sandbox's dnsmasq | - | filtered |
 | Domain fronting: allowed SNI, other Host inside TLS | in DNS set | allowed | allow: known limit, needs MITM |
 
-### Why per sandbox
+### Why per sandbox (now per project)
 
 The DNS filter must know which sandbox asked: otherwise every sandbox's
 addresses go into one set, and every sandbox can resolve every allowed name.
 Each sandbox has its own nftables sets, and only names in its own allowlist
 resolve for it.
+
+Changed (2026-12): the allowlist is per project, so the DNS filter, the sets
+and the chain are now per project (`pNN`, NN = the project's slot 1-99, dnsmasq
+port 5300 + NN). Sandboxes of one project share the addresses their lookups
+returned; they are allowed the same names, so nothing new is permitted.
+Projects stay apart. The slots are kept in `project_slots.json` (see
+architecture.md). The sections below describe the per-sandbox version.
 
 ### DNS filter variants
 

@@ -222,6 +222,7 @@ allowlist as **collapsable bound units**.
 | SOURCE | 9 | `baseline` / `project` — the **whole row's text** is coloured by source: baseline `grey66`, project `gold1` (also inside expanded rows) |
 | ENTRY | dynamic | host; wraps at dots; **common suffix bolded** in expanded members |
 | PORTS | 10 | port spec |
+| PROTO | 7 | `tcp`, `udp` or `tcp,udp`; `-` for a rule without one (it allows nothing) |
 | FILE | dynamic | `.conf` basename (no path) the rule came from |
 
 ### Bound grouping (correctness)
@@ -262,7 +263,7 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
 
 ### Sorting (both rules tables) — multi-column with priority
 - **Every column always takes part** — there is no "off". Default: all asc,
-  in column order (ENTRY, SOURCE, PORTS, FILE).
+  in column order (ENTRY, SOURCE, PORTS, FILE, PROTO).
 - **Keyboard: `s` opens the sort popup**, listing the columns in priority
   order:
   ```
@@ -281,7 +282,7 @@ and `*.amazontrust.com:80` are separate bounds (different traffic).
   no `↑/↓ select` / `esc close` hints.
 - **Mouse:** click a heading = that column becomes priority 1 (asc); clicking
   the primary column again flips it.
-- Headers always show direction + priority: `ENTRY ▲1  SOURCE ▲2  PORTS ▲3  FILE ▲4`.
+- Headers always show direction + priority: `ENTRY ▲1  SOURCE ▲2  PORTS ▲3  FILE ▲4  PROTO ▲5`.
 - Bounds are ordered by their superset using all keys; members likewise.
 - Global table: domains first, then IPs; within each, the multi-column sort.
 - Alternatives considered for keyboard sort: `<`/`>` to cycle the sort column,
@@ -353,7 +354,7 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   - domains = **cyan**
   - IPs = **medium_purple1** (lavender `#af87ff`; magenta was rejected as too red)
   - `@`-placeholders (e.g. `@wsl-host`) = **orange1** (not an IP)
-- Columns: ENTRY (dynamic) | PORTS (fixed 12) | FILE (dynamic). ENTRY + FILE
+- Columns: ENTRY (dynamic) | PORTS (fixed 12) | PROTO (fixed 7) | FILE (dynamic). ENTRY + FILE
   fill the screen width; fixed columns stay fixed.
 - No panel title (the tab name says it). Sorting as in section 6 (`s` popup,
   header click).
@@ -382,6 +383,10 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
   the bare address. Typing `/` in the address jumps to the prefix; backspace
   in an empty prefix goes back. Non-IPv4 entries (`@wsl-host`) edit as plain
   text.
+- **Protocol** (below Ports): a space-select of `tcp`, `udp`, `tcp,udp`. No
+  default: it starts on "choose" and the form refuses to save until one is
+  picked (a rule without a protocol allows nothing). Written as
+  `:<ports>/<protocol>`. Editing a rule reads the suffix back into this field.
 - **Ports are required**: the gateway skips a rule without ports ("allows
   nothing"), so the form says so instead of saving a no-op rule.
 - **Domains are checked in the TUI, in plain English** (`check_domain`)
@@ -424,8 +429,8 @@ vertical padding. *(Desired: ~1 blank line between rows for readability.)*
 | Table | Columns (fixed/dynamic) |
 |---|---|
 | Sandbox | icon(f) NAME(d) HARNESS(f) |
-| Per-project rules | arrow(f) SOURCE(f) ENTRY(d) PORTS(f) FILE(d) |
-| Global rules | ENTRY(d) PORTS(f) FILE(d) |
+| Per-project rules | arrow(f) SOURCE(f) ENTRY(d) PORTS(f) PROTO(f) FILE(d) |
+| Global rules | ENTRY(d) PORTS(f) PROTO(f) FILE(d) |
 | Build & Images | IMAGE(d, tree-indented) STATE(f) SIZE(f) BUILT(f) SECTION(f) |
 | Mounts | CONTAINER PATH(d) HOST SOURCE(d) MODE(f) TYPE(f) PERSIST(f) |
 | Config | ENTRY(d) FILES(f) CHANGE(d) |

@@ -87,8 +87,10 @@ async def run(t: Checker) -> None:
         f.query_one("#rf-domain").value = "x.example.com"
         ports = f.query_one("#rf-ports")
         ports.focus(); await pilot.pause(0.1)
+        await pilot.press("tab"); await pilot.pause(0.2)
+        t.check("tab from Ports -> Protocol", getattr(app.focused, "id", None) == "rf-proto")
         await pilot.press("tab"); await pilot.pause(0.4)
-        t.check("tab from Ports -> Category; empty: no list until ↓",
+        t.check("tab from Protocol -> Category; empty: no list until ↓",
                 app.focused is cat and not dd.is_open, (name_of(app.focused), dd.is_open))
         t.check("descriptive placeholder is never filled (no ghost on empty Category)",
                 cat.ghost() is None)

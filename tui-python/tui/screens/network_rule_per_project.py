@@ -24,7 +24,7 @@ from ..widgets.navigable_table import NavigableDataTable
 from .rule_form import RuleForm, split_raw
 
 
-COLS = ["SOURCE", "ENTRY", "PORTS", "FILE"]
+COLS = ["SOURCE", "ENTRY", "PORTS", "PROTO", "FILE"]
 
 # Source = text colour (always). Expanded bound = row background (only then);
 # indigo, not blue, so it's never mistaken for the (blue) cursor row.
@@ -65,12 +65,13 @@ def _wrap_host(host: str, width: int, highlight: str = "") -> str:
     if highlight and rendered.endswith(highlight):
         rendered = rendered[: -len(highlight)] + f"[bold]{highlight}[/bold]"
     return rendered
-_COL_W = {"arrow": 1, "SOURCE": 9, "ENTRY": 24, "PORTS": 10, "FILE": 22}
+_COL_W = {"arrow": 1, "SOURCE": 9, "ENTRY": 24, "PORTS": 10, "PROTO": 7, "FILE": 22}
 # (key, kind, base_width[, weight]) — dynamic columns fill the available width.
 _COL_SPECS = [
     ("arrow", "fixed", 1),
     ("SOURCE", "fixed", 9),
     ("PORTS", "fixed", 10),
+    ("PROTO", "fixed", 7),
     ("ENTRY", "dynamic", 24, 2),
     ("FILE", "dynamic", 18, 1),
 ]
@@ -105,12 +106,13 @@ class NetworkRules(NavigableDataTable):
         # Expanded bounds per project: switching sandboxes (or tabs) and back
         # keeps what was expanded, including after A (expand all).
         self._expanded_by_project: dict[str, set[str]] = {}
-        # Default priority: ENTRY, SOURCE, PORTS, FILE (all ascending).
+        # Default priority: ENTRY, SOURCE, PORTS, FILE, PROTO (all ascending).
         self._sort = SortEngine(extractors={
             "ENTRY": lambda r: r.host.lower(),
             "SOURCE": lambda r: r.source,
             "PORTS": lambda r: r.ports or "",
             "FILE": lambda r: al.file_for(r).lower(),
+            "PROTO": lambda r: r.protocol,
         })
         self._rendering = False  # re-entrancy guard for refresh_rules → render
         self._row_heights: list[int] = []
@@ -160,6 +162,7 @@ class NetworkRules(NavigableDataTable):
         self.add_column("SOURCE", width=_COL_W["SOURCE"], key="SOURCE")
         self.add_column("ENTRY", width=_COL_W["ENTRY"], key="ENTRY")
         self.add_column("PORTS", width=_COL_W["PORTS"], key="PORTS")
+        self.add_column("PROTO", width=_COL_W["PROTO"], key="PROTO")
         self.add_column("FILE", width=_COL_W["FILE"], key="FILE")
         self._fit_columns()
 
@@ -309,7 +312,7 @@ class NetworkRules(NavigableDataTable):
         ports = wrap_ports(r.ports or "-", self._col_width("PORTS"))
         height = max(x.count("\n") + 1 for x in (entry, ports, file_cell))
         self.add_row(paint(arrow), paint(r.source), paint(entry), paint(ports),
-                     paint(file_cell), height=height)
+                     paint(r.protocol or "-"), paint(file_cell), height=height)
         self._row_heights.append(height)
         self._row_map.append(_DisplayRow(bound_idx=bi, rule=r, arrow=arrow, group=group))
 

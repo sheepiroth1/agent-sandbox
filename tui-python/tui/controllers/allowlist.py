@@ -39,6 +39,7 @@ class Rule:
     host: str            # normalized host/domain or ip/cidr or @keyword
     ports: str           # formatted port spec, "" if none
     category: str = ""   # baseline .d category slug, or "" for catch-all / project
+    protocol: str = ""   # "tcp", "udp", "tcp,udp"; "" = none given (allows nothing)
 
 
 @dataclass
@@ -55,7 +56,8 @@ class Bound:
 
     @property
     def id(self) -> str:
-        return "|".join(sorted(f"{m.source}:{m.kind}:{m.host}:{m.ports}" for m in self.members))
+        return "|".join(sorted(f"{m.source}:{m.kind}:{m.host}:{m.ports}/{m.protocol}"
+                               for m in self.members))
 
     @property
     def is_multi(self) -> bool:
@@ -84,7 +86,8 @@ def _merge_json(project_id: str) -> dict:
 def _rules_from_json(data: dict) -> list[Rule]:
     return [
         Rule(source=r["source"], kind=r["kind"], raw=r["raw"],
-             host=r["host"], ports=r["ports"], category=r.get("category", ""))
+             host=r["host"], ports=r["ports"], category=r.get("category", ""),
+             protocol=r.get("protocol", ""))
         for r in data.get("rules", [])
     ]
 

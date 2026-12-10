@@ -8,10 +8,13 @@ and scripts only query it. Python standard library only.
 Raw files it reads (all in LOG_DIR, never mounted into a sandbox):
   singbox.log           sing-box at debug level: every connection through the
                         TUN, the name sniffed from it and the rule that matched
-  dns-<sandbox-id>.log  the sandbox's DNS filter: lookups, answers, NXDOMAIN
-                        (dnsmasq log-queries=extra, or the builtin filter's lines)
+  dns-pNN.log           a project's DNS filter (NN: the project's slot):
+                        lookups, answers, NXDOMAIN (dnsmasq log-queries=extra,
+                        or the builtin filter's lines). Every line has the
+                        asking sandbox's tunnel address.
   nft-drops.json        ulogd2: connections the nftables address check dropped
-and sandboxes.json, for which project a sandbox id / tunnel address belongs to.
+and sandboxes.json, for which project a tunnel address belongs to (at a time:
+addresses and slots are reused).
 
 One event per connection, UDP flow or blocked lookup:
   allowed       sing-box "outbound (packet) connection" line
@@ -441,12 +444,13 @@ class SingboxParser:
 
 
 # dnsmasq log-queries=extra: "<Mon> <day> <time> dnsmasq[pid]: <n> <client>/<port> <what>"
-DM_LINE = re.compile(r"^(\w{3} +\d+ \d\d:\d\d:\d\d) dnsmasq\[\d+\]: (\d+) \S+ (.*)$")
+DM_LINE = re.compile(r"^(\w{3} +\d+ \d\d:\d\d:\d\d) dnsmasq\[\d+\]: (\d+) (\S+) (.*)$")
 DM_QUERY = re.compile(r"^query\[(\w+)\] (\S+) from ")
 DM_REPLY = re.compile(r"^reply (\S+) is (\S+)$")
 DM_BLOCKED = re.compile(r"^config (\S+) is NXDOMAIN$")
-# builtin filter: "<unix ms> <qtype> <name> NXDOMAIN" / "... ok <ip>,<ip>"
-BI_LINE = re.compile(r"^(\d+) (\S+) (\S+) (NXDOMAIN|ok)(?: (\S+))?$")
+# builtin filter: "<unix ms> <source> <qtype> <name> NXDOMAIN" / "... ok <ip>,<ip>"
+# (lines from before per-project filters have no <source>)
+BI_LINE = re.compile(r"^(\d+) (?:(\S+) )?(\S+) (\S+) (NXDOMAIN|ok)(?: (\S+))?$")
 
 
 def dnsmasq_time(stamp: str, now: float | None = None) -> int:
@@ -461,21 +465,26 @@ def dnsmasq_time(stamp: str, now: float | None = None) -> int:
 
 
 class DnsParser:
-    """One per dns-<sandbox-id>.log (both DNS filters)."""
+    """One per dns-<key>.log (both DNS filters). The project of a line is the
+    one of the sandbox that asked (its tunnel address in the line). Lines
+    without an address (logs of the per-sandbox design, dns-<sandbox-id>.log)
+    use the file's sandbox id."""
 
-    def __init__(self, events: Events, sandbox_id: str):
-        self.events, self.store, self.sandbox_id = events, events.store, sandbox_id
+    def __init__(self, events: Events, key: str):
+        self.events, self.store, self.key = events, events.store, key
         self.queries = {}             # dnsmasq query number -> asked name
 
-    def _project(self, ts):
-        return self.store.project_for(ts, sandbox_id=self.sandbox_id)
+    def _project(self, ts, source=None):
+        if source:
+            return self.store.project_for(ts, address=source.split("/")[0])
+        return self.store.project_for(ts, sandbox_id=self.key)
 
     def feed(self, line):
         m = BI_LINE.match(line)
         if m:
-            ts, _, name, result, ips = m.groups()
+            ts, source, _, name, result, ips = m.groups()
             ts = int(ts)
-            project = self._project(ts)
+            project = self._project(ts, source)
             if project is None:
                 return
             if result == "NXDOMAIN":
@@ -488,7 +497,7 @@ class DnsParser:
         m = DM_LINE.match(line)
         if not m:
             return
-        stamp, num, what = m.groups()
+        stamp, num, client, what = m.groups()
         qm = DM_QUERY.match(what)
         if qm:
             self.queries[num] = qm.group(2).lower()
@@ -500,7 +509,7 @@ class DnsParser:
             if not is_ip(rm.group(2)):
                 return                 # NXDOMAIN, NODATA, <CNAME>
             ts = dnsmasq_time(stamp)
-            project = self._project(ts)
+            project = self._project(ts, client)
             if project is not None:
                 # The asked name, not the CNAME target: that is what the
                 # allowlist has and what the client used.
@@ -510,7 +519,7 @@ class DnsParser:
         bm = DM_BLOCKED.match(what)
         if bm:
             ts = dnsmasq_time(stamp)
-            project = self._project(ts)
+            project = self._project(ts, client)
             if project is not None:
                 self.events.dns_blocked(ts, project, bm.group(1).lower())
             self.queries.pop(num, None)
@@ -533,14 +542,16 @@ class NftParser:
         prefix = (rec.get("oob.prefix") or "").split()
         if len(prefix) != 2 or prefix[0] != "D":
             return
-        sandbox_id = prefix[1]
+        key = prefix[1]               # pNN (project slot); a sandbox id in old logs
         ts = int(rec.get("oob.time.sec", 0)) * 1000 + int(rec.get("oob.time.usec", 0)) // 1000
-        project = self.store.project_for(ts, sandbox_id=sandbox_id)
+        src = rec.get("src_ip")
+        project = (self.store.project_for(ts, address=src) if src else None) \
+            or self.store.project_for(ts, sandbox_id=key)
         ip = rec.get("dest_ip")
         if project is None or not ip:
             return
         proto = NFT_PROTO.get(rec.get("ip.protocol"), str(rec.get("ip.protocol", "")))
-        self.events.dropped(ts, project, sandbox_id, rec.get("src_ip"), rec.get("src_port"),
+        self.events.dropped(ts, project, key, src, rec.get("src_port"),
                             ip, rec.get("dest_port"), proto)
 
 
@@ -562,7 +573,7 @@ class NetLog:
         self.nft = (Tail(self.store, self.log_dir / NFT_LOG, "rename",
                          reopen=lambda: signal_processes("ulogd", signal.SIGHUP)),
                     NftParser(self.events))
-        self.dns = {}                 # sandbox id -> (Tail, DnsParser)
+        self.dns = {}                 # file key (pNN) -> (Tail, DnsParser)
         self.store.commit()
 
     def _sync_sandboxes(self):

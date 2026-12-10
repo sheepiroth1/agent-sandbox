@@ -37,37 +37,42 @@ spec.loader.exec_module(c)
 (tmp / "base").mkdir()
 (tmp / "proj/sandbox1").mkdir(parents=True)
 (tmp / "rt/rules").mkdir(parents=True)
-(tmp / "base/allowed_domains.conf").write_text("github.com:443\n*.npmjs.org:443\nnoport.nrt.test\n")
-(tmp / "base/allowed_ips.conf").write_text("@wsl-host:8080\n192.0.2.7\n[2001:db8::7]\n")
+(tmp / "base/allowed_domains.conf").write_text("github.com:443/tcp\n*.npmjs.org:443/tcp\nnoport.nrt.test\n")
+(tmp / "base/allowed_ips.conf").write_text("@wsl-host:8080/tcp\n192.0.2.7\n[2001:db8::7]\n")
 (tmp / "proj/sandbox1/allowed_domains.conf").write_text(
-    "single.nrt.test:9443\nrange.nrt.test:9450-9452\nmulti.nrt.test:9460,9462\n"
-    "*.wild.nrt.test:9470\ngithub.com:8443\n*.noport-wild.nrt.test\n")
-(tmp / "proj/sandbox1/allowed_ips.conf").write_text("198.51.100.1:22\n198.51.100.1\n")
+    "single.nrt.test:9443/tcp\nrange.nrt.test:9450-9452/tcp\nmulti.nrt.test:9460,9462/tcp\n"
+    "*.wild.nrt.test:9470/tcp\ngithub.com:8443/tcp\n*.noport-wild.nrt.test\n"
+    "udp.nrt.test:9480/udp\ntcp.nrt.test:9490/tcp\nboth.nrt.test:9495/tcp,udp\n"
+    "noproto.nrt.test:9496\n")
+(tmp / "proj/sandbox1/allowed_ips.conf").write_text(
+    "198.51.100.1:22/tcp\n198.51.100.1\n198.51.100.9:5353/udp\n")
 # Category files: *.conf is loaded; anything else (.conf.off, .txt, hidden) is ignored.
 for kind in ("domains", "ips"):
     (tmp / f"base/allowed_{kind}.d").mkdir()
     (tmp / f"proj/sandbox1/allowed_{kind}.d").mkdir()
-(tmp / "base/allowed_domains.d/cat-on.conf").write_text("cat-on.nrt.test:443\ngithub.com:8080\n")
-(tmp / "base/allowed_domains.d/cat-off.conf.off").write_text("cat-off.nrt.test:443\n")
-(tmp / "base/allowed_domains.d/cat-txt.txt").write_text("cat-txt.nrt.test:443\n")
+(tmp / "base/allowed_domains.d/cat-on.conf").write_text("cat-on.nrt.test:443/tcp\ngithub.com:8080/tcp\n")
+(tmp / "base/allowed_domains.d/cat-off.conf.off").write_text("cat-off.nrt.test:443/tcp\n")
+(tmp / "base/allowed_domains.d/cat-txt.txt").write_text("cat-txt.nrt.test:443/tcp\n")
 # The old main file name (.txt) is no longer read.
-(tmp / "base/allowed_domains.txt").write_text("legacy-txt.nrt.test:443\n")
-(tmp / "base/allowed_domains.d/.cat-hidden.conf").write_text("cat-hidden.nrt.test:443\n")
-(tmp / "proj/sandbox1/allowed_domains.d/proj-cat.conf").write_text("*.proj-cat.nrt.test:9443\n")
-(tmp / "base/allowed_ips.d/cat-ip.conf").write_text("203.0.113.5:53\n@wsl-host:8081\n")
-(tmp / "base/allowed_ips.d/cat-ip-off.conf.off").write_text("203.0.113.6:53\n")
-(tmp / "proj/sandbox1/allowed_ips.d/proj-ip.conf").write_text("198.51.100.1:2222\n")
+(tmp / "base/allowed_domains.txt").write_text("legacy-txt.nrt.test:443/tcp\n")
+(tmp / "base/allowed_domains.d/.cat-hidden.conf").write_text("cat-hidden.nrt.test:443/tcp\n")
+(tmp / "proj/sandbox1/allowed_domains.d/proj-cat.conf").write_text("*.proj-cat.nrt.test:9443/tcp\n")
+(tmp / "base/allowed_ips.d/cat-ip.conf").write_text("203.0.113.5:53/tcp\n@wsl-host:8081/tcp\n")
+(tmp / "base/allowed_ips.d/cat-ip-off.conf.off").write_text("203.0.113.6:53/tcp\n")
+(tmp / "proj/sandbox1/allowed_ips.d/proj-ip.conf").write_text("198.51.100.1:2222/tcp\n")
 
 sandboxes = [{"id": "sandbox1", "project": "sandbox1", "wg_address": "10.100.0.9", "wg_public_key": "x", "wg6_address": None}]
 policies = c.compile_policies(sandboxes)
 c.sl.write_rule_set(sandboxes, policies, tmp / "rt" / "rules")
 domain_rules = json.loads((tmp / f"rt/rules/{c.sl.DOMAIN_RULE_SET}.json").read_text())["rules"]
 # The IP allowlist is enforced by nftables (address_check.py): read it from the plan.
+# Project "sandbox1" in slot 9 (its DNS filter port is 5309).
 plan = c.addr.build_plan(
-    sandboxes[0], policies["sandbox1"], host_names_by_network=c.host_names_by_network(),
+    "sandbox1", 9, sandboxes, policies["sandbox1"], host_names_by_network=c.host_names_by_network(),
     stand_in_by_real={})
-ip_rules = [{"ip_cidr": [n if "/" in n else f"{n}/32" for n in v4 + v6], "port": sorted(ports)}
-            for ports, v4, v6 in plan.ip_groups.values()]
+ip_rules = [{"ip_cidr": [n if "/" in n else f"{n}/32" for n in v4 + v6],
+             "port": sorted({port for _, port in svcs})}
+            for svcs, v4, v6 in plan.ip_groups.values()]
 rules = domain_rules + ip_rules
 for r in rules:
     print(json.dumps(r))
@@ -137,12 +142,16 @@ up = f"127.0.0.1#{c.addr.DNS_UPSTREAM_PORT}"
 
 def key_ports(key):
     g = plan.key_groups.get(key)
-    return sorted(plan.dns_groups[g]) if g else []
+    return sorted({port for _, port in plan.dns_groups[g]}) if g else []
 
 
 def group_ports(name):
     g = plan.group_for(name)
-    return sorted(plan.dns_groups[g]) if g else []
+    return sorted({port for _, port in plan.dns_groups[g]}) if g else []
+
+
+def singbox_rule(domain):
+    return next((r for r in domain_rules if domain in r.get("domain", [])), {})
 
 
 checks += [
@@ -157,7 +166,7 @@ checks += [
     ("plan: @wsl-host name resolves", plan.resolves("wsl.nrt.local"), True),
     ("plan: set for a wildcard subdomain", group_ports("a.wild.nrt.test"), [9470]),
     ("plan: set for an exact name", group_ports("github.com"), [443, 8080, 8443]),
-    ("dnsmasq: port 5300 + WireGuard index", fd.dns_port(plan), 5309),
+    ("dnsmasq: port 5300 + project slot", fd.dns_port(plan), 5309),
     ("dnsmasq: cache off (every lookup re-adds)", "cache-size=0" in conf, True),
     ("dnsmasq: everything else NXDOMAIN, last line", conf[-1], "address=/#/"),
     ("dnsmasq: exact name forwarded", f"server=/github.com/{up}" in conf, True),
@@ -172,7 +181,7 @@ checks += [
     ("nftset line per key, both into the group's set",
      sum(1 for l in conf if l.startswith("nftset=/")), len(plan.key_groups)),
 ]
-script = c.addr.sandbox_script(plan, None, has_ipv6=False, set_timeout=3600)
+script = c.addr.project_script(plan, None, has_ipv6=False, set_timeout=3600)
 dispatch = c.addr.dispatch_script({"sandbox1": plan}, {"sandbox1": 5309}, has_ipv6=False)
 builtin_dispatch = c.addr.dispatch_script({"sandbox1": plan}, {"sandbox1": fb.BUILTIN_PORT},
                                         has_ipv6=False)
@@ -208,14 +217,33 @@ checks += [
      f"th dport 53 redirect to :{fb.BUILTIN_PORT}" in builtin_dispatch, True),
 ]
 checks += [
-    ("nft: chain ends with drop", script.strip().splitlines()[-1], "add rule inet egress_gateway sb_sandbox1 drop"),
-    ("nft: DNS sets refresh on use", "update @d_sandbox1_" in script, True),
+    ("nft: chain ends with drop", script.strip().splitlines()[-1], "add rule inet egress_gateway sb_p09 drop"),
+    ("nft: DNS sets refresh on use", "update @d_p09_" in script, True),
     ("nft: DNS sets dynamic,timeout", "flags dynamic,timeout; timeout 3600s" in script, True),
     ("nft: IP set holds 198.51.100.1", "198.51.100.1" in script, True),
     ("nft: no-port IP entry absent", "192.0.2.7" in script, False),
     ("nft: DNS redirect to the sandbox's dnsmasq",
      'ip saddr 10.100.0.9 meta l4proto { tcp, udp } th dport 53 redirect to :5309' in dispatch, True),
-    ("nft: sandbox dispatch by source", "10.100.0.9 : jump sb_sandbox1" in dispatch, True),
+    ("nft: sandbox dispatch by source", "10.100.0.9 : jump sb_p09" in dispatch, True),
+    # Protocols: no suffix = both; /udp or /tcp limits the rule to that protocol.
+    ("proto: no protocol -> no sing-box rule", singbox_rule("noproto.nrt.test"), {}),
+    ("proto: no protocol -> does not resolve", plan.resolves("noproto.nrt.test"), False),
+    ("proto: no protocol -> not in nftables", "9496" in script, False),
+    ("proto: sing-box rule /tcp only", singbox_rule("github.com").get("network"), ["tcp"]),
+    ("proto: sing-box rule /udp", singbox_rule("udp.nrt.test").get("network"), ["udp"]),
+    ("proto: sing-box rule /tcp", singbox_rule("tcp.nrt.test").get("network"), ["tcp"]),
+    ("proto: sing-box rule /tcp,udp has no network", "network" in singbox_rule("both.nrt.test"), False),
+    ("proto: nft tcp", "meta l4proto tcp th dport { 443, 8080, 8443 }" in script, True),
+    ("proto: nft both protocols", "meta l4proto { tcp, udp } th dport { 9495 }" in script, True),
+    ("proto: nft DNS set udp only", "meta l4proto udp th dport { 9480 } update" in script, True),
+    ("proto: nft DNS set tcp only", "meta l4proto tcp th dport { 9490 } update" in script, True),
+    ("proto: nft IP set udp only", "meta l4proto udp th dport { 5353 } accept" in script, True),
+    ("proto: tcp and udp rules get different sets",
+     plan.group_for("udp.nrt.test") != plan.group_for("tcp.nrt.test"), True),
+    ("proto: merged file keeps the suffix",
+     "udp.nrt.test:9480/udp" in (tmp / "merged/sandbox1/allowed_domains.conf").read_text(), True),
+    ("proto: merged file writes tcp,udp", "both.nrt.test:9495/tcp,udp" in
+     (tmp / "merged/sandbox1/allowed_domains.conf").read_text(), True),
 ]
 ok = True
 for name, got, want in checks:

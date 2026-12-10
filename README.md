@@ -216,7 +216,8 @@ Before you start a sandbox, build the images (see "Build"). The TUI can start wi
 The Network Log tab shows what the sandboxes of the selected sandbox's project connected to, and whether the gateway allowed or blocked it. See "Network log" below.
 
 - One row for each host, port, protocol (`tcp` or `udp`) and status, with the number of hits and the time of the latest one.
-- The port and protocol are `-` when the name was blocked at DNS: the client never connected.
+- The protocol is the one the gateway saw on the connection (sing-box or nftables), not the one in a rule.
+- The port and protocol are `-` when the name was blocked at DNS: the client never connected, and no rule matches the name.
 - `blocked (name)`: the address is allowed, but the name in the connection (TLS, HTTP or QUIC) is not.
 - The tab label counts the new entries since you last looked at the tab, for example `Network Log (7)`.
 - Press `s` to sort. `/` (search) shows only the hosts that contain the text.
@@ -571,17 +572,21 @@ When you start a sandbox with `--ipv6`, IPv6 traffic goes through the WireGuard 
 Put one entry on each line in `allowed_domains.conf`.
 
 ```
-example.com:443               # Exact domain, one port
-*.example.com:443             # All subdomains, one port
-example.com:9000-9005         # Exact domain, port range
-example.com:80,443            # Exact domain, two ports
+example.com:443/tcp           # Exact domain, one port, TCP
+*.example.com:443/tcp         # All subdomains, one port, TCP
+example.com:9000-9005/tcp     # Exact domain, port range, TCP
+example.com:80,443/tcp        # Exact domain, two ports, TCP
+example.com:3478/udp          # UDP only
+example.com:443/tcp,udp       # TCP and UDP
 ```
 
-You must specify the ports. The gateway permits only the ports that you specify. An entry without ports (for example `example.com`) permits nothing: the gateway ignores it and writes a warning to its log. IP entries use the same rule.
+You must specify the ports and the protocol (`/tcp`, `/udp` or `/tcp,udp` after the ports). There is no default. The gateway permits only the ports and protocols that you specify. An entry without ports (for example `example.com`) or without a protocol (for example `example.com:443`) permits nothing: the gateway ignores it and writes a warning to its log. Traffic that only such an entry would match is blocked and appears in the network log. IP entries use the same rule.
+
+If two entries for the same domain or address have different protocols, the gateway permits each port on the protocols that the entries give for it.
 
 A wildcard entry (`*.example.com`) does not include the domain itself (`example.com`). Add a separate entry for it. An exact entry (`example.com`) does not include its subdomains. The subdomains do not resolve.
 
-A domain entry permits the name for all protocols. For HTTPS and HTTP, the gateway also checks the name in the TLS SNI or the HTTP Host header. For other protocols (for example SSH), the gateway permits the addresses that the DNS lookup of the name returned. This also works for names that resolve through a CNAME.
+A domain entry permits the name for every application protocol on its ports (HTTPS, SSH, and so on). For HTTPS and HTTP, the gateway also checks the name in the TLS SNI or the HTTP Host header. For other protocols (for example SSH), the gateway permits the addresses that the DNS lookup of the name returned. This also works for names that resolve through a CNAME.
 
 If an allowed site sends the client to another host name (a redirect or a download from a CDN), add that host name too. For example, `pypi.org` sends package downloads to `files.pythonhosted.org`.
 
@@ -590,18 +595,18 @@ If an allowed site sends the client to another host name (a redirect or a downlo
 Put one entry on each line in `allowed_ips.conf`.
 
 ```
-192.168.1.1:443               # One IP, one port
-10.0.0.0/8:80,443             # CIDR range, two ports
-10.0.0.0/8:80-443             # CIDR range, port range
-[2001:db8::1]:443             # IPv6 address, one port
-[2001:db8::/32]:443           # IPv6 CIDR range, one port
-@wsl-host:8080                # WSL host (Windows), one port
-@container-host:11434         # Container host, one port
+192.168.1.1:443/tcp           # One IP, one port, TCP
+10.0.0.0/8:80,443/tcp         # CIDR range, two ports, TCP
+10.0.0.0/8:80-443/tcp         # CIDR range, port range, TCP
+[2001:db8::1]:443/tcp         # IPv6 address, one port, TCP
+[2001:db8::/32]:443/tcp       # IPv6 CIDR range, one port, TCP
+@wsl-host:8080/tcp            # WSL host (Windows), one port, TCP
+@container-host:11434/tcp     # Container host, one port, TCP
+10.0.0.53:53/udp              # UDP only
+10.0.0.53:53/tcp,udp          # TCP and UDP
 ```
 
-You must specify the ports. An entry without ports (for example `192.168.1.1` or `2001:db8::1`) permits nothing.
-
-The IP rules apply to TCP and UDP. An IP entry does not permit a name: a connection that sends a name (SNI, Host header) that is not in the domain allowlist is blocked, also to an address in the IP allowlist.
+You must specify the ports and the protocol, as for domains. An entry without ports (for example `192.168.1.1` or `2001:db8::1`) or without a protocol (for example `192.168.1.1:443`) permits nothing. An IP entry does not permit a name: a connection that sends a name (SNI, Host header) that is not in the domain allowlist is blocked, also to an address in the IP allowlist.
 
 `@wsl-host` and `@container-host` are the addresses of the WSL host (Windows) and the container host. The gateway finds these addresses when it starts. See "How to reach the container host and the WSL host".
 
@@ -692,11 +697,11 @@ A blocked name shows as "could not resolve host" (the name is not in the domain 
 podman exec egress-gateway nft list ruleset
 ```
 
-The sets `d_<sandbox-id>_*` contain the addresses that the gateway's DNS returned to the sandbox. The sets `i_<sandbox-id>_*` contain the IP allowlist.
+The sets `d_pNN_*` contain the addresses that the gateway's DNS returned to the sandboxes of the project in slot NN. The sets `i_pNN_*` contain the project's IP allowlist.
 
 ### Show the DNS filter log
 
-Each running sandbox has a DNS query log, `dns-<sandbox-id>.log`, with both DNS filters. The gateway deletes the lines once it has read them into the network log, so the file holds only recent queries:
+Each project with running sandboxes has a DNS query log, `dns-pNN.log` (NN: the project's slot, see `egress/sing-box/runtime/project_slots.json`), with both DNS filters. Each line has the address of the sandbox that asked. The gateway deletes the lines once it has read them into the network log, so the file holds only recent queries:
 
 ```bash
 ls ~/agent-sandbox/egress/gateway/logs/dns-*.log
@@ -705,7 +710,7 @@ ls ~/agent-sandbox/egress/gateway/logs/dns-*.log
 With `DNS_FILTER="dnsmasq"`, each sandbox also has a config file:
 
 ```bash
-podman exec egress-gateway cat /var/lib/egress/dnsmasq/<sandbox-id>.conf
+podman exec egress-gateway cat /var/lib/egress/dnsmasq/pNN.conf   # NN: the project slot (project_slots.json)
 ```
 
 Errors of the DNS filter are in the gateway log (`podman logs egress-gateway`).

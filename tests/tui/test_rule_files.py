@@ -44,19 +44,20 @@ async def run(t: Checker) -> None:
         f.query_one("#ip-addr").value = "192.168.1.1"
         f.query_one("#ip-prefix").value = "1"
         f.query_one("#rf-ports").value = "443"
+        f.query_one("#rf-proto").value = "tcp"
         f.query_one("#rf-category").value = "tui_added"; await pilot.pause(0.1)
         await pilot.press("enter"); await pilot.pause(0.6)
         ips = (g_dir / "allowed_ips.d/tui_added.conf").read_text()
         doms = (g_dir / "allowed_domains.d/tui_added.conf").read_text()
         t.check("ip rule lands in allowed_ips.d/tui_added.conf (not the domains file)",
-                "192.168.1.1/1:443" in ips and "192.168.1.1" not in doms and not is_modal(app), (ips, doms))
+                "192.168.1.1/1:443/tcp" in ips and "192.168.1.1" not in doms and not is_modal(app), (ips, doms))
         t.check("everything still loads", _loadable(al))
         cur = gs._rules[g.cursor_row]
-        t.check("the new rule is selected", cur.raw == "192.168.1.1/1:443", cur.raw)
+        t.check("the new rule is selected", cur.raw == "192.168.1.1/1:443/tcp", cur.raw)
 
         # ---- edit a DOMAIN rule into an IP rule: it moves files (the bug) ----
-        al.add_baseline("tui_added", "domain", "edit-me.example.com:443")
-        gs.focus_rule("domain", "edit-me.example.com:443", "tui_added"); await pilot.pause(0.4)
+        al.add_baseline("tui_added", "domain", "edit-me.example.com:443/tcp")
+        gs.focus_rule("domain", "edit-me.example.com:443/tcp", "tui_added"); await pilot.pause(0.4)
         await pilot.press("e"); await pilot.pause(0.4)
         f = app.screen
         f.query_one("#rf-kind").value = "ip"; await pilot.pause(0.2)
@@ -66,27 +67,27 @@ async def run(t: Checker) -> None:
         ips = (g_dir / "allowed_ips.d/tui_added.conf").read_text()
         doms = (g_dir / "allowed_domains.d/tui_added.conf").read_text()
         t.check("edit domain -> ip: removed from domains, added to ips",
-                "edit-me" not in doms and "10.9.8.7:443" in ips and "10.9.8.7" not in doms, (doms, ips))
+                "edit-me" not in doms and "10.9.8.7:443/tcp" in ips and "10.9.8.7" not in doms, (doms, ips))
         t.check("...and everything still loads", _loadable(al))
 
         # ---- the guard: an unloadable line is never written ----
         before = (g_dir / "allowed_domains.d/tui_added.conf").read_text()
         try:
-            al.add_baseline("tui_added", "domain", "192.168.1.1/1:443")
+            al.add_baseline("tui_added", "domain", "192.168.1.1/1:443/tcp")
             ok = False
         except ValueError as e:
             ok = "Invalid" in str(e)
         t.check("writing a line the gateway can't load is refused",
                 ok and (g_dir / "allowed_domains.d/tui_added.conf").read_text() == before)
         try:
-            al.add_baseline("tui_added", "ip", "10.9.8.7:443")
+            al.add_baseline("tui_added", "ip", "10.9.8.7:443/tcp")
             dup = False
         except ValueError as e:
             dup = "already" in str(e)
         t.check("a duplicate line is refused", dup)
 
         # ---- delete (confirm) ----
-        gs.focus_rule("ip", "192.168.1.1/1:443", "tui_added"); await pilot.pause(0.3)
+        gs.focus_rule("ip", "192.168.1.1/1:443/tcp", "tui_added"); await pilot.pause(0.3)
         at = g.cursor_row
         await pilot.press("d"); await pilot.pause(0.4)
         await pilot.press("y"); await pilot.pause(0.5)
@@ -151,8 +152,8 @@ async def run(t: Checker) -> None:
 
         # ---- per-project: edit changes type -> moves to allowed_ips.conf ----
         pid = tb._project_id
-        al.add_project(pid, "domain", "proj-edit.example.com:443")
-        tb.focus_rule("domain", "proj-edit.example.com:443"); await pilot.pause(0.4)
+        al.add_project(pid, "domain", "proj-edit.example.com:443/tcp")
+        tb.focus_rule("domain", "proj-edit.example.com:443/tcp"); await pilot.pause(0.4)
         await pilot.press("e"); await pilot.pause(0.4)
         f = app.screen
         f.query_one("#rf-kind").value = "ip"; await pilot.pause(0.2)
@@ -162,7 +163,7 @@ async def run(t: Checker) -> None:
         pd = (pdir / "allowed_domains.conf").read_text() if (pdir / "allowed_domains.conf").exists() else ""
         pi = (pdir / "allowed_ips.conf").read_text() if (pdir / "allowed_ips.conf").exists() else ""
         t.check("project edit domain -> ip moves allowed_domains.conf -> allowed_ips.conf",
-                "proj-edit" not in pd and "10.1.2.3:443" in pi, (pd, pi))
+                "proj-edit" not in pd and "10.1.2.3:443/tcp" in pi, (pd, pi))
 
         # ---- Config (the project's own layer of the harness config) ----
         from tui import state

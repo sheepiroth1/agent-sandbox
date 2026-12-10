@@ -95,14 +95,14 @@ Legend
 │  │  ├─ logs/ ---------------------- ⇄rw  # Gateway only, never mounted into a sandbox (see "Network log")
 │  │  │  ├─ netlog.db                      # Network log (SQLite): per-project events, kept NETLOG_RETENTION_DAYS
 │  │  │  ├─ singbox.log                    # Raw: sing-box (debug); emptied once netlog has read it
-│  │  │  ├─ dns-<sandbox-id>.log           # Raw: the sandbox's DNS queries (both DNS filters)
+│  │  │  ├─ dns-pNN.log                    # Raw: a project's DNS queries (NN = project slot; both DNS filters)
 │  │  │  ├─ nft-drops.json                 # Raw: connections nftables dropped (ulogd2)
 │  │  │  └─ boringtun.log, ulogd.log       # Daemon logs
 │  │  └─ scripts/                          # Baked into the gateway image (flat /opt/gateway/scripts/)
 │  │     ├─ entrypoint.sh                  # Gateway entrypoint (checks wg, dnsmasq, sing-box)
 │  │     ├─ controller.py                  # Daemon: WireGuard, sing-box, nftables, DNS filter, ulogd2, netlog; watches allowlists → merge → apply
 │  │     ├─ address_check.py               # Allowlist → per-sandbox plan → nftables sets/chains (shared by both DNS filters)
-│  │     ├─ dns_filter_dnsmasq.py          # DNS filter: one dnsmasq per sandbox (DNS_FILTER=dnsmasq)
+│  │     ├─ dns_filter_dnsmasq.py          # DNS filter: one dnsmasq per project (DNS_FILTER=dnsmasq)
 │  │     ├─ dns_filter_builtin.py          # DNS filter: built into the controller (DNS_FILTER=builtin)
 │  │     └─ netlog.py                      # Network log: raw logs → netlog.db
 │  │
@@ -112,7 +112,8 @@ Legend
 │  │  ├─ runtime/ ------------------- ⇄rw  # Generated at run time
 │  │  │  ├─ config.json                    # sing-box config
 │  │  │  ├─ rules/                         # sandbox-allow-domain.json (sing-box name check)
-│  │  │  ├─ dnsmasq/                       # <sandbox-id>.conf (DNS_FILTER=dnsmasq)
+│  │  │  ├─ dnsmasq/                       # pNN.conf per project slot (DNS_FILTER=dnsmasq)
+│  │  │  ├─ project_slots.json             # Project -> slot (1-99); restored when the gateway restarts
 │  │  │  └─ extra_hosts                    # Optional extra DNS records (network tests)
 │  │  └─ scripts/
 │  │     └─ singbox_loader.py              # Writes sandbox-allow-domain.json and merged/ .conf
@@ -273,7 +274,8 @@ The diagram below illustrates the zoomed-in configuration
 - Sing-box TUN interface – `tun0` (`172.19.0.1/30`, `fd19::1/126`)
 - Upstream DNS for sing-box – `tls://1.1.1.1`. Configurable via `SINGBOX_DNS_SERVER`. 
 - sing-box DNS inbound for the DNS filter – `127.0.0.1:5300` (loopback only)
-- DNS filter ports on the tunnel addresses – `5300 + N` per sandbox (`DNS_FILTER=dnsmasq`), or `5299` shared (`DNS_FILTER=builtin`). nftables redirects the sandbox's port 53 there.
+- DNS filter ports on the tunnel addresses – `5300 + N` per project, N = the project's slot 1-99 (`DNS_FILTER=dnsmasq`), or `5299` shared (`DNS_FILTER=builtin`). nftables redirects port 53 of every sandbox of the project there.
+- Project slots – a project gets the next free slot after the last one given (1-99, then 1 again) when its first sandbox starts, keeps it while any of its sandboxes runs, and loses it after the last one stops. The slots are saved in `egress/sing-box/runtime/project_slots.json`, so a restarted gateway gives every project the slot it had. The slot names the project's chain, sets, dnsmasq config and DNS log (`pNN`).
 Network constants are in `paths.env`
 - `WG_LISTEN_PORT`
 - `SANDBOX_NET_PREFIX`
@@ -281,23 +283,112 @@ Network constants are in `paths.env`
 - `WG6_GATEWAY_IP` 
 User-tunable settings are in `settings.conf`.
 - `SINGBOX_DNS_SERVER` 
-- `DNS_FILTER` – `dnsmasq` (one dnsmasq per sandbox, default) or `builtin` (one filter in the controller for all sandboxes)
+- `DNS_FILTER` – `dnsmasq` (one dnsmasq per project, default) or `builtin` (one filter in the controller for all projects)
 - `NETLOG_RETENTION_DAYS` – days of network log kept in `netlog.db` (default 3)
 - `CONTAINER_HOST_IP` – IP of host that is running the container. Autodetected. If set, override autodetected value
 - `WSL_HOST_IP` – IP of WSL host. Autodetected by checking kernel release for `microsoft`. If set, override autodetected value
 - `WSL_HOST_NAME` – Hostname of WSL host. Autodetected by checking kernel release for `microsoft`. If set, override autodetected value
 
 # Network Policy
+All the network traffic takes this path 
+```
+┌──────────────────────────────────────────────────── SANDBOX CONTAINER  ────────────────────────────────────────────────────┐
+│                                                                                                                            │
+│   program (harness, curl, git, npm, ssh, ...)                                                                              │
+│      │ (a) DNS lookup: resolv.conf → gateway's tunnel address                                                              │
+│      │ (b) connection to an address:port (TCP or UDP)                                                                      │
+│      ▼                                                                                                                     │
+│   routing table: default route = wg0   (set by startup script 010-wireguard; the user can't change it: no capabilities)    │
+│      ▼                                                                                                                     │
+│   wg0 (boringtun) ─ encrypts with the sandbox's own WireGuard key ── sent over eth0 ──────────────────────────────┐        │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────┼────────┘
+                                                                                                                    │ UDP 51820
+┌──────────────────────────────────────────────── EGRESS GATEWAY CONTAINER ─────────────────────────────────────────┼───────┐
+│                                                                                                                   ▼       │
+│   wg0 (boringtun) ─ decrypts and identifies the sandbox by the assigned WireGuard IP of 10.100.0.N (.2 to .254)           │
+│      │                                                                                                                    │
+│      ▼                                                                                                                    │
+│ ╔═ nftables PREROUTING ══════════════════════════════════════════════════════════════════╗                                │
+│ ║ Port 53 TCP/UDP → redirect to nftable INPUT chain
+  ║ All else        → redirect to nftable FORWARD chain
+│ ╚═══════════════╤══════════════════════════════════════════════════════╤═════════════════╝                                │
+│         DNS (a) │                                       everything else│ (b)                                              │
+│                 ▼                                                      ▼                                                  │
+│ ╔═ nftables INPUT ══════════════════╗              routing: wg0 → tun0                                                      │
+│ ║ rewrite dst port (53) to 5300+slot║                                    │                                                  │
+│ ║ so that one DNS Filter handles    ║                                    ▼ 
+│ ║ handles one sandbox only to       ║              ╔═ nftables FORWARD ═══════════════════════════════════════════════╗    │
+│ ╚═══════════════╤═══════════════════╝              ║ only wg0 → tun0 (and replies tun0 → wg0); anything else: drop    ║    │
+│                 ▼                                ║ NEW connection → jump sb_pNN (project, by source address):      ║    │
+│ ┌─ DNS FILTER [1] ───────────────────┐           ║   dst addr in d_pNN_<ports> (DNS-learned) and port allowed → ✔ ║    │
+│ │ name in project's domain allowlist?│           ║   dst addr in i_pNN_<ports> (IP allowlist) and port allowed → ✔║    │
+│ │  no  → return NXDOMAIN ────────────┼─► back   ║   otherwise → NFLOG "D <id>" [5] → DROP ✘                        ║    │
+│ │  yes → forward to ask sing-box DNS     │  to      ╚═══════════════════════════════════╤══════════════════════════════╝    │
+│ │         (127.0.0.1:5300)           │  sandbox                                     ▼                                   │
+│ │         │                          │                                       tun0 (sing-box TUN)                        │
+│ │         ▼                          │                                              ▼                                   │
+│ │   sing-box DNS ── DoT ──► 1.1.1.1 ─┼──► upstream               ┌─ SING-BOX [3] ─────────────────────────────────────┐   │
+│ │   (HTTPS/SVCB answered empty:      │                           │ sniff the first bytes: TLS SNI / HTTP Host / QUIC  │   │
+│ │                              │                           │   name found (not an IP literal)?                  │   │
+│ │         │ addresses                │                           │     in sandbox's domain allowlist on this port?   │   │
+│ │         ▼                          │                           │        yes → route ✔        no → REJECT ✘         │   │
+│ │ add them to nftables d_pNN_<ports>├──► (sets used by FORWARD) │   no name (SSH, DB, raw TCP/UDP, IP literal)       │   │
+│ │ BEFORE answering [2]               │                           │        → route ✔ (FORWARD already decided)         │   │
+│ │         │                          │                           └──────────────────────┬─────────────────────────────┘   │
+│ │         ▼ answer to the sandbox    │                                                  ▼ sing-box opens its own conn.    │
+│ └────────────────────────────────────┘                           ╔═ nftables OUTPUT ═══════════════════════════════╗     │
+│                                                                   ║ new connection into wg0 → drop (no gateway →    ║     │
+│                                                                   ║ sandbox connections); everything else → accept  ║     │
+│                                                                   ╚══════════════════════╤══════════════════════════╝     │
+│                                                                                          ▼                                │
+│                                                                                    eth0 (podman default network)          │
+└──────────────────────────────────────────────────────────────────────────────────────────┼────────────────────────────────┘
+                                                                                           ▼
+                                                                                       INTERNET / host services
+
+┌─────────────────────────── RULES: how the checks get their data [4] ─────────────────────────────────────────────────┐
+│ network_rules/global_rules/*  +  network_rules/project_rules/<project-id>/*                                          │
+│        │  (watched; any change applies within seconds, no restart)                                                   │
+│        ▼                                                                                                             │
+│ controller.py → merge_allowlist.merge()  (union global + project, per sandbox's project)                             │
+│        ├──► address_check  → nftables: sb_pNN chain, i_pNN_* sets (IP allowlist), empty d_pNN_* sets, DNS redirect│
+│        ├──► DNS filter     → which names resolve, and into which d_pNN_<ports> set their addresses go               │
+│        └──► singbox_loader → sandbox-allow-domain.json: domain + port rules per sandbox source address               │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────── NETWORK LOG [5] (gateway only; never visible to a sandbox) ───────────────────────────────┐
+│ DNS filter log (blocked/allowed names)  ┐                                                                            │
+│ sing-box log (connections, sniffed names)├──► netlog.py ──► logs/netlog.db ──► TUI "Network Log" tab, per project    │
+│ nftables drops (NFLOG → ulogd2)          ┘                                                                           │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Sandbox WireGuard (wg0) → egress gateway WireGuard (wg0)→ DNS filter → nftables prerouting IP address check → tun0 → sing-box name check → internet
+Each sandbox is identified by the IP address allocated to it by the WireGuard on the egress gatewa
+
 `@container-host` is detected by `start_gateway.py` on any host where pasta is present (WSL or plain Linux)
 `@wsl-host` is detected only under WSL by checking kernel release for `microsoft`. On plain Linux, it is skipped unless `WSL_HOST_IP` is set explicitly
 The last three are detected by `start_gateway.py` when not set.
 
 ## Enforcement
-The full design, the reasons for it and the verified facts are in `allowlist_rework_plan.md`. In short, three checks, all on the gateway. The sandbox only runs the WireGuard tunnel.
+The enforcement of network policy uses three mechanisms
+- DNS filter (dnsmasq or a custom-made python script) 
+  - Tracks and maintains the Domain-IP mapping for other mechanisms to enforce the allowlist correctly and accurately
+  - Enforces the first layer of domain allowlist by returning NXDOMAIN for domains not in the allowlist.
+- Nftable
+  - Enforces protocol (TCP/UDP), IP, and port. A rule without a protocol is not added: its traffic reaches the chain's final drop and is logged.
+- Sing-Box
+  - Enforces the subsequent layers of domain allowlist by extracting SNI
+The enforcement differs for HTTP and non-HTTP
 
-1. **DNS filter.** nftables redirects all DNS from a sandbox (port 53, any address, UDP and TCP) to the DNS filter. It answers only names in that sandbox's domain allowlist; other names get NXDOMAIN and are never sent upstream. It forwards allowed names to sing-box's DNS, and adds every returned address to that sandbox's nftables address set for the name's ports, before the answer reaches the client. It keys on the name asked for, so names behind a CNAME chain work. HTTPS/SVCB records are answered empty, so clients do not use ECH and send the real name in the SNI.
-2. **Address check (nftables).** A new connection from the sandbox must go to an address + port in one of its sets: addresses its own DNS lookups returned for allowed names (`d_<id>_*`), or its IP allowlist (`i_<id>_*`). Everything else is dropped. A DNS-learned address stays allowed for `DNS_SET_TIMEOUT` (1 hour) after its last lookup or new connection.
-3. **Name check (sing-box).** If the connection carries a name (TLS SNI, HTTP Host, QUIC SNI), it must be in the sandbox's domain allowlist on that port. A connection without a name (SSH, raw TCP) was decided by step 2.
+### HTTP
+For HTTP, the enforcement process is as follows
+1. DNS filter - dnsmasq only resolves domain names that are in the domain allowlist
+
+The full design, the reasons for it and the verified facts are in `allowlist_rework_plan.md`. In short, three checks, all on the gateway. The sandbox only runs the WireGuard tunnel.
+1. DNS filter – nftables redirects all DNS from a sandbox to the DNS filter. For domain names in the sandbox allowlist, the DNS filter resolves it.  For domain names not in the sandbox allowlist, the DNS filter returns NXDOMAIN. It forwards allowed names to sing-box's DNS, and adds every returned address to that sandbox's nftables address set for the name's ports, before the answer reaches the client. It keys on the name asked for, so names behind a CNAME chain work. HTTPS/SVCB records are answered empty, so clients do not use ECH and send the real name in the SNI.
+2. **Address check (nftables).** A new connection from the sandbox must go to an address + protocol + port in one of its sets: addresses that DNS lookups of its project's sandboxes returned for allowed names (`d_pNN_*`), or the project's IP allowlist (`i_pNN_*`). Everything else is dropped. A DNS-learned address stays allowed for `DNS_SET_TIMEOUT` (1 hour) after its last lookup or new connection.
+3. **Name check (sing-box).** If the connection carries a name (TLS SNI, HTTP Host, QUIC SNI), it must be in the sandbox's domain allowlist on that port and protocol (a rule for one protocol sets sing-box's `network`). A connection without a name (SSH, raw TCP) was decided by step 2.
 
 The domain and IP allowlists are separate. A name not in the domain allowlist is denied even to an address in the IP allowlist (step 3). A connection by IP is decided by the IP allowlist. An allowed name sent to an address that the gateway's DNS never returned for it (fake SNI) is denied (step 2).
 
@@ -310,10 +401,10 @@ Two implementations, the same rules (`address_check.SandboxPlan`) and the same n
 
 | | `dnsmasq` (default) | `builtin` |
 |---|---|---|
-| What runs | one dnsmasq per sandbox, port `5300 + N` | one filter inside `controller.py`, port 5299 |
+| What runs | one dnsmasq per project, port `5300 + slot` | one filter inside `controller.py`, port 5299 |
 | How it knows the sandbox | its own port; nftables redirects each sandbox to its port | the redirect keeps the source address |
 | How addresses reach the sets | dnsmasq `--nftset` | libnftables (`python3-nftables`) |
-| Memory | about 5 MB per sandbox | constant |
+| Memory | about 5 MB per project | constant |
 | Allowlist change | restarts that sandbox's dnsmasq | in-memory update |
 
 The network policy uses two files: `allowed_domains.conf` and `allowed_ips.conf`.
@@ -324,35 +415,48 @@ If there are entries of the same domain or network, the script performs a union.
 > [!NOTE]
 > The more permissive rule will take effect as it encompasses the less permissive rule
 
-The config files use these formats
+The config files use these formats. Every entry needs ports and a protocol:
+`/tcp`, `/udp` or `/tcp,udp` after the ports. There is no default: an entry
+without a protocol is skipped with a warning (like one without ports), so it
+allows nothing. For a domain that also means the name does not resolve.
+Merged entries keep each protocol's ports apart: `a.com:443/tcp` plus
+`a.com:443/udp` is `a.com:443/tcp,udp`; `a.com:80/tcp` plus `a.com:443/tcp,udp`
+is `a.com:443/tcp,udp` and `a.com:80/tcp`.
 ## Allowed_domains.conf
 ```conf
-# Exact domain:port-spec
-example.com:443
+# Exact domain:port-spec/protocol
+example.com:443/tcp
+
+# UDP only / both
+example.com:3478/udp
+example.com:443/tcp,udp
 
 # Subdomains:port-spec
 # This only matches the subdomain, not example.com
-*.example.com:443
+*.example.com:443/tcp
 ```
 
 # Allowed_ips.conf
 ```conf
 # IPv4:port-spec
-192.168.1.1:443
+192.168.1.1:443/tcp
 
 # IPv4 CIDR:port-spec
-10.0.0.0/8:80,443
+10.0.0.0/8:80,443/tcp
+
+# IPv4:port-spec/protocol
+10.0.0.53:53/udp
 
 # [IPv6]:port-spec
-[2001:db8::1]:443
+[2001:db8::1]:443/tcp
 
 # [IPv6 CIDR]:port-spec
-[2001:db8::/32]:80-443
+[2001:db8::/32]:80-443/tcp
 
 # WSL host:port-spec
 # only used when agent-sandbox runs on WSL. Lets the sandbox container reach services on the WSL host (Windows)
 # @wsl-host is dynamically translated at runtime
-@wsl-host:8080
+@wsl-host:8080/tcp
 
 # Container host:port-spec
 # the host running the container (podman host). Lets the sandbox container reach services on it
@@ -405,10 +509,10 @@ global_rules/ + project_rules/   (source, human-authored)
         │                                   runtime/rules/sandbox-allow-domain.json
         │                                     └─► sing-box: name check (reloads on change)
         │
-        └──► address_check.build_plan()     SandboxPlan per sandbox
-                 ├─► nftables               d_<id>_* / i_<id>_* sets, sb_<id> chain,
-                 │                          DNS redirect (one transaction)
-                 └─► DNS filter             dnsmasq config per sandbox, or the
+        └──► address_check.build_plan()     ProjectPlan per project (slot from ProjectSlots)
+                 ├─► nftables               d_pNN_* / i_pNN_* sets, sb_pNN chain,
+                 │                          DNS redirect per sandbox (one transaction)
+                 └─► DNS filter             dnsmasq config per project, or the
                                             built-in filter's in-memory plans
 ```
 `controller.py` orchestrates: watch → `merge_allowlist.merge()` → `singbox_loader` + `address_check` → apply.
@@ -429,16 +533,16 @@ Step by step:
     - Creates an isolated podman network (`sandbox-net-<sandbox-id>`) and connects the gateway container to it. The container is named `<project>-<harness>-<sandbox-id>` and starts with a WireGuard tunnel configured. A `--cidfile` inside the sandbox directory tracks the container's podman ID.
   5. `controller.py` polls `sandboxes.json` every 2 seconds and detects the new sandbox. It hot-adds the WireGuard peer.
   6. For each project with at least one sandbox, `controller.py` calls `merge_allowlist.merge(baseline, project)` — the pure union of `network_rules/global_rules/*` and `network_rules/project_rules/<project-id>/*`.
-  7. `singbox_loader` writes the merged result to `merged/<project-id>/*` (inspection) and the domain rule set with `source_ip_cidr` per sandbox. `address_check` creates the sandbox's nftables sets, chain and DNS redirect, and the DNS filter starts answering for the sandbox (a new dnsmasq, or a new entry in the built-in filter).
+  7. `singbox_loader` writes the merged result to `merged/<project-id>/*` (inspection) and the domain rule set with `source_ip_cidr` per sandbox. If the sandbox is its project's first, the project gets a slot, `address_check` creates the project's nftables sets and chain, and the DNS filter starts answering for the project (a new dnsmasq, or a new entry in the built-in filter). Every sandbox gets its DNS redirect and its entry in the source-address dispatch to the project's chain.
   8. `controller.py` watches `global_rules/` and `project_rules/` for changes (inotify via watchdog). When a source file changes, it re-merges and repeats step 7.
 10. When the sandbox container exits (`--rm`), `agent_sandbox_start` performs cleanup: it removes the sandbox's network, removes the sandbox from `sandboxes.json` and deletes the sandbox directory. The cidfile is also removed by podman's `--rm`. If the process is killed before cleanup runs, run `egress/gc_sandboxes.py` to remove stale sandboxes (see Sandbox lifecycle and garbage collection).
 To dynamically add rules, edit the files in `project_rules/<project-id>/` on the host.
 
 ## Enforcement responsibilities
-### DNS filter (dnsmasq per sandbox, or built-in)
+### DNS filter (dnsmasq per project, or built-in)
 - Receives all sandbox DNS (nftables redirect of port 53, any address, UDP and TCP).
-- Answers only names in the sandbox's domain allowlist; NXDOMAIN for the rest, nothing sent upstream.
-- Adds every returned address to the sandbox's nftables set for the name's ports before the answer is sent (keyed on the asked name, so CNAME chains work).
+- Answers only names in the project's domain allowlist; NXDOMAIN for the rest, nothing sent upstream.
+- Adds every returned address to the project's nftables set for the name's ports before the answer is sent (keyed on the asked name, so CNAME chains work).
 - Forwards to sing-box's DNS on `127.0.0.1:5300`.
 
 ### Sing-box (TUN mode)
@@ -451,7 +555,7 @@ To dynamically add rules, edit the files in `project_rules/<project-id>/` on the
 ### Nftables
 - Gateway input filtering. A sandbox may reach only its DNS filter port on the gateway.
 - Prerouting: redirects all sandbox DNS (port 53) to the DNS filter.
-- Forward chain: only wg0 ↔ tun0. New connections from a sandbox jump to its `sb_<id>` chain: destination address + port must be in its DNS-learned sets (`d_<id>_*`, refreshed on use) or its IP allowlist sets (`i_<id>_*`); otherwise drop. Before the drop, a new TCP/UDP connection is logged to NFLOG group 1 (prefix `D <sandbox-id>`, rate-limited) for the network log.
+- Forward chain: only wg0 ↔ tun0. New connections from a sandbox jump to its project's `sb_pNN` chain: destination address + protocol + port must be in the project's DNS-learned sets (`d_pNN_*`, refreshed on use) or its IP allowlist sets (`i_pNN_*`); otherwise drop. Each set's rule matches `meta l4proto { tcp, udp }` (or only `tcp` / `udp`) and `th dport`; a set whose ports differ by protocol gets one rule per protocol. Before the drop, a new TCP/UDP connection is logged to NFLOG group 1 (prefix `D pNN`, rate-limited; netlog finds the project from the source address) for the network log.
 - Permit established traffic and loopback.
 - Output chain blocks new connections into the tunnel (`oifname "wg0" ct state new drop`). This prevents sing-box from originating connections to sandbox WireGuard IPs.
 
@@ -491,7 +595,7 @@ tab and scripts read it. Design and measurements: `network_log_plan.md`.
 ```
 gateway container
   sing-box (debug)   ─► singbox.log ─────────────┐
-  dnsmasq / builtin  ─► dns-<id>.log ────────────┤
+  dnsmasq / builtin  ─► dns-pNN.log ────────────┤
   nftables ─► NFLOG ─► ulogd2 ─► nft-drops.json ─┼─► netlog.py ─► netlog.db (SQLite WAL)
   sandboxes.json (start/stop history) ───────────┘                    │
 host                                                     TUI / scripts (read-only)
@@ -738,7 +842,7 @@ uses IPv6. On a host without IPv6 the gateway runs IPv4 only.
 Policy evaluation is the same for both protocols:
 
 - AAAA answers of the DNS filter go into the sandbox's IPv6 sets
-  (`d_<id>_<group>_6`); A answers into the IPv4 sets.
+  (`d_pNN_<group>_6`); A answers into the IPv4 sets.
 - IPv6 traffic to a domain (identified via SNI) uses the domain
   allowlist, the same as IPv4.
 - IPv6 traffic to a literal IPv6 address uses the IP allowlist.

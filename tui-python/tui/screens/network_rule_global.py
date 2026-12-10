@@ -29,11 +29,12 @@ class GlobalRulesScreen(Vertical):
         ("d", "delete", "delete"),
         ("s", "sort_popup", "sort"),
     ]
-    _SORT_COLS = ["ENTRY", "PORTS", "FILE"]
+    _SORT_COLS = ["ENTRY", "PORTS", "PROTO", "FILE"]
     # (key, kind, base_width[, weight]) — ENTRY + FILE fill the screen.
     _COL_SPECS = [
         ("ENTRY", "dynamic", 28, 2),
         ("PORTS", "fixed", 12),
+        ("PROTO", "fixed", 7),
         ("FILE", "dynamic", 20, 1),
     ]
     # Domains and IPs share one table; colour tells them apart.
@@ -50,6 +51,7 @@ class GlobalRulesScreen(Vertical):
             "ENTRY": lambda r: r.host.lower(),
             "PORTS": lambda r: r.ports or "",
             "FILE": lambda r: al.file_for(r).lower(),
+            "PROTO": lambda r: r.protocol,
         })
 
     def compose(self) -> ComposeResult:
@@ -57,6 +59,7 @@ class GlobalRulesScreen(Vertical):
         table = NavigableDataTable(id="gr-table", cursor_type="row")
         table.add_column("ENTRY", width=28, key="ENTRY")
         table.add_column("PORTS", width=12, key="PORTS")
+        table.add_column("PROTO", width=7, key="PROTO")
         table.add_column("FILE", width=20, key="FILE")
         yield table
 
@@ -120,7 +123,8 @@ class GlobalRulesScreen(Vertical):
             h = max(x.count("\n") + 1 for x in (entry, ports, file_cell))
             heights.append(h)
             paint = lambda t: "\n".join(f"[{c}]{escape(ln)}[/{c}]" for ln in t.split("\n"))
-            table.add_row(paint(entry), paint(ports), escape(file_cell), height=h)
+            table.add_row(paint(entry), paint(ports), paint(r.protocol or "-"), escape(file_cell),
+                          height=h)
         if not self._rules:
             return
         want = select or cur_rule

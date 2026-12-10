@@ -155,6 +155,66 @@ def parse_port_spec(spec: str):
     return sorted(set(ports))
 
 
+# ---- protocols ----
+# A rule's ports end in /tcp, /udp or /tcp,udp (e.g. example.com:443/tcp). The
+# protocol is required, like the ports: a rule without it allows nothing.
+# Merged rules carry "services": a frozenset of (protocol, port) pairs, so a
+# union keeps each protocol's ports apart.
+
+PROTOCOLS = ("tcp", "udp")
+ALL_PROTOCOLS = ",".join(PROTOCOLS)
+
+
+def parse_protocol(text: str) -> tuple:
+    """'tcp' / 'udp' / 'tcp,udp' (any order, any case) -> protocols in PROTOCOLS order."""
+    names = {p.strip().lower() for p in text.split(",")}
+    unknown = names - set(PROTOCOLS)
+    if unknown or not names:
+        raise ValueError(f"Unknown protocol '{text}' (use tcp, udp or tcp,udp)")
+    return tuple(p for p in PROTOCOLS if p in names)
+
+
+def split_protocol(spec: str):
+    """'443/tcp' -> ('443', ('tcp',)); '443' (no protocol) -> ('443', ())."""
+    ports, sep, proto = spec.rpartition("/")
+    if not sep:
+        return spec, ()
+    return ports, parse_protocol(proto)
+
+
+def services(ports, protocols=PROTOCOLS) -> frozenset:
+    return frozenset((proto, port) for proto in protocols for port in ports)
+
+
+def parse_service_spec(spec: str) -> frozenset:
+    """'80,443/tcp' -> {('tcp', 80), ('tcp', 443)}. No protocol -> empty."""
+    port_spec, protocols = split_protocol(spec)
+    return services(parse_port_spec(port_spec), protocols)
+
+
+def service_groups(svcs) -> list:
+    """Split services into (protocols, ports) groups: ports both protocols
+    share, then the ports only one has. [(('tcp', 'udp'), {443}), (('tcp',), {80})]"""
+    by_proto = {p: frozenset(port for proto, port in svcs if proto == p) for p in PROTOCOLS}
+    common = frozenset.intersection(*by_proto.values())
+    groups = [(PROTOCOLS, common)] if common else []
+    for p in PROTOCOLS:
+        only = by_proto[p] - common
+        if only:
+            groups.append(((p,), only))
+    return groups
+
+
+def format_service_specs(svcs) -> list:
+    """Services as rule-style port specs: ['443/tcp,udp', '80/tcp']."""
+    return [f"{format_port_spec(ports)}/{','.join(protos)}"
+            for protos, ports in service_groups(svcs)]
+
+
+def format_service_spec(svcs) -> str:
+    return " ".join(format_service_specs(svcs))
+
+
 def parse_ip_port_entry(value: str):
     if value.startswith("["):
         bracket_end = value.find("]")
@@ -163,7 +223,7 @@ def parse_ip_port_entry(value: str):
         addr_str = value[1:bracket_end]
         rest = value[bracket_end + 1:]
         if rest.startswith(":"):
-            ports = parse_port_spec(rest[1:])
+            ports = parse_service_spec(rest[1:])
         elif rest == "":
             ports = None
         else:
@@ -191,14 +251,14 @@ def parse_ip_port_entry(value: str):
         addr_str = value[:last_colon]
         port_spec = value[last_colon + 1:]
         try:
-            int(port_spec.replace(",", "").replace("-", ""))
+            int(split_protocol(port_spec)[0].replace(",", "").replace("-", ""))
         except ValueError:
             try:
                 network = ipaddress.ip_network(value, strict=False)
                 return str(network), None
             except ValueError:
                 raise ValueError(f"Cannot parse entry: {value}")
-        ports = parse_port_spec(port_spec)
+        ports = parse_service_spec(port_spec)
     try:
         network = ipaddress.ip_network(addr_str, strict=False)
     except ValueError:
@@ -207,9 +267,10 @@ def parse_ip_port_entry(value: str):
 
 
 def parse_domain_entry(value: str):
-    """'example.com:443', 'example.com:9000-9005,9100' -> (kind, domain, ports). No ports -> None."""
+    """'example.com:443', 'example.com:9000-9005,9100/udp' -> (kind, domain, services).
+    No ports -> None."""
     name, sep, port_spec = value.partition(":")
-    ports = frozenset(parse_port_spec(port_spec)) if sep else None
+    ports = parse_service_spec(port_spec) if sep else None
     kind, domain = normalize_domain(name)
     return kind, domain, ports
 
@@ -230,14 +291,19 @@ def format_port_spec(ports):
 
 
 def skip_without_ports(path, line_number, value):
-    log.warning("%s:%d: '%s' has no port and allows nothing; add ports, e.g. '%s:443'",
+    log.warning("%s:%d: '%s' has no port and allows nothing; add ports, e.g. '%s:443/tcp'",
                 path, line_number, value, value)
+
+
+def skip_without_protocol(path, line_number, value):
+    log.warning("%s:%d: '%s' has no protocol and allows nothing; add /tcp, /udp or "
+                "/tcp,udp, e.g. '%s/tcp'", path, line_number, value, value)
 
 
 # ---- loaders (gateway-exact) ----
 
 def load_domain_set(path: Path):
-    """Returns two dicts, exact and suffix, each mapping domain -> port set."""
+    """Returns two dicts, exact and suffix, each mapping domain -> services."""
     exact, suffix = {}, {}
     for line_number, value in read_lines(path):
         try:
@@ -246,6 +312,9 @@ def load_domain_set(path: Path):
             raise ValueError(f"{path}:{line_number}: {exc}") from exc
         if ports is None:
             skip_without_ports(path, line_number, value)
+            continue
+        if not ports:
+            skip_without_protocol(path, line_number, value)
             continue
         target = exact if kind == "exact" else suffix
         target[domain] = target.get(domain, frozenset()) | ports
@@ -274,10 +343,13 @@ def load_ip_port_map(path: Path):
             raise ValueError(
                 f"{path}:{line_number}: catch-all network '{network}' is not allowed; "
                 f"use specific CIDRs (0.0.0.0/0 and ::/0 would allow everything)")
-        if not ports:
+        if ports is None:
             skip_without_ports(path, line_number, value)
             continue
-        entries[network] = entries.get(network, frozenset()) | frozenset(ports)
+        if not ports:
+            skip_without_protocol(path, line_number, value)
+            continue
+        entries[network] = entries.get(network, frozenset()) | ports
     return entries
 
 
@@ -349,13 +421,13 @@ def normalize_ip_entries(entries: dict) -> dict:
 # ---- formatting / conflict detection ----
 
 def _fmt_domain_rule(domain, ports, kind):
-    port_spec = format_port_spec(ports)
+    port_spec = format_service_spec(ports)
     label = f"*.{domain}" if kind == "suffix" else domain
     return f"{label}:{port_spec}" if port_spec else f"{label}:(no ports)"
 
 
 def _fmt_ip_rule(network, ports):
-    port_spec = format_port_spec(ports)
+    port_spec = format_service_spec(ports)
     body = f"[{network}]" if ipaddress.ip_network(network).version == 6 else network
     return f"{body}:{port_spec}" if port_spec else f"{body}:(no ports)"
 
@@ -443,6 +515,7 @@ class Rule:
     host: str            # normalized host (domain as written, or IP/CIDR, or @keyword)
     ports: str           # formatted port spec (e.g. "443", "80,443", "8000-8010"), "" if none
     category: str = ""   # baseline .d category slug, or "" for catch-all / project
+    protocol: str = ""   # "tcp", "udp", "tcp,udp"; "" = none given (allows nothing)
 
 
 def _category_files(kind: str, directory: Path):
@@ -458,6 +531,12 @@ def _category_files(kind: str, directory: Path):
     return files
 
 
+def _rule_ports(spec: str):
+    """'80,443/tcp' -> ('80,443', 'tcp'); '443' -> ('443', '')."""
+    port_spec, protocols = split_protocol(spec)
+    return format_port_spec(frozenset(parse_port_spec(port_spec))), ",".join(protocols)
+
+
 def _parse_rule_line(value: str, source: str, category: str) -> Rule | None:
     """Parse one allowlist line into a Rule. Returns None on a portless/skipped line.
     Tolerant: @keyword lines keep the keyword as host (kind 'ip')."""
@@ -467,27 +546,33 @@ def _parse_rule_line(value: str, source: str, category: str) -> Rule | None:
                     if value == k or value.startswith(k + ":")), None)
     if keyword:
         rest = value[len(keyword):]
-        ports = ""
+        ports, protocol = "", ""
         if rest.startswith(":"):
             try:
-                ports = format_port_spec(frozenset(parse_port_spec(rest[1:])))
+                ports, protocol = _rule_ports(rest[1:])
             except ValueError:
-                ports = ""
-        return Rule(source, "ip", raw, keyword, ports, category)
+                ports, protocol = "", ""
+        return Rule(source, "ip", raw, keyword, ports, category, protocol)
     # domain first
     name, sep, port_spec = value.partition(":")
     try:
         kind_tag, domain = normalize_domain(name)
-        ports = format_port_spec(frozenset(parse_port_spec(port_spec))) if sep else ""
+        ports, protocol = _rule_ports(port_spec) if sep else ("", "")
         host = f"*.{domain}" if kind_tag == "suffix" else domain
-        return Rule(source, "domain", raw, host, ports, category)
+        return Rule(source, "domain", raw, host, ports, category, protocol)
     except ValueError:
         pass
     # ip / cidr
     try:
-        network, pset = parse_ip_port_entry(value)
-        ports = format_port_spec(pset) if pset else ""
-        return Rule(source, "ip", raw, str(network), ports, category)
+        network, _ = parse_ip_port_entry(value)
+        if value.startswith("["):
+            port_spec = value[value.find("]") + 1:].removeprefix(":")
+        elif value.count(":") == 1:
+            port_spec = value.partition(":")[2]
+        else:
+            port_spec = ""            # bare IPv6 address/CIDR, no ports
+        ports, protocol = _rule_ports(port_spec) if port_spec else ("", "")
+        return Rule(source, "ip", raw, str(network), ports, category, protocol)
     except ValueError:
         return None
 
@@ -523,7 +608,8 @@ class Bound:
 
     @property
     def id(self) -> str:
-        return "|".join(sorted(f"{m.source}:{m.kind}:{m.host}:{m.ports}" for m in self.members))
+        return "|".join(sorted(f"{m.source}:{m.kind}:{m.host}:{m.ports}/{m.protocol}"
+                               for m in self.members))
 
     @property
     def is_multi(self) -> bool:
@@ -534,7 +620,10 @@ def _port_overlap(a: Rule, b: Rule) -> bool:
     """True if the two rules' port sets overlap. An empty port spec means "all
     ports", which overlaps anything. Disjoint ports (e.g. :443 vs :80 on the
     same host) do NOT overlap — such rules match different traffic and must not
-    be grouped as a parent/child bound."""
+    be grouped as a parent/child bound. Nor do rules for different protocols
+    (a rule without a protocol allows nothing and overlaps nothing)."""
+    if not set(a.protocol.split(",")) & set(b.protocol.split(",")):
+        return False
     if not a.ports or not b.ports:
         return True
     try:
@@ -589,7 +678,7 @@ def _permissiveness(r: Rule) -> tuple:
         nports = len(parse_port_spec(r.ports)) if r.ports else 0
     except Exception:
         nports = 0
-    ports_key = (0 if not r.ports else 1, -nports)
+    ports_key = (0 if not r.ports else 1, -nports, -len([p for p in r.protocol.split(",") if p]))
     src_key = 0 if r.source == "baseline" else 1
     return (host_key, ports_key, src_key)
 
@@ -639,9 +728,9 @@ def coverage_bounds(rules: list[Rule]) -> list[Bound]:
 
 @dataclass
 class MergedResult:
-    exact_domains: dict       # domain -> frozenset(ports)
-    suffix_domains: dict      # domain -> frozenset(ports)
-    ip_port_entries: dict     # network -> frozenset(ports), normalized
+    exact_domains: dict       # domain -> services (frozenset of (protocol, port))
+    suffix_domains: dict      # domain -> services
+    ip_port_entries: dict     # network -> services, normalized
     rules: list               # source-tagged original Rules (accounting)
     bounds: list              # coverage Bounds over `rules` (accounting)
     conflicts: str = ""       # conflict-report string ("" if none)
@@ -669,12 +758,13 @@ def merged_to_json(result: MergedResult, project_id: str = "") -> dict:
     directly for sing-box outputs."""
     return {
         "project_id": project_id,
-        "exact_domains": {d: format_port_spec(p) for d, p in result.exact_domains.items()},
-        "suffix_domains": {d: format_port_spec(p) for d, p in result.suffix_domains.items()},
-        "ip_port_entries": {n: format_port_spec(p) for n, p in result.ip_port_entries.items()},
+        "exact_domains": {d: format_service_spec(p) for d, p in result.exact_domains.items()},
+        "suffix_domains": {d: format_service_spec(p) for d, p in result.suffix_domains.items()},
+        "ip_port_entries": {n: format_service_spec(p) for n, p in result.ip_port_entries.items()},
         "rules": [
             {"source": r.source, "kind": r.kind, "raw": r.raw,
-             "host": r.host, "ports": r.ports, "category": r.category}
+             "host": r.host, "ports": r.ports, "protocol": r.protocol,
+             "category": r.category}
             for r in result.rules
         ],
         "bounds": [

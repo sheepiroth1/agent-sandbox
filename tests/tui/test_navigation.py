@@ -231,7 +231,7 @@ async def run(t: Checker) -> None:
         t.check("form: tab with nothing focused focuses the first field", getattr(app.focused, "id", None) == "rf-kind",
                 name_of(app.focused))
         seen = []
-        for _ in range(4):
+        for _ in range(5):     # Entry, Ports, Protocol, Type, Entry again
             await pilot.press("tab"); await pilot.pause(0.1); seen.append(getattr(app.focused, "id", None))
         t.check("form: tab cycles only through the fields (wraps to the first)",
                 seen[-1] == seen[0] and None not in seen, seen)
