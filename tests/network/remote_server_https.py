@@ -50,11 +50,24 @@ def serve(bind, port, cert, key):
         def log_message(self, *args):
             pass
 
-    httpd = http.server.ThreadingHTTPServer((bind, port), Handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
-    httpd.serve_forever()
+
+    class TLSServer(http.server.ThreadingHTTPServer):
+        def finish_request(self, request, client_address):
+            # The TLS handshake runs here, in the connection's own thread, with
+            # a timeout: a client that stops mid-handshake (e.g. the gateway cut
+            # its connection when a rule was removed) blocks only itself, and
+            # not for long. Wrapping the listening socket instead would do the
+            # handshake in accept(), and one such client would block the port.
+            request.settimeout(10)
+            try:
+                tls = ctx.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+            self.RequestHandlerClass(tls, client_address, self)
+
+    TLSServer((bind, port), Handler).serve_forever()
 
 
 def main():

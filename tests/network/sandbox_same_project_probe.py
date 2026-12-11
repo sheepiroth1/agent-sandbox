@@ -50,7 +50,19 @@ if role == "first":
             answer = type(exc).__name__
             time.sleep(2)
     _record("first: DNS works after the gateway restart", True, answer == HOST4, answer)
-    https("first: SNI xl-allowed.nrt.test after the restart", "xl-allowed.nrt.test", HOST4, 9470, True)
+    # Right after a restart the gateway's own route to the test network may not
+    # be ready yet (sing-box: "no route to host", the sandbox sees a reset):
+    # retry for up to 15 s, record the result once.
+    start = time.time()
+    while True:
+        before = len(nrt_common.results)
+        https("_probe", "xl-allowed.nrt.test", HOST4, 9470, True)
+        ok = nrt_common.results.pop() if len(nrt_common.results) > before else False
+        if ok or time.time() - start > 15:
+            break
+        time.sleep(1)
+    _record(f"first: SNI xl-allowed.nrt.test after the restart ({time.time() - start:.1f}s)",
+            True, ok, "")
     finish()
 
 # second: no lookups of the shared name. The first sandbox's lookup filled the

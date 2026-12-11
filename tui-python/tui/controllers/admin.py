@@ -25,7 +25,7 @@ GC_SANDBOXES = REPO_ROOT / "egress" / "gc_sandboxes.py"
 SETTINGS_CONF = REPO_ROOT / "settings.conf"
 
 # DNS filter variants the gateway accepts (start_gateway.py checks the same).
-DNS_FILTERS = ("dnsmasq", "builtin")
+DNS_FILTERS = ("builtin", "dnsmasq")     # the first is the default
 _DNS_FILTER_LINE = re.compile(r"""^\s*(?:export\s+)?DNS_FILTER=["']?([^"'\s#]*)["']?""")
 
 
@@ -59,7 +59,7 @@ def gateway_restart(dns_filter: str | None = None) -> AdminCmd:
 # ---- DNS_FILTER in settings.conf ----
 def dns_filter_setting() -> str:
     """DNS_FILTER from settings.conf (the last uncommented line wins, as when
-    the shell sources it); "dnsmasq" when it is not set."""
+    the shell sources it); the default (builtin) when it is not set."""
     value = ""
     try:
         for ln in SETTINGS_CONF.read_text().splitlines():

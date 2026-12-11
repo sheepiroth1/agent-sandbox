@@ -57,6 +57,17 @@ SERVERS = [
 # Emulated CDN edge (sandbox_cdn_test.py): its own address, several sites on it.
 # Started separately (remote_server_cdn.py uses --tls/--http, not a port list).
 CDN4 = "10.89.77.20"
+# Protocol servers (sandbox_app_protocols_test.py): real SSH, FTP, SMTP, IMAP,
+# LDAP, SMB, MQTT, PostgreSQL, QUIC ... servers in their own container
+# (image built from protocol_servers/), on their usual ports.
+PROTO4 = "10.89.77.40"
+PROTO_CONTAINER = "nrt-protocols"
+PROTO_IMAGE = "localhost/nrt-protocol-servers:latest"
+PROTO_NAMES = ["proto.nrt.test"]
+# The test project's image (the clients, protocol_clients/Containerfile),
+# installed as PROJECT_LAYER_DIR/<project-id>/ for the run, built on pi.
+CLIENT_LAYER = HERE / "protocol_clients"
+DEPS = HERE / ".deps"          # files the sandbox reads (gitignored, removed after the run)
 CDN_TLS_PORT, CDN_HTTP_PORT = 9480, 9481
 CDN_NAMES = ["cdn-allowed.nrt.test", "cdn-other.nrt.test"]
 # "Attacker" address: the same servers, never returned by DNS for any name and in
@@ -85,6 +96,7 @@ TEST_NAMES = [
     "xl-allowed.nrt.test", "xl-denied.nrt.test", "cname-target.nrt.test",
     "ssh.nrt.test-target", "dnsf.nrt.test", "sub.dnsf.nrt.test", "dnsf-wild.nrt.test",
     "a.dnsf-wild.nrt.test", "proto-tcp.nrt.test", "proto-udp.nrt.test", "proto-tls.nrt.test",
+    "life.nrt.test", "life-b.nrt.test",
 ]
 # Names answered with a CNAME to a test name (sandbox_cdn_test.py,
 # sandbox_address_check_test.py).
@@ -108,6 +120,7 @@ def run_start_gateway(dns_filter=None, check=True):
 def start_gateway(dns_filter=None):
     EXTRA_HOSTS.write_text("".join(f"{name} {REMOTE4}\n" for name in TEST_NAMES)
                            + "".join(f"{name} {CDN4}\n" for name in CDN_NAMES)
+                           + "".join(f"{name} {PROTO4}\n" for name in PROTO_NAMES)
                            + "".join(f"{name} CNAME {target}\n" for name, target in TEST_CNAMES.items()))
     sh("bash", str(GATEWAY_DIR / "stop_gateway.sh"), check=False)
     run_start_gateway(dns_filter)
@@ -167,7 +180,61 @@ def start_remote():
     time.sleep(2)
 
 
+def start_protocol_servers():
+    """Build (cached) and start the protocol servers; copy their certificate
+    where the sandbox can read it (MQTTS client verifies it)."""
+    print("[runner] protocol servers: building image (cached after the first run)", flush=True)
+    sh("podman", "build", "-q", "-t", PROTO_IMAGE, str(HERE / "protocol_servers"))
+    sh("podman", "rm", "-f", PROTO_CONTAINER, check=False)
+    sh("podman", "run", "-d", "--name", PROTO_CONTAINER, "--network", f"{NET}:ip={PROTO4}",
+       PROTO_IMAGE)
+    for _ in range(60):
+        if "protocol servers started" in sh("podman", "logs", PROTO_CONTAINER, check=False).stdout:
+            break
+        time.sleep(1)
+    time.sleep(3)                 # the started servers open their ports
+    DEPS.mkdir(exist_ok=True)
+    sh("podman", "cp", f"{PROTO_CONTAINER}:/etc/nrt/cert.pem", str(DEPS / "proto-cert.pem"))
+
+
+def paths_env():
+    out = subprocess.run(["bash", "-c", 'set -a; source "$1"; env -0', "_", str(ROOT / "paths.env")],
+                         capture_output=True, check=True).stdout
+    return dict(e.decode().split("=", 1) for e in out.split(b"\0") if b"=" in e)
+
+
+def install_project_image():
+    """Make protocol_clients/ the test project's image layer and build it on pi.
+    Every test of the run uses it. remove_project_layer() removes both after
+    the run (an image without its layer folder could not be rebuilt)."""
+    sys.path.insert(0, str(ROOT / "helper_scripts"))
+    import project_image
+    env = paths_env()
+    layer = Path(env["PROJECT_LAYER_DIR"]) / PROJECT_ID
+    shutil.rmtree(layer, ignore_errors=True)
+    shutil.copytree(CLIENT_LAYER, layer)
+    image = project_image.build(env, "pi", PROJECT_ID,
+                                log=lambda m: print(f"[runner] {m}", flush=True))
+    print(f"[runner] test project image: {image}", flush=True)
+
+
+def remove_project_layer():
+    """Remove the test project's layer folder and its images."""
+    sys.path.insert(0, str(ROOT / "helper_scripts"))
+    import project_image
+    try:
+        layer = Path(paths_env()["PROJECT_LAYER_DIR"]) / PROJECT_ID
+    except (subprocess.CalledProcessError, KeyError):
+        return
+    shutil.rmtree(layer, ignore_errors=True)
+    images = sh("podman", "image", "ls", "-q", project_image.repository("pi", PROJECT_ID),
+                check=False).stdout.split()
+    if images:
+        sh("podman", "rmi", "-f", *sorted(set(images)), check=False)
+
+
 def stop_remote():
+    sh("podman", "rm", "-f", PROTO_CONTAINER, check=False)
     sh("podman", "rm", "-f", REMOTE, check=False)
     sh("podman", "network", "disconnect", NET, GATEWAY, check=False)
 
@@ -291,6 +358,100 @@ def run_category_files(test):
             f"the expected markers (it crashed, or this dynamic test was mis-dispatched).")
         return subprocess.CompletedProcess(proc.args, 1, "".join(out), err)
     return subprocess.CompletedProcess(proc.args, proc.returncode, "".join(out), err)
+
+
+# sandbox_address_lifetime_test.py: two names of one DNS group, listed for that
+# test only (removing them afterwards deletes their set, so 9113 stays denied
+# for the other tests).
+LIFETIME_RULES = "life.nrt.test:9113/tcp\nlife-b.nrt.test:9113/tcp\n"
+def lifetime_check(lines, name, ok, detail=""):
+    lines.append(f"{'PASS' if ok else 'FAIL'}  runner: {name:<44} {detail}\n")
+    return ok
+
+
+def lifetime_expire(lines):
+    """Check the address's timeout (builtin: TTL + 5 s), then empty the
+    project's DNS sets, as when the address expires."""
+    key = f"p{project_slot(PROJECT_ID):02d}"
+    sets = json.loads(sh("podman", "exec", GATEWAY, "nft", "-j", "list", "sets", "table", "inet",
+                         "egress_gateway").stdout)
+    names = [i["set"]["name"] for i in sets["nftables"]
+             if "set" in i and i["set"]["name"].startswith(f"d_{key}_")]
+    # The set of life.nrt.test's group (9113/tcp), named as the gateway names it.
+    sys.path.insert(0, str(ROOT / "egress" / "gateway" / "scripts"))
+    import address_check as gw_addr
+    group = gw_addr.group_id(gw_addr.ac.services([9113], ("tcp",)))
+    life_sets = [f"d_{key}_{group}_4", f"d_{key}_{group}_6"]
+    elems = []
+    for n in [n for n in names if n in life_sets]:
+        listing = json.loads(sh("podman", "exec", GATEWAY, "nft", "-j", "list", "set", "inet",
+                                "egress_gateway", n).stdout)
+        for item in listing["nftables"]:
+            for e in item.get("set", {}).get("elem", []):
+                if isinstance(e, dict) and e.get("elem", {}).get("val") == REMOTE4:
+                    elems.append(e["elem"])
+    ok = True
+    if gateway_env("DNS_FILTER") == "builtin":
+        # The TTL of the answer the sandbox got (it prints DNS_TTL <n>).
+        ttl = next((int(l.split()[1]) for l in lines if l.startswith("DNS_TTL ")
+                    and l.split()[1].isdigit()), None)
+        got = [e.get("timeout") for e in elems]
+        ok &= lifetime_check(lines, "address timeout = the answer's TTL + 5 s",
+                             ttl is not None and bool(got) and all(t == ttl + 5 for t in got),
+                             f"TTL {ttl} s, timeouts {got} s")
+    else:
+        lines.append("SKIP  runner: address timeout = the answer's TTL + 5 s (dnsmasq: fixed timeout)\n")
+    ok &= lifetime_check(lines, "the address was learned", bool(elems), f"{len(names)} DNS sets")
+    for n in names:
+        sh("podman", "exec", GATEWAY, "nft", "flush", "set", "inet", "egress_gateway", n)
+    return ok
+
+
+def lifetime_narrow():
+    f = project_dir() / "allowed_domains.conf"
+    f.write_text(f.read_text().replace("life-b.nrt.test:9113/tcp\n", ""))
+    time.sleep(GATEWAY_SETTLE)            # the gateway applies the change
+
+
+def run_address_lifetime(test):
+    """sandbox_address_lifetime_test.py: lists life.nrt.test and life-b.nrt.test
+    for this test, and applies each step the test asks for (WAITING_FOR_EXPIRE,
+    WAITING_FOR_NARROW), then writes lifetime-<step>-done in this folder.
+    Same marker contract as run_live_update."""
+    allow = project_dir() / "allowed_domains.conf"
+    allow.write_text(allow.read_text() + LIFETIME_RULES)
+    command = f"sleep {GATEWAY_SETTLE} && exec python3 {test}"
+    proc = subprocess.Popen(
+        [*START, "--exec", command],
+        cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+    )
+    out, seen, runner_ok = [], set(), True
+    try:
+        for line in proc.stdout:
+            out.append(line)
+            key = line.strip()
+            if key == "WAITING_FOR_EXPIRE":
+                seen.add(key)
+                runner_ok &= lifetime_expire(out)
+                (HERE / "lifetime-expire-done").write_text("")
+            elif key == "WAITING_FOR_NARROW":
+                seen.add(key)
+                lifetime_narrow()
+                (HERE / "lifetime-narrow-done").write_text("")
+        err = proc.stderr.read()
+        proc.wait()
+    finally:
+        shutil.copy(HERE / "allowlist" / "allowed_domains.conf", allow)
+        for step in ("expire", "narrow"):
+            (HERE / f"lifetime-{step}-done").unlink(missing_ok=True)
+    missing = [m for m in ("WAITING_FOR_EXPIRE", "WAITING_FOR_NARROW") if m not in seen]
+    if missing:
+        err = (err + "\n" if err else "") + (
+            f"RUNNER ERROR: run_address_lifetime never saw {missing}. The test did not emit "
+            f"the expected markers (it crashed, or this dynamic test was mis-dispatched).")
+        return subprocess.CompletedProcess(proc.args, 1, "".join(out), err)
+    code = proc.returncode if runner_ok else 1
+    return subprocess.CompletedProcess(proc.args, code, "".join(out), err)
 
 
 # Two sandboxes that run at the same time, each from its own project folder (created
@@ -516,8 +677,10 @@ def clean_up_files():
         SINGBOX / "merged" / PROJECT_ID,              # written by the gateway
         ROOT / "project_mounts" / PROJECT_ID,         # created by agent_sandbox_start.py
         HERE / "__pycache__",                         # nrt_common imported in sandboxes
+        DEPS,                                         # protocol server certificate
     ):
         shutil.rmtree(path, ignore_errors=True)
+    remove_project_layer()
 
 
 def gateway_env(name):
@@ -554,6 +717,7 @@ def start_container_host_servers():
 DYNAMIC_HANDLERS = (
     ("live_update", run_live_update),
     ("category_files", run_category_files),
+    ("address_lifetime", run_address_lifetime),
 )
 
 # Matches a print() that emits a WAITING_FOR_* marker, covering both literal
@@ -612,6 +776,8 @@ def main():
         if dns_filter:
             print(f"[runner] gateway DNS filter: {dns_filter}", flush=True)
         start_remote()
+        start_protocol_servers()
+        install_project_image()
         install_allowlist()
 
         summary = []

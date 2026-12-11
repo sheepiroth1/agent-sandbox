@@ -1,0 +1,17 @@
+# Project image for the network tests (tests/network = the test project).
+# run_network_tests.py copies this folder to PROJECT_LAYER_DIR/<project-id>/
+# and builds it on the pi harness image; it removes the folder and the
+# image again after the run.
+#
+# Protocol clients for sandbox_app_protocols_test.py. The harness image
+# already has curl (FTP/FTPS, SMTP/SMTPS, IMAP/IMAPS, POP3/POP3S, TFTP, HTTP/2)
+# and openssl (s_client: TLS and STARTTLS with any SNI).
+ARG HARNESS_IMAGE
+FROM ${HARNESS_IMAGE}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-client sshpass ldap-utils smbclient mosquitto-clients \
+      postgresql-client redis-tools telnet \
+ && rm -rf /var/lib/apt/lists/*
+# QUIC client library (not packaged in Debian 12).
+RUN pip3 install --no-cache-dir --break-system-packages aioquic

@@ -174,7 +174,7 @@ def main() -> int:
     dns_server = env.get("SINGBOX_DNS_SERVER", "tls://1.1.1.1")
     # DNS filter variant (controller.py): dnsmasq (one per sandbox) or builtin (one
     # process). The shell environment overrides paths.env.
-    dns_filter = os.environ.get("DNS_FILTER") or env.get("DNS_FILTER", "dnsmasq")
+    dns_filter = os.environ.get("DNS_FILTER") or env.get("DNS_FILTER", "builtin")
     if dns_filter not in ("dnsmasq", "builtin"):
         fail(f"DNS_FILTER must be 'dnsmasq' or 'builtin', not '{dns_filter}'")
     # Network log history (netlog.py in the gateway), in days.
@@ -263,6 +263,8 @@ def main() -> int:
     ]
     for source, target, mode in mounts:
         command += ["-v", f"{source}:{target}:{mode}"]
+    # The controller writes host paths, not its own, in the problems it reports.
+    command += ["-e", "HOST_PATHS=" + json.dumps({t: str(s) for s, t, _ in mounts})]
     command.append(image)
 
     result = subprocess.run(command, capture_output=True, text=True)

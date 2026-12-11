@@ -76,7 +76,8 @@ policy = {"exact_domains": {"example.com": addr.ac.services([443], ("tcp",))},
 sbs = [{"id": "s2", "wg_address": "10.100.0.2", "wg6_address": "fd10:100::2"},
        {"id": "s3", "wg_address": "10.100.0.3", "wg6_address": None}]
 plan = addr.build_plan("proj", 7, sbs, policy, host_names_by_network={}, stand_in_by_real={})
-script = addr.project_script(plan, None, has_ipv6=True, set_timeout=60)
+script = addr.project_script(plan, None, has_ipv6=True, set_timeout=60,
+                             marks={g: 1 for g in plan.dns_groups})
 dispatch = addr.dispatch_script({"proj": plan}, {"proj": fd.dns_port(plan)}, has_ipv6=True)
 check("5 key and DNS port", (plan.key, fd.dns_port(plan)), ("p07", 5307))
 check("5 one chain", script.count("add chain inet egress_gateway sb_p07"), 1)

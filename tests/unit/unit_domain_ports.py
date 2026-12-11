@@ -181,7 +181,10 @@ checks += [
     ("nftset line per key, both into the group's set",
      sum(1 for l in conf if l.startswith("nftset=/")), len(plan.key_groups)),
 ]
-script = c.addr.project_script(plan, None, has_ipv6=False, set_timeout=3600)
+marks = {g: i + 1 for i, g in enumerate(sorted(plan.dns_groups))}
+script = c.addr.project_script(plan, None, has_ipv6=False, set_timeout=3600, marks=marks)
+script_dnsmasq = c.addr.project_script(plan, None, has_ipv6=False, set_timeout=3600, marks=marks,
+                                       refresh_on_new=True)
 dispatch = c.addr.dispatch_script({"sandbox1": plan}, {"sandbox1": 5309}, has_ipv6=False)
 builtin_dispatch = c.addr.dispatch_script({"sandbox1": plan}, {"sandbox1": fb.BUILTIN_PORT},
                                         has_ipv6=False)
@@ -218,7 +221,14 @@ checks += [
 ]
 checks += [
     ("nft: chain ends with drop", script.strip().splitlines()[-1], "add rule inet egress_gateway sb_p09 drop"),
-    ("nft: DNS sets refresh on use", "update @d_p09_" in script, True),
+    ("nft: open connections of each DNS group pass on their mark",
+     sum(l.endswith(f"ct mark {m:#x} accept") for l in script.splitlines() for m in marks.values()),
+     len(marks)),
+    ("nft: new connections need the set and get the mark",
+     all("ct state new ip daddr @d_p09_" in l and "ct mark set 0x" in l
+         for l in script.splitlines() if "daddr @d_p09_" in l), True),
+    ("nft: traffic never renews an address (builtin: only DNS answers)", "update @" in script, False),
+    ("nft: dnsmasq mode: a new connection renews it", "update @d_p09_" in script_dnsmasq, True),
     ("nft: DNS sets dynamic,timeout", "flags dynamic,timeout; timeout 3600s" in script, True),
     ("nft: IP set holds 198.51.100.1", "198.51.100.1" in script, True),
     ("nft: no-port IP entry absent", "192.0.2.7" in script, False),
@@ -235,8 +245,8 @@ checks += [
     ("proto: sing-box rule /tcp,udp has no network", "network" in singbox_rule("both.nrt.test"), False),
     ("proto: nft tcp", "meta l4proto tcp th dport { 443, 8080, 8443 }" in script, True),
     ("proto: nft both protocols", "meta l4proto { tcp, udp } th dport { 9495 }" in script, True),
-    ("proto: nft DNS set udp only", "meta l4proto udp th dport { 9480 } update" in script, True),
-    ("proto: nft DNS set tcp only", "meta l4proto tcp th dport { 9490 } update" in script, True),
+    ("proto: nft DNS set udp only", "meta l4proto udp th dport { 9480 } ct mark set" in script, True),
+    ("proto: nft DNS set tcp only", "meta l4proto tcp th dport { 9490 } ct mark set" in script, True),
     ("proto: nft IP set udp only", "meta l4proto udp th dport { 5353 } accept" in script, True),
     ("proto: tcp and udp rules get different sets",
      plan.group_for("udp.nrt.test") != plan.group_for("tcp.nrt.test"), True),

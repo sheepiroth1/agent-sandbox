@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""TCP test server: listens on several ports and replies 'tcp-ok <port>' to each connection.
+"""TCP test server: listens on several ports and replies 'tcp-ok <port>' to each connection,
+then echoes what the client sends until it closes (a connection can be held open to
+check that a rule removed later stops it).
 
 Usage: remote_server_tcp.py [--bind ADDR] PORT [PORT ...]
 Ports may be single numbers or ranges such as 9200-9205.
@@ -31,8 +33,17 @@ def serve(bind, port):
     sock.listen()
     while True:
         conn, _ = sock.accept()
-        with conn:
+        threading.Thread(target=handle, args=(conn, port), daemon=True).start()
+
+
+def handle(conn, port):
+    with conn:
+        try:
             conn.sendall(f"tcp-ok {port}\n".encode())
+            while data := conn.recv(1024):
+                conn.sendall(data)
+        except OSError:
+            pass
 
 
 def main():

@@ -251,11 +251,10 @@ sets i_<id>_<g>_4/6          IP allowlist; flags interval
 
 ### 5.5 Timeouts
 
-- A DNS-learned address stays allowed for `DNS_SET_TIMEOUT` (default 1 hour)
-  after the last lookup or new connection to it. Established connections are
-  not affected by expiry (conntrack).
-- This replaces the DNS TTL as the lifetime, so clients that keep answers
-  longer than the TTL (connection pools, Java, browsers) keep working.
+- Superseded: see "Address lifetime" in architecture.md. A DNS-learned
+  address now expires with its DNS answer (TTL + 5 s, builtin filter; the
+  dnsmasq filter keeps the fixed `DNS_SET_TIMEOUT`), and open connections are
+  kept by a connection mark instead of the address lifetime.
 
 ## 6. Known limits
 

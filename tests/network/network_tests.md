@@ -79,6 +79,43 @@ Each sandbox counts as one entry in the summary (10 checks each).
 
 The dnsmasq checks are skipped with `--dns-filter builtin`.
 
+### Application protocols
+
+`sandbox_app_protocols_test.py` uses real clients against real servers, not
+the Python test servers:
+
+- **Servers**: the container `nrt-protocols` at 10.89.77.40 on
+  `nrt-remote-net`, from the image `localhost/nrt-protocol-servers`
+  (`protocol_servers/Containerfile`, Debian packages: openssh, vsftpd,
+  dovecot, slapd, samba, mosquitto, postgresql, redis, tftpd-hpa, nghttp2,
+  inetutils telnetd; aiosmtpd and aioquic from PyPI). The runner builds the
+  image (cached after the first run) and starts the container. Usual ports;
+  see the Containerfile. One self-signed certificate for every TLS server; the
+  runner copies it to `.deps/proto-cert.pem` for the clients that verify it.
+- **Clients**: the test project's image. The runner copies
+  `protocol_clients/` to `image_build/project_layer/<project-id>/` and builds
+  it on the pi image (skipped when up to date), so every test of the run
+  starts in it. It adds ssh/sshpass, ldap-utils, smbclient,
+  mosquitto-clients, postgresql-client, redis-tools, telnet and aioquic to
+  the pi image's curl and openssl. The folder and the image are removed
+  after the run (the TUI would list an image it cannot rebuild), so every run
+  builds it again (about a minute).
+- **Name checks**: `openssl s_client -servername unlisted-proto.nrt.test`
+  (straight TLS, or `-starttls smtp|imap|pop3|ftp|ldap|postgres`) and an
+  aioquic client send a name that is not in the allowlist to the listed
+  address and port.
+
+What the run found (also in `architecture.md`, "Limitations"):
+
+| Case | Result |
+|---|---|
+| TLS from the first byte on FTPS 990, LDAPS 636, MQTTS 8883, QUIC 443 | name checked: unlisted name rejected |
+| SMTPS 465, IMAPS 993, POP3S 995 | not name-checked: sing-box never sniffs ports 25, 465, 587, 110, 995, 143, 993 (hard-coded "server-first" list) |
+| STARTTLS (FTP AUTH TLS, LDAP, PostgreSQL; SMTP/IMAP/POP3 also by port) | not name-checked: plain text when sing-box looks |
+| HTTP/2 cleartext (h2c) | not name-checked: sing-box reads HTTP/1 Host only |
+| TFTP | does not work: the server answers from another port, which is not part of the client's flow |
+| QUIC to a port listed for TCP only | dropped (nftables) |
+
 ### Why the servers do not run on the container host
 
 The first plan was to run the servers on the container host. This did not work:
@@ -126,6 +163,7 @@ http.nrt.test:9463/tcp
 
 | File | What it checks | Checks |
 |---|---|---|
+| `sandbox_address_lifetime_test.py` | `life.nrt.test` and `life-b.nrt.test` (9113/tcp, one group, listed for this test only). The address's timeout is the DNS answer's TTL + 5 s (`builtin`; skipped with `dnsmasq`); a held connection keeps working after its address expires while a new connection is refused until the next lookup; removing `life-b` (same group) cuts the held connection | 7 (+2 runner checks) |
 | `sandbox_ipv4_single_port_test.py` | `10.89.77.10:9101`: TCP and UDP on 9101 allowed; 9102, 9103 denied | 5 |
 | `sandbox_ipv4_range_port_test.py` | `:9110-9112`: both ends and the middle allowed; 9109 and 9113 denied; UDP in and out of range | 7 |
 | `sandbox_ipv4_multi_port_test.py` | `:9120,9122,9124`: listed ports allowed; gaps 9121, 9123 denied | 5 |
@@ -141,8 +179,10 @@ http.nrt.test:9463/tcp
 | `sandbox_domain_multi_port_test.py` | `multi.nrt.test:9460,9462`: listed ports allowed; 9461 denied; plain HTTP with Host header allowed and denied | 5 |
 | `sandbox_default-deny_test.py` | Everything unlisted is denied: unlisted ports, unlisted domains, the container host, the other sandbox, the gateway, the podman host network, example.com, 1.1.1.1. github.com (baseline allowlist) works as a control | 12 |
 | `sandbox_ipv6_disabled_test.py` | Sandbox started without `--ipv6`: an allowlisted IPv6 address is not reachable; IPv4 still works | 2 |
-| `sandbox_live_update_test.py` | A rule added while the sandbox runs takes effect, and removing it blocks the port again, without a restart. Each step must happen within 8 seconds | 3 |
+| `sandbox_live_update_test.py` | A rule added while the sandbox runs takes effect, and removing it blocks the port again, without a restart. Each step must happen within 8 seconds. A connection opened while the rule exists stops once the rule is removed (every packet is checked, not only the first) | 5 |
 | `sandbox_category_files_test.py` | Category files and `allowed_domains.conf`, changed while the sandbox runs. The runner creates `allowed_domains.d/custom-test.conf` (`catfile.nrt.test:9443`) and `allowed_ips.d/custom-test.conf` (`10.89.77.10:9102`) in the project allowlist: both become allowed. Renaming them to `.conf.off` denies them, renaming back allows them again. A line `maintxt.nrt.test:9443` appended to `allowed_domains.conf` is allowed. Removing the files and restoring `allowed_domains.conf` denies all three. Each step must happen within 8 seconds | 15 |
+| `sandbox_protocol_test.py` | The protocol in a rule: `/tcp`, `/udp`, `/tcp,udp`, for domain and IP rules; the other protocol on the same port is denied; a rule without a protocol allows nothing; HTTPS through a `/tcp` domain rule | 13 |
+| `sandbox_app_protocols_test.py` | Application protocols with real clients and servers (see "Application protocols"): SSH, telnet, FTP (passive, AUTH TLS), FTPS, SMTP, SMTP STARTTLS, SMTPS, IMAP, IMAP STARTTLS, IMAPS, POP3, POP3S, LDAP, LDAP StartTLS, LDAPS, SMB, MQTT, MQTTS, PostgreSQL (TLS), Redis, HTTP/2 cleartext, TFTP, QUIC. Each works on its listed port; unlisted ports are dropped; TLS with a name not in the allowlist is rejected where sing-box can read it | 40 |
 | `sandbox_multi_sandbox_probe.py` | Run by the multi-sandbox check in 2 sandboxes at once (see "Two sandboxes at the same time"); not run on its own | 6 per sandbox |
 
 ### Other files
@@ -206,4 +246,4 @@ In order of discovery:
 - **ICMP is not tested.** The sandbox runs as a normal user, and the kernel does not allow unprivileged ICMP sockets for that user. The ICMP checks are skipped.
 - **The TCP connect is always accepted.** sing-box accepts every TCP connection before it checks the rules. No data passes for denied connections, but a program sees "connected" for a moment. The tests therefore require the server's reply.
 - **Domain tests use IPv4 only.** Domain rules do not depend on the IP version.
-- **Only TCP, UDP, TLS and HTTP are tested.** These can be set up with the Python standard library.
+- **Application protocols** are tested with real servers and clients (`sandbox_app_protocols_test.py`). Not tested: protocols without a server package that runs in a container here (RDP), and server-initiated connections (active FTP, SIP/RTP), which cannot pass the gateway.

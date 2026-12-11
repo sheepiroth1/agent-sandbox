@@ -1,4 +1,4 @@
-"""DNS filter, dnsmasq variant (DNS_FILTER=dnsmasq, the default).
+"""DNS filter, dnsmasq variant (DNS_FILTER=dnsmasq; the default is builtin).
 
 One dnsmasq per project (every sandbox of a project has the same rules), on
 the gateway's tunnel address and port 5300 + <project slot>. nftables sends
@@ -6,6 +6,12 @@ the DNS of each sandbox of the project to that port. Each answers only its
 project's allowed names and adds the returned addresses to that project's
 nftables sets with --nftset (matched on the asked name, so CNAME chains work).
 About 5 MB and 50 ms start per project.
+
+dnsmasq adds addresses without a timeout (its --nftset never passes the DNS
+TTL), so an address stays for the set's fixed timeout (DNS_SET_TIMEOUT), and
+a repeated answer does not renew it: nftables keeps the running timer. A new
+connection to the address renews it instead (address_check.project_script,
+refresh_on_new). The builtin filter follows the TTL.
 
 The name and port rules come from address_check.ProjectPlan; this module only
 turns a plan into a dnsmasq config and runs the processes.
@@ -87,7 +93,7 @@ class DnsmasqFilter:
         self.listen4, self.listen6, self.has_ipv6 = listen4, listen6, has_ipv6
         self.procs = {}        # project -> Popen
         self.confs = {}        # project -> config text
-        self.plans = {}
+        self.plans = {}        # project -> the plan its dnsmasq runs
 
     def ports(self, plans: dict) -> dict:
         return {project: dns_port(p) for project, p in plans.items()}
@@ -96,11 +102,21 @@ class DnsmasqFilter:
         pass
 
     def apply(self, plans: dict):
+        """Raises addr.UpdateError naming the projects whose dnsmasq could not
+        be started or stopped; the others are applied."""
+        problems = []
         for project in [p for p in self.procs if p not in plans]:
-            self._stop(project)
+            try:
+                self._stop(project)
+            except Exception as e:
+                problems.append((None, f"dnsmasq of removed project {project}: {e}"))
         for p in plans.values():
-            self._ensure(p)
-        self.plans = dict(plans)
+            try:
+                self._ensure(p)
+            except Exception as e:
+                problems.append((p.project, f"dnsmasq for project {p.project}: {e}"))
+        if problems:
+            raise addr.UpdateError(problems)
 
     def _ensure(self, plan):
         sid = plan.project
@@ -115,15 +131,19 @@ class DnsmasqFilter:
         conf = self.conf_dir / f"{plan.key}.conf"
         conf.write_text(conf_text)
         # Messages go to the query log (log-facility); errors before it is open
-        # (e.g. a bad option) go to the controller's output (podman logs).
-        proc = subprocess.Popen(["dnsmasq", "--keep-in-foreground", f"--conf-file={conf}"])
+        # (e.g. a bad option, the port in use) go to pNN.err, reported when it exits.
+        with self._err_file(plan).open("wb") as err:
+            proc = subprocess.Popen(["dnsmasq", "--keep-in-foreground", f"--conf-file={conf}"],
+                                    stdout=err, stderr=subprocess.STDOUT)
         self.procs[sid] = proc
         self.confs[sid] = conf_text
+        self.plans[sid] = plan
         log.info("dnsmasq for project %s on port %d (%s)", sid, dns_port(plan), action)
 
     def _stop(self, sid):
         proc = self.procs.pop(sid, None)
         self.confs.pop(sid, None)
+        self.plans.pop(sid, None)
         if proc and proc.poll() is None:
             proc.terminate()
             try:
@@ -131,12 +151,46 @@ class DnsmasqFilter:
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    def check(self):
-        """Restart any dnsmasq that exited."""
-        for sid in [s for s, p in self.procs.items() if p.poll() is not None]:
-            log.warning("dnsmasq for project %s exited; restarting", sid)
-            self.confs.pop(sid, None)
-            self._ensure(self.plans[sid])
+    def _err_file(self, plan) -> Path:
+        return self.conf_dir / f"{plan.key}.err"
+
+    def _exit_text(self, sid, proc) -> str:
+        """'dnsmasq for project X exited (rc=2): <its last output line>'."""
+        text = f"dnsmasq for project {sid} exited (rc={proc.returncode})"
+        plan = self.plans.get(sid)
+        try:
+            out = [l.strip() for l in self._err_file(plan).read_text(errors="replace").splitlines()
+                   if l.strip()] if plan else []
+        except OSError:
+            out = []
+        return f"{text}: {out[-1]}" if out else text
+
+    def check(self) -> list:
+        """[(project, text)] for each dnsmasq that exited, with its last output
+        line. The controller's next update starts it again (and counts it as a
+        failed attempt)."""
+        return [(sid, self._exit_text(sid, p))
+                for sid, p in self.procs.items() if p.poll() is not None]
+
+    def out_of_sync(self, plans: dict) -> list:
+        """[(project or None, text)]: what differs from `plans`: one running
+        dnsmasq per project, with the configuration for its current plan, and
+        none for other projects."""
+        problems = []
+        for project, plan in plans.items():
+            proc = self.procs.get(project)
+            if proc is None:
+                problems.append((project, f"dnsmasq for project {project} not running"))
+            elif proc.poll() is not None:
+                problems.append((project, self._exit_text(project, proc)))
+            elif self.confs.get(project) != dnsmasq_conf(
+                    plan, listen4=self.listen4, listen6=self.listen6,
+                    has_ipv6=self.has_ipv6, log_dir=self.log_dir):
+                problems.append((project, f"dnsmasq for project {project} has an old configuration"))
+        for project in self.procs:
+            if project not in plans:
+                problems.append((None, f"dnsmasq still running for removed project {project}"))
+        return problems
 
     def stop(self):
         for sid in list(self.procs):

@@ -196,7 +196,7 @@ The TUI imports the existing modules instead of re-parsing:
 | Allowlist parse / format / conflicts | `helper_scripts/merge_allowlist.py` (`normalize_domain`, `parse_ip_port_entry`, `parse_port_spec`, `detect_*_conflicts`) |
 | Paths (PROJECT_MOUNTS_DIR, SINGBOX_DIR, …) | `paths.env` via the same `load_paths_env()` shim |
 
-This means the TUI cannot drift from the CLI's rules. If `merge_allowlist.py`
+This means the TUI cannot drift from the gateway's rules. If `merge_allowlist.py`
 gains a new conflict type, the TUI shows it for free.
 
 ## 7. Allowlist write-back rules

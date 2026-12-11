@@ -68,18 +68,24 @@ async def run(t: Checker) -> None:
         t.check("focused row highlighted (Theme), the other row not",
                 bg(rows[0]).a > 0 and bg(rows[1]).a == 0, (bg(rows[0]), bg(rows[1])))
         help_ = scr.query_one("#s-help")
-        h1 = help_.render().plain
+        h1 = help_.plain_text()
         t.check("help panel describes Theme and its values (no old one-line DNS note)",
-                "Colours of the TUI" in h1 and "dark: for a dark" in h1 and "light: for a light" in h1
+                "Colours of the TUI" in h1 and "dark: for a dark" in " ".join(h1.split())
+                and "light: for a light" in " ".join(h1.split())
+                # the values are a table: their descriptions in one column
+                and "\ndark:  for a dark" in h1 and "\nlight: for a light" in h1
                 and not scr.query(".s-note"), h1)
         box_before = scr.query_one(".popup-box").region
         await pilot.press("tab"); await pilot.pause(0.3)
-        h2 = help_.render().plain
+        h2 = help_.plain_text()
         t.check("tab to DNS filter: highlight + help move with it",
                 bg(rows[1]).a > 0 and bg(rows[0]).a == 0
                 and "Resolves sandbox DNS and updates firewall accordingly" in h2
-                and "dnsmasq: One process per sandbox (~5 MB RAM each)." in h2
-                and "builtin: Single shared filter in gateway; constant memory." in h2, h2)
+                and "builtin: custom-built. Better compatibility with the sandbox setup. May miss "
+                    "edge cases. Requires maintenance if there are changes to the DNS."
+                    in " ".join(h2.split())
+                and "dnsmasq: widely used. Lesser compatibility with the sandbox setup. Handles "
+                    "most edge cases. Minimal maintenance." in " ".join(h2.split()), h2)
         t.check("help panel fits (fixed height) — the popup doesn't move",
                 scr.query_one(".popup-box").region == box_before
                 and len(h2.splitlines()) <= help_.size.height, (box_before, help_.size, h2))

@@ -19,7 +19,8 @@ from .screens.main_layout import MainLayout, RightPane
 from .screens.network_log import NetworkLog
 from .screens.network_rule_global import GlobalRulesScreen
 from .screens.network_rule_per_project import NetworkRules
-from .screens.overlays import GatewayPopup, HelpOverlay, SearchOverlay
+from .controllers import gateway as gw_ctl
+from .screens.overlays import GatewayLogScreen, GatewayPopup, HelpOverlay, SearchOverlay
 from .screens.sandbox_info import SandboxInfoScreen
 from .widgets.banner import InlineBanner
 from .widgets.keybar import KeyBar
@@ -30,6 +31,10 @@ class SettingsButton(Static):
 
     def on_click(self) -> None:
         self.app.action_settings()
+
+
+# How often the app checks whether the gateway's report changed (a stat).
+GATEWAY_REPORT_SECONDS = 2
 
 
 class AgentSandboxApp(App):
@@ -50,6 +55,7 @@ class AgentSandboxApp(App):
     #topbar #settings-btn:hover { background: $primary; color: $text; }
     #topbar #gw { width: auto; height: 1; color: $success; }
     #topbar #gw.stopped { color: $error; }
+    #topbar #gw.warning { color: $warning; }
     #topbar #gw.unknown { color: $text-muted; }
     #top-tabs { height: 1fr; }
     /* Data tables fill their panel and scroll internally (height: auto would
@@ -115,6 +121,10 @@ class AgentSandboxApp(App):
         # answers, podman calls use the CLI. See tui/podman.py.
         self.run_bg(podman.warm_up, group="podman")
         self._start_event_watch()
+        # The gateway reports blocked projects and why it stopped in a file (no
+        # podman event for those): reload when it changes (a stat, no podman).
+        self._gw_report_mtime = gw_ctl.mtime()
+        self.set_interval(GATEWAY_REPORT_SECONDS, self._check_gateway_report)
         self._refresh_gateway_async()
         self._refresh_status()
         self._update_keybar_for_focus()
@@ -763,32 +773,57 @@ class AgentSandboxApp(App):
                     group="gateway", exclusive=True)
 
     @staticmethod
-    def _gateway_status() -> str | None:
+    def _gateway_status():
+        """(container state, the gateway's report) — state None if unknown."""
         try:
-            return podman.container_state("egress-gateway") or "stopped"
+            state = podman.container_state("egress-gateway") or "stopped"
         except Exception:
-            return None
+            state = None
+        return state, gw_ctl.report()
+
+    def _check_gateway_report(self) -> None:
+        """Timer: the gateway's report changed (a project blocked or back, the
+        gateway stopped itself) -> reload the gateway status and the rows."""
+        mtime = gw_ctl.mtime()
+        if mtime != self._gw_report_mtime:
+            self._gw_report_mtime = mtime
+            self._refresh_gateway_async()
+            self._refresh_status()
 
     _gw_status = "?"
+    _gw_report = gw_ctl.Report()
 
-    def _apply_gateway(self, status: str | None) -> None:
+    def _apply_gateway(self, result) -> None:
         """Top-right status: `● gateway: running` (green) / `○ gateway:
-        stopped` (red) — the same ●/○ as the sandbox list."""
+        stopped` (red) — the same ●/○ as the sandbox list. A problem the
+        gateway reported is added, with `g` to see it:
+        `● gateway: running · 1 project blocked (g)` (yellow),
+        `○ gateway: stopped by an error (g)` (red)."""
+        status, report = result if isinstance(result, tuple) else (result, self._gw_report)
         try:
             gw = self.query_one("#gw", Static)
         except Exception:
             return
         self._gw_status = status or "?"
+        self._gw_report = report or gw_ctl.Report()
+        gw.remove_class("unknown", "stopped", "warning")
         if status is None:
             gw.update("? gateway: ?")
             gw.add_class("unknown")
             return
-        gw.update(f"{'●' if status == 'running' else '○'} gateway: {status}")
-        gw.remove_class("unknown")
         if status == "running":
-            gw.remove_class("stopped")
+            n = len(self._gw_report.blocked)
+            if n:
+                gw.update(f"● gateway: running · {n} project{'s' if n > 1 else ''} blocked (g)")
+                gw.add_class("warning")
+            else:
+                gw.update("● gateway: running")
+            return
+        gw.add_class("stopped")
+        if self._gw_report.stopped:
+            gw.update(f"○ gateway: {status} by an error (g)")
         else:
-            gw.add_class("stopped")
+            gw.update(f"○ gateway: {status}")
 
     def open_global_rule(self, rule) -> None:
         """Jump to Network Rules (Global) with `rule` selected + centred."""
@@ -808,7 +843,15 @@ class AgentSandboxApp(App):
         status = self._gw_status
         cmds = {"start": adm.gateway_start, "stop": adm.gateway_stop,
                 "restart": adm.gateway_restart, "clean": adm.gc_sandboxes}
-        self.push_screen(GatewayPopup(status, lambda a: self._admin(cmds[a]())))
+
+        def on_action(a):
+            if a == "log":
+                self.push_screen(GatewayLogScreen())
+            else:
+                self._admin(cmds[a]())
+        names = {r.profile.id: r.profile.project_name
+                 for r in getattr(self.query_one(MainLayout).sandbox_list, "_all_rows", [])}
+        self.push_screen(GatewayPopup(status, on_action, report=self._gw_report, names=names))
 
     def action_settings(self) -> None:
         """`S` (anywhere) or the ⚙ button: the settings popup."""

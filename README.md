@@ -459,16 +459,16 @@ Set the address to the host's resolver IP as seen from the gateway container (ty
 
 ### How to select the DNS filter
 
-The DNS filter answers the sandbox's DNS queries and tells the firewall which addresses the allowed names resolve to. There are two DNS filters. They apply the same rules and pass the same tests. Set one in `settings.conf`:
+The DNS filter answers the sandbox's DNS queries and tells the firewall which addresses the allowed names resolve to. There are two DNS filters. They apply the same name rules and pass the same tests. Set one in `settings.conf`:
 
 ```
-DNS_FILTER="dnsmasq"
+DNS_FILTER="builtin"
 ```
 
-| Value | What runs | Memory |
-|---|---|---|
-| `dnsmasq` (default) | One dnsmasq program for each running sandbox. The gateway starts and stops it with the sandbox. | About 5 MB for each sandbox |
-| `builtin` | One DNS filter in the gateway controller, for all sandboxes. This is the project's own code. | Does not increase with the number of sandboxes |
+| Value | What runs | How long a returned address stays permitted | Memory |
+|---|---|---|---|
+| `builtin` (default) | One DNS filter in the gateway controller, for all projects. This is the project's own code. | The DNS answer's TTL plus 5 seconds; a new answer renews it | Does not increase with the number of projects |
+| `dnsmasq` | One dnsmasq program for each project with running sandboxes. The gateway starts and stops it with them. | 1 hour after the first answer or the last new connection to it (dnsmasq cannot pass the TTL on) | About 5 MB for each project |
 
 Restart the gateway after this change. For the design, see `allowlist_rework_plan.md`.
 
@@ -494,14 +494,14 @@ network_rules/project_rules/<project-id>/allowed_domains.conf
 network_rules/project_rules/<project-id>/allowed_ips.conf
 ```
 
-The effective policy is the union of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is in `helper_scripts/merge_allowlist.py`. `controller.py` is the gateway daemon. It watches the allowlist files and, after each change, merges them again and updates the DNS filter, the nftables sets and the sing-box rule set. The `agent-sandbox` TUI (see "Start the TUI") and the `merge_allowlist.py` CLI both call `merge_allowlist` directly, so the gateway and the TUI share one merge implementation and cannot drift.
+The effective policy is the union of the baseline and the project allowlists (most-permissive — no rule overrides another). The merge is in `helper_scripts/merge_allowlist.py`. `controller.py` is the gateway daemon. It watches the allowlist files and, after each change, merges them again and updates the DNS filter, the nftables sets and the sing-box rule set. The `agent-sandbox` TUI (see "Start the TUI") imports the same module, so the gateway and the TUI share one merge implementation and cannot drift.
 
 ### How the gateway enforces the allowlists
 
 The domain allowlist and the IP allowlist are separate. Everything that is not permitted is blocked.
 
 1. DNS. The gateway answers only the names in the sandbox's domain allowlist. Other names get "no such domain" (NXDOMAIN). This also applies to DNS queries to other servers, for example `1.1.1.1:53`: the gateway answers them. The gateway does not return HTTPS or SVCB records, so clients do not use Encrypted Client Hello (ECH) and send the real name in the TLS SNI.
-2. Destination address (nftables). A new connection must go to an address that the gateway's DNS returned to this sandbox for an allowed name, on a port of that name. Or it must go to an address and port in the sandbox's IP allowlist. Other connections are dropped.
+2. Destination address (nftables). Every packet must go to an address that the gateway's DNS returned to this sandbox for an allowed name, on a port of that name. Or it must go to an address and port in the sandbox's IP allowlist. Other packets are dropped. Every packet is checked, not only the first one of a connection: when a rule is removed, connections that are already open stop at once.
 3. Name in the connection (sing-box). If the connection contains a name (TLS SNI, HTTP Host header, QUIC SNI), the name must be in the domain allowlist, on that port. A connection without a name (for example SSH) was already checked in step 2.
 
 Examples:
@@ -515,7 +515,7 @@ Examples:
 | `curl https://1.0.0.1` (`1.0.0.1:443` in the IP allowlist) | Permitted |
 | Name not listed, sent to an address in the IP allowlist | Blocked. Step 3 checks the name. |
 
-A sandbox can use only the addresses of its own DNS lookups. An address that another sandbox looked up is not permitted. An address stays permitted for one hour after the last lookup of its name or the last new connection to it (`DNS_SET_TIMEOUT`).
+A sandbox can use only the addresses of its own DNS lookups. An address that another sandbox looked up is not permitted. An address stays permitted for new connections until its DNS answer expires: the answer's TTL plus 5 seconds with the default DNS filter (`builtin`), 1 hour with `dnsmasq`. A connection that is already open keeps working after that, until it ends. Removing a rule cuts the open connections it allowed. See "Address lifetime" in `architecture.md`.
 
 The gateway does not decrypt traffic. Certificate pinning works. Because of this, the gateway cannot see the encrypted HTTP Host header. A client can send a permitted name in the SNI and another site's name in the Host header to a CDN that serves both (domain fronting). Many CDNs refuse this, but not all.
 
@@ -707,7 +707,7 @@ Each project with running sandboxes has a DNS query log, `dns-pNN.log` (NN: the 
 ls ~/agent-sandbox/egress/gateway/logs/dns-*.log
 ```
 
-With `DNS_FILTER="dnsmasq"`, each sandbox also has a config file:
+With `DNS_FILTER="dnsmasq"`, each project also has a config file:
 
 ```bash
 podman exec egress-gateway cat /var/lib/egress/dnsmasq/pNN.conf   # NN: the project slot (project_slots.json)

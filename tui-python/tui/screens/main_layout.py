@@ -40,6 +40,9 @@ _STATUS_COLOR = {
     sbc.NONE: "stopped",
 }
 
+# A running sandbox whose project the gateway blocked (no network; `g` says why).
+_BLOCKED_ICON = "⊘"
+
 _ICON_W = 1
 _HARNESS_MIN = 7      # len("HARNESS")
 _PROJECT_MIN = 8
@@ -163,7 +166,11 @@ class SandboxList(VerticalScroll):
             proj = _wrap_lines(r.profile.project_name, project_w)
             harn = _wrap_lines(r.profile.harness, harness_w)
             c = theme.c(_STATUS_COLOR.get(r.status, "stopped"))
-            icon = f"[{c}]{_STATUS_ICON.get(r.status, '○')}[/{c}]"
+            if r.blocked:
+                e = theme.c("error")
+                icon = f"[{e}]{_BLOCKED_ICON}[/{e}]"
+            else:
+                icon = f"[{c}]{_STATUS_ICON.get(r.status, '○')}[/{c}]"
             table.add_row(icon,
                           _color("\n".join(proj), r.status),
                           _color("\n".join(harn), r.status),

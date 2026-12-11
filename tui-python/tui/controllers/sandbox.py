@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import podman, reuse, state
+from . import gateway
 
 REPO_ROOT = reuse.REPO_ROOT
 START_SCRIPT = REPO_ROOT / "agent_sandbox_start.py"
@@ -28,6 +29,9 @@ class SandboxRow:
     profile: state.Profile
     status: str = NONE
     container: str = ""
+    # The gateway blocked this sandbox's project: it runs, without network
+    # (the gateway popup `g` says why).
+    blocked: bool = False
 
 
 def rows_pending() -> list[SandboxRow]:
@@ -50,10 +54,12 @@ def list_rows() -> list[SandboxRow]:
     (API when available, else one `podman ps -a`). Blocking: call from a
     worker."""
     cont = podman.containers()
+    blocked = gateway.report().blocked if cont.get("egress-gateway") == "running" else {}
     rows: list[SandboxRow] = []
     for prof in state.load():
         name, status = _match(prof, cont)
-        rows.append(SandboxRow(profile=prof, status=status, container=name))
+        rows.append(SandboxRow(profile=prof, status=status, container=name,
+                               blocked=status == RUNNING and prof.id in blocked))
     return rows
 
 

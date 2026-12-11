@@ -88,13 +88,41 @@ HAS_IPV6 = Path("/proc/sys/net/ipv6").is_dir()
 
 DEBOUNCE_SECONDS = 0.5
 SANDBOX_POLL_SECONDS = 2.0
-# How long an address returned by a sandbox's DNS stays allowed after the last
-# lookup of its name or new connection to it (address_check.py).
+# An update that failed or left nftables, the DNS filter and the sing-box rule
+# set on different versions (out_of_sync() finds something) is redone up to
+# SYNC_RETRIES times, SYNC_RETRY_SECONDS apart. Still failing: the projects to
+# blame are cut off (their WireGuard peers removed); a failure not tied to a
+# project stops the gateway. Failures count as one run until the gateway has
+# been in sync for SYNC_STABLE_SECONDS (so a dnsmasq that keeps exiting soon
+# after it starts is not retried forever).
+SYNC_RETRIES = 3
+SYNC_RETRY_SECONDS = 1
+SYNC_STABLE_SECONDS = 10
+# Changes made by hand are noticed at once (nft monitor, inotify on the rule set
+# folder, dnsmasq exits); this full check is the backstop.
+SYNC_CHECK_SECONDS = 300
+# The controller's log (also in `podman logs`), kept on the host after the
+# gateway stops: every update, retry, blocked project and why the gateway
+# stopped, with the next step to take.
+CONTROLLER_LOG = Path(os.getenv("LOG_DIR", "/var/log/egress")) / "controller.log"
+# Blocked projects and why the gateway stopped, for the TUI.
+STATUS_FILE = Path(os.getenv("LOG_DIR", "/var/log/egress")) / "gateway_status.json"
+# Container path -> host path of the gateway's mounts (start_gateway.py).
+try:
+    HOST_PATHS = json.loads(os.getenv("HOST_PATHS", "{}"))
+except ValueError:
+    HOST_PATHS = {}
+# dnsmasq filter only: how long an address returned by a sandbox's DNS stays
+# allowed after its first answer or the last new connection to it (dnsmasq
+# cannot pass the DNS TTL to nftables, and adding an address again does not
+# renew its timer). The builtin filter uses each answer's TTL + 5 s instead.
 DNS_SET_TIMEOUT = int(os.getenv("DNS_SET_TIMEOUT", "3600"))
 # Which DNS filter answers the sandboxes (address_check.py):
-#   dnsmasq  one dnsmasq per project, port 5300 + project slot (dns_filter_dnsmasq.py)
-#   builtin  one filter inside this controller for all projects (dns_filter_builtin.py)
-DNS_FILTER = os.getenv("DNS_FILTER", "dnsmasq")
+#   builtin  one filter inside this controller for all projects, default
+#            (dns_filter_builtin.py); addresses expire with the DNS answer's TTL
+#   dnsmasq  one dnsmasq per project, port 5300 + project slot
+#            (dns_filter_dnsmasq.py); addresses expire after DNS_SET_TIMEOUT
+DNS_FILTER = os.getenv("DNS_FILTER", "builtin")
 DNSMASQ_CONF_DIR = RUNTIME_DIR / "dnsmasq"
 LOG_DIR = Path(os.getenv("LOG_DIR", "/var/log/egress"))
 
@@ -102,6 +130,22 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
 )
+try:
+    import logging.handlers
+    CONTROLLER_LOG.parent.mkdir(parents=True, exist_ok=True)
+    _file_log = logging.handlers.RotatingFileHandler(
+        CONTROLLER_LOG, maxBytes=5_000_000, backupCount=2, encoding="utf-8")
+    _file_log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.getLogger().addHandler(_file_log)
+except OSError as _e:
+    logging.warning("Cannot write %s: %s (log only in podman logs)", CONTROLLER_LOG, _e)
+
+
+def host_path(text: str) -> str:
+    """`text` with the gateway's container paths replaced by the host paths."""
+    for inside, outside in sorted(HOST_PATHS.items(), key=lambda kv: -len(kv[0])):
+        text = text.replace(inside, outside)
+    return text
 
 log = logging.getLogger("egress-controller")
 
@@ -458,7 +502,7 @@ def apply_nftables():
         ["nft", "delete", "table", "inet", addr.TABLE],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
     )
-    addr.nft_apply(addr.base_table_script(WG_LISTEN_PORT))
+    addr.nft_apply(addr.base_script(WG_LISTEN_PORT))
     log.info("Installed nftables gateway rules")
 
 
@@ -493,17 +537,33 @@ class AddressCheck:
     rules, sets, chain and DNS filter."""
 
     def __init__(self, slots_file=PROJECT_SLOTS_FILE):
-        self.plans = {}            # project -> ProjectPlan
+        self.plans = {}            # project -> ProjectPlan: what nftables has
+        self.wanted = {}           # project -> ProjectPlan: the last update asked for
+        self.state = None          # addr.table_state() right after the last nftables update
+        self.marks = addr.ConnectionMarks()
         self.slots = addr.ProjectSlots(slots_file)
         self.dns_filter = make_dns_filter()
         self.dns_filter.start()
         log.info("DNS filter: %s", self.dns_filter.name)
 
-    def apply(self, sandboxes, policies):
+    def apply(self, sandboxes, policies, blocked=()):
+        """nftables first (one transaction), then the DNS filter. `blocked`:
+        projects left out on purpose (named in the log). Raises
+        addr.UpdateError naming the projects to blame where it can.
+
+        The transaction rewrites everything the gateway owns in its table (its
+        own chains, every project's chain, sets and dispatch) and deletes any
+        other chain or set, so it also undoes changes made by hand. self.plans
+        is what nftables has: updated as soon as nftables succeeds, so a DNS
+        filter failure does not make the next update remove things twice."""
         by_project = {}
         for s in sandboxes:
             by_project.setdefault(s["project"], []).append(s)
-        slots = self.slots.update(by_project)
+        listing = addr.nft_list()
+        # A slot whose chain is still in nftables (its project left in an
+        # update that failed) is not given to another project.
+        in_use = {p.slot for p in self.plans.values()} | addr.used_slots(listing)
+        slots = self.slots.update(by_project, in_use=in_use, blocked=blocked)
         new_plans = {}
         for project, members in by_project.items():
             if project not in slots:
@@ -512,27 +572,175 @@ class AddressCheck:
                 project, slots[project], members, policies[members[0]["id"]],
                 host_names_by_network=host_names_by_network(),
                 stand_in_by_real={real: stand_in for stand_in, real in ADDRESS_OVERRIDES.items()})
+        self.wanted = new_plans
         # A plan is only an update of the previous one if the slot is the same.
         previous = {pr: p for pr, p in self.plans.items()
                     if pr in new_plans and new_plans[pr].slot == p.slot}
-        removed = [p for pr, p in self.plans.items() if pr not in previous]
-        # 1. sets and chains of current projects, 2. dispatch/redirects, 3. removals:
-        # one transaction, so no packet sees a half-updated table.
-        script = "".join(addr.project_script(p, previous.get(pr), has_ipv6=HAS_IPV6,
-                                             set_timeout=DNS_SET_TIMEOUT)
-                         for pr, p in new_plans.items())
+        # 1. the table's own chains, 2. sets and chains of current projects,
+        # 3. dispatch/redirects, 4. removals: one transaction, so no packet sees
+        # a half-updated table.
+        base = addr.base_script(WG_LISTEN_PORT)
+        # Connection marks: a group that lost a name gets a new one (its open
+        # connections are cut); the others keep theirs.
+        marks, keys = {}, set()
+        for pr, p in new_plans.items():
+            narrowed = addr.narrowed_groups(p, previous.get(pr))
+            marks[pr] = {}
+            for g in p.dns_groups:
+                key = (pr, p.slot, g)
+                keys.add(key)
+                marks[pr][g] = self.marks.get(key, renew=g in narrowed)
+        self.marks.keep(keys)
+        parts = {pr: addr.project_script(p, previous.get(pr), has_ipv6=HAS_IPV6,
+                                         set_timeout=DNS_SET_TIMEOUT, marks=marks[pr],
+                                         refresh_on_new=DNS_FILTER == "dnsmasq")
+                 for pr, p in new_plans.items()}
+        script = base + "".join(parts.values())
         script += addr.dispatch_script(new_plans, self.dns_filter.ports(new_plans),
                                        has_ipv6=HAS_IPV6)
-        script += "".join(addr.remove_script(p, has_ipv6=HAS_IPV6) for p in removed)
-        addr.nft_apply(script)
-        self.dns_filter.apply(new_plans)
+        script += addr.cleanup_script(
+            listing, {p.chain for p in new_plans.values()},
+            set().union(*(p.all_sets(HAS_IPV6) for p in new_plans.values())))
+        try:
+            addr.nft_apply(script)
+        except RuntimeError as e:
+            log.error("%s", e)
+            raise addr.UpdateError(addr.nft_failure(base, parts, str(e))) from e
         self.plans = new_plans
+        self.state = addr.table_state(addr.nft_list())
+        self.dns_filter.apply(new_plans)
 
     def check(self):
-        self.dns_filter.check()
+        """[(project or None, text)]: DNS filter processes that exited."""
+        return self.dns_filter.check()
+
+    def out_of_sync(self):
+        """[(project or None, text)]: what nftables (the live table) and the DNS
+        filter have that differs from the plans of the last update, and any
+        change to the table since then that the controller did not make."""
+        ports = self.dns_filter.ports(self.wanted)
+        listing = addr.nft_list()
+        if listing is None:
+            problems = [(None, f"nftables: table {addr.TABLE} is missing")]
+        else:
+            problems = addr.table_problems(listing, self.wanted, ports, has_ipv6=HAS_IPV6)
+            if self.state is not None:
+                problems += addr.state_changes(self.state, addr.table_state(listing), self.wanted)
+        return problems + self.dns_filter.out_of_sync(self.wanted)
 
     def stop(self):
         self.dns_filter.stop()
+
+
+def out_of_sync(sandboxes, policies, address_check):
+    """[(project or None, text)]: whether the three mechanisms are on the same
+    version: nftables and the DNS filter match the last update's plans
+    (AddressCheck.out_of_sync) and the sing-box rule set file holds that
+    update's rules. [] when all three match. sing-box itself has no way to tell
+    which rules it loaded: it reloads the file when it changes."""
+    problems = address_check.out_of_sync()
+    want = json.loads(json.dumps({"version": 3, "rules": sl.build_rules(sandboxes, policies)}))
+    try:
+        have = json.loads((RULE_DIR / f"{sl.DOMAIN_RULE_SET}.json").read_text())
+    except (OSError, ValueError):
+        have = None
+    if have != want:
+        problems.append((None, "sing-box rule set file does not hold the current rules"))
+    return problems
+
+
+def describe(problems):
+    return host_path("; ".join(f"[{p}] {t}" if p else t for p, t in problems))
+
+
+BLOCKED_NEXT_STEP = ("To try again: fix the cause, then edit one of the project's rule files "
+                     "or start or stop one of its sandboxes.")
+STOPPED_NEXT_STEP = ("Fix the cause, then start the gateway: g then s in the TUI, or "
+                     "egress/gateway/start_gateway.py.")
+
+
+def write_status(blocked, stopped=None):
+    """gateway_status.json (read by the TUI): the projects cut off (with why)
+    and, when the gateway stopped itself, why. The details are in
+    controller.log."""
+    try:
+        sl.atomic_json(STATUS_FILE, {
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "log": host_path(str(CONTROLLER_LOG)),
+            "blocked_projects": blocked,
+            "stopped": stopped,
+        })
+    except OSError as e:
+        log.warning("Cannot write %s: %s", STATUS_FILE, e)
+
+
+def sync_peers(peers, sandboxes, blocked):
+    """WireGuard peers for every sandbox whose project is not blocked. Returns
+    the new peer list."""
+    target = [s for s in sandboxes if s["project"] not in blocked]
+    sync_wg_peers(peers, target)
+    return target
+
+
+class GatewayStopped(Exception):
+    """The gateway cannot get nftables, the DNS filter and the sing-box rule set
+    in line, for a reason not tied to one project."""
+
+
+class NftMonitor:
+    """`nft monitor`: flags any change to the gateway table except the
+    addresses the DNS filter adds to the d_ sets, so the controller checks it at
+    once. The controller's own updates are flagged too (their check finds
+    nothing). Restarted when it exits (at most once every RESTART_SECONDS)."""
+
+    RESTART_SECONDS = 10
+
+    def __init__(self):
+        self.proc = None
+        self.started = 0.0
+        self.event = threading.Event()
+
+    @staticmethod
+    def relevant(line):
+        if f"inet {addr.TABLE}" not in line:
+            return False
+        return not re.match(rf"\s*(add|delete|destroy) element inet {addr.TABLE} d_", line)
+
+    def start(self):
+        self.started = time.monotonic()
+        try:
+            self.proc = subprocess.Popen(["nft", "monitor"], stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True)
+        except OSError as e:
+            self.proc = None
+            log.warning("Cannot start nft monitor: %s (changes found by the periodic check)", e)
+            return
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            if self.relevant(line):
+                self.event.set()
+
+    def changed(self):
+        if self.event.is_set():
+            self.event.clear()
+            return True
+        return False
+
+    def check(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        if time.monotonic() - self.started < self.RESTART_SECONDS:
+            return
+        if self.proc is not None:
+            log.warning("nft monitor exited (rc=%s); restarting", self.proc.returncode)
+        self.start()
+        self.event.set()           # a change may have been missed
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
 
 
 # ── network log: ulogd2 (nftables drops) and netlog.py ─────────────────────
@@ -647,9 +855,13 @@ def start_watcher():
     # Recursive so the allowed_*.d/ category folders are watched too.
     observer.schedule(handler, str(BASELINE_DIR), recursive=True)
     observer.schedule(handler, str(PROJECT_DIR), recursive=True)
+    # The sing-box rule set: a change (also the controller's own writes) only
+    # starts a check.
+    rule_set_handler = PolicyChangeHandler()
+    observer.schedule(rule_set_handler, str(RULE_DIR), recursive=False)
     observer.daemon = True
     observer.start()
-    return observer, handler
+    return observer, handler, rule_set_handler
 
 
 def start_singbox():
@@ -669,7 +881,10 @@ def main():
 
     sandboxes = load_sandboxes()
     setup_wireguard(sandboxes)
+    peers = list(sandboxes)    # sandboxes with a WireGuard peer
 
+    # sing-box needs the rule set file to start; nftables lets nothing through
+    # until the first update below.
     policies = compile_policies(sandboxes)
     sl.write_rule_set(sandboxes, policies, RULE_DIR)
 
@@ -681,8 +896,9 @@ def main():
 
     singbox_process = start_singbox()
     address_check = AddressCheck()
-    address_check.apply(sandboxes, policies)
-    observer, handler = start_watcher()
+    monitor = NftMonitor()
+    monitor.start()
+    observer, handler, rule_set_handler = start_watcher()
 
     try:
         sandboxes_mtime = SANDBOXES_FILE.stat().st_mtime
@@ -690,21 +906,49 @@ def main():
         sandboxes_mtime = 0
     last_sandbox_poll = time.monotonic()
 
+    applied = list(sandboxes)  # the sandboxes (and `policies`) of the last update
+    blocked = {}               # project -> {"since", "problems"}: cut off
+    trying = set()             # blocked projects included again in this run of attempts
+    failures = 0               # failed attempts in a row
+    last_failure = 0.0
+    retry_at = None
+    need_update = True         # the first update: nftables, DNS filter, rule set
+    last_sync_check = time.monotonic()
+    write_status(blocked)
+
     log.info("Gateway started with %d sandbox(es) — DNS upstream: %s", len(sandboxes), SINGBOX_DNS_SERVER)
+
+    def attempt(active, active_policies):
+        """One full update; [] when nftables, the DNS filter and the rule set
+        are on the same version afterwards."""
+        try:
+            address_check.apply(active, active_policies,
+                                blocked={p for p in blocked if p not in trying})
+            sl.write_rule_set(active, active_policies, RULE_DIR)
+        except addr.UpdateError as e:
+            return e.problems
+        except Exception as e:
+            log.exception("Policy update failed")
+            return [(None, f"update failed: {e}")]
+        return check(active, active_policies)
+
+    def check(active, active_policies):
+        try:
+            return out_of_sync(active, active_policies, address_check)
+        except Exception as e:
+            return [(None, f"cannot check: {e!r}")]
 
     while running:
         if singbox_process.poll() is not None:
             raise RuntimeError("sing-box exited unexpectedly")
         if boringtun_process and boringtun_process.poll() is not None:
             raise RuntimeError("boringtun exited unexpectedly")
-        address_check.check()
         for helper in helpers:
             helper.check()
-
-        need_policy_update = False
-        sandboxes_changed = False
+        monitor.check()
 
         now = time.monotonic()
+        sandboxes_changed = changed = False
         if now - last_sandbox_poll >= SANDBOX_POLL_SECONDS:
             last_sandbox_poll = now
             try:
@@ -713,19 +957,27 @@ def main():
                 current_mtime = sandboxes_mtime
             if current_mtime != sandboxes_mtime:
                 sandboxes_mtime = current_mtime
-                sandboxes_changed = True
-                need_policy_update = True
+                sandboxes_changed = changed = True
 
         if handler.wait(timeout=0):
             time.sleep(DEBOUNCE_SECONDS)
             handler.clear()
-            need_policy_update = True
+            changed = True
 
-        if need_policy_update:
+        if changed:
+            need_update = True
+            trying = set(blocked)  # a change gives blocked projects another try
+        if retry_at is not None and now >= retry_at:
+            retry_at = None
+            need_update = True
+
+        problems = None            # None: nothing was applied or checked
+        updated = False
+        if need_update:
+            need_update = False
             try:
                 if sandboxes_changed:
                     new_sandboxes = load_sandboxes()
-                    sync_wg_peers(sandboxes, new_sandboxes)
                     old_ids = {s["id"] for s in sandboxes}
                     for s in new_sandboxes:
                         if s["id"] not in old_ids:
@@ -737,21 +989,126 @@ def main():
                                     f.touch()
                     sandboxes = new_sandboxes
                     log.info("Sandbox list updated (%d sandboxes)", len(sandboxes))
-
-                policies = compile_policies(sandboxes)
-                sl.write_rule_set(sandboxes, policies, RULE_DIR)
-                address_check.apply(sandboxes, policies)
-                log.info("Policy updated: domain rule set (sing-box reloads it), "
-                         "address sets and DNS filters")
+                    running_projects = {s["project"] for s in sandboxes}
+                    for project in [p for p in blocked if p not in running_projects]:
+                        log.info("Project %s: no sandbox left; no longer blocked", project)
+                        blocked.pop(project)
+                        trying.discard(project)
+                    write_status(blocked)
+                active = [s for s in sandboxes
+                          if s["project"] not in blocked or s["project"] in trying]
+                # Every allowlist is checked first: an invalid one rejects the
+                # update before anything is applied (nothing to retry: the
+                # previous policy is still applied everywhere).
+                new_policies = compile_policies(active)
             except Exception:
                 log.exception("Update rejected; previous policy remains active")
+                trying = set()     # blocked projects stay blocked until the next change
+                # Sandboxes that stopped lose their peer anyway; new ones get
+                # theirs and reach nothing until an update applies.
+                try:
+                    peers = sync_peers(peers, sandboxes, blocked)
+                except Exception as e:
+                    problems = [(None, f"WireGuard peers: {e}")]
+            else:
+                applied, policies = active, new_policies
+                try:
+                    peers = sync_peers(peers, sandboxes, blocked)
+                except Exception as e:
+                    problems = [(None, f"WireGuard peers: {e}")]
+                else:
+                    problems = attempt(applied, policies)
+                    updated = True
+        elif retry_at is None:
+            # In sync: check when something may have changed it.
+            due = now - last_sync_check >= SYNC_CHECK_SECONDS
+            if monitor.changed() | rule_set_handler.wait(timeout=0) | due:
+                rule_set_handler.clear()
+                problems = check(applied, policies)
+            else:
+                problems = address_check.check() or None
 
-        if not need_policy_update:
+        if problems is not None:
+            last_sync_check = now
+            # Only a project being applied can be blamed; anything else (a
+            # left-over of a project that left, the table, the rule set file)
+            # concerns every project.
+            active_projects = {s["project"] for s in applied}
+            problems = [(p if p in active_projects else None, t) for p, t in problems]
+
+        if problems:
+            if now - last_failure > SYNC_STABLE_SECONDS:
+                failures = 0
+            last_failure = now
+            failures += 1
+            if failures <= SYNC_RETRIES:
+                log.warning("Out of sync (attempt %d of %d), retrying in %d s: %s",
+                            failures, SYNC_RETRIES + 1, SYNC_RETRY_SECONDS, describe(problems))
+                retry_at = now + SYNC_RETRY_SECONDS
+            else:
+                failures = 0
+                to_block = {p for p, _ in problems}
+                if None in to_block:
+                    reason = describe(problems)
+                    log.error("Out of sync after %d retries, not tied to one project; "
+                              "stopping the gateway: %s\n%s", SYNC_RETRIES, reason,
+                              STOPPED_NEXT_STEP)
+                    write_status(blocked, {"since": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                           "problems": [host_path(t) for _, t in problems],
+                                           "next_step": STOPPED_NEXT_STEP})
+                    raise GatewayStopped(reason)
+                since = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+                for project in sorted(to_block):
+                    blocked[project] = {"since": since,
+                                        "problems": [host_path(t) for p, t in problems
+                                                     if p == project],
+                                        "next_step": BLOCKED_NEXT_STEP}
+                    log.error("Project %s: out of sync after %d retries; its sandboxes are "
+                              "cut off: %s\n%s", project, SYNC_RETRIES,
+                              describe([x for x in problems if x[0] == project]),
+                              BLOCKED_NEXT_STEP)
+                trying -= to_block
+                try:
+                    peers = sync_peers(peers, sandboxes, blocked)
+                except Exception as e:
+                    write_status(blocked, {"since": since,
+                                           "problems": [f"cannot cut off {sorted(to_block)}: {e}"],
+                                           "next_step": STOPPED_NEXT_STEP})
+                    raise GatewayStopped(f"cannot remove the WireGuard peers of "
+                                         f"{sorted(to_block)}: {e}") from e
+                write_status(blocked)
+                need_update = True     # apply again without them
+        elif problems == []:
+            # Blocked projects tried again whose rules are now applied and in sync.
+            back = trying & {s["project"] for s in applied}
+            if back:
+                for project in sorted(back):
+                    log.info("Project %s: in sync again; its sandboxes are connected", project)
+                    blocked.pop(project, None)
+                trying -= back
+                try:
+                    peers = sync_peers(peers, sandboxes, blocked)
+                except Exception as e:
+                    write_status(blocked, {"since": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                           "problems": [f"WireGuard peers: {e}"],
+                                           "next_step": STOPPED_NEXT_STEP})
+                    raise GatewayStopped(f"WireGuard peers: {e}") from e
+                write_status(blocked)
+            if updated:
+                log.info("Policy updated; nftables, DNS filter and sing-box rule set in sync%s",
+                         f" (after {failures} failed attempt(s))" if failures else "")
+            # failures is not reset here: only SYNC_STABLE_SECONDS in sync does
+            # that (a dnsmasq that exits soon after each start is not retried forever).
+
+        if not need_update and retry_at is None:
             handler.wait(timeout=1.0)
+        elif retry_at is not None:
+            handler.wait(timeout=max(0.0, retry_at - time.monotonic()))
 
     log.info("Stopping gateway")
     observer.stop()
     observer.join(timeout=5)
+    monitor.stop()
     address_check.stop()
     for helper in helpers:
         helper.stop()
@@ -774,8 +1131,18 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except GatewayStopped as e:
+        log.error("Gateway stopped: %s\n%s", e, STOPPED_NEXT_STEP)
+        if singbox_process:
+            singbox_process.terminate()
+        if boringtun_process:
+            boringtun_process.terminate()
+        sys.exit(1)
+    except Exception as e:
         log.exception("Gateway startup/runtime failure")
+        write_status({}, {"since": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                          "problems": [host_path(f"{type(e).__name__}: {e}")],
+                          "next_step": STOPPED_NEXT_STEP})
         if singbox_process:
             singbox_process.terminate()
         if boringtun_process:

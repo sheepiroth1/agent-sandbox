@@ -63,9 +63,20 @@ def serve_tls(bind, port, cert, key):
         sock.nrt_sni = (server_name or "").lower()
 
     ctx.sni_callback = remember_sni
-    httpd = http.server.ThreadingHTTPServer((bind, port), handler_for(port))
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
-    httpd.serve_forever()
+
+    class TLSServer(http.server.ThreadingHTTPServer):
+        def finish_request(self, request, client_address):
+            # The TLS handshake runs here, in the connection's own thread, with
+            # a timeout: a client that stops mid-handshake (e.g. the gateway cut
+            # its connection when a rule was removed) blocks only itself.
+            request.settimeout(10)
+            try:
+                tls = ctx.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+            self.RequestHandlerClass(tls, client_address, self)
+
+    TLSServer((bind, port), handler_for(port)).serve_forever()
 
 
 def serve_http(bind, port):

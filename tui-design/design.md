@@ -170,6 +170,7 @@ shows and the rest is clipped.
   | `:gateway start/stop/restart` | `g` (anywhere) → gateway popup: status + `s` **toggles** (stop when running, start otherwise) · `r` restart (stop/restart confirm) |
   | `:image prune` | `p:prune` on Build & Images (confirm) |
   | `:gc_instances` | `c` in the gateway popup: "clean up crashed" (confirm) — runs `egress/gc_sandboxes.py` |
+  | (new) | `l` in the gateway popup: the gateway log (`controller.log`) in a scrollable popup |
   | `:build …`, `:status` | dropped — Build & Images covers builds |
 - `gc_sandboxes.py` is gateway bookkeeping for sandboxes that died without
   their exit cleanup (killed, host crash): for each entry in
@@ -690,7 +691,27 @@ In Textual this required: the form modal calls `self.dismiss()` (not
   `? gateway: ?`, coloured running / stopped / muted (§13b).
 - Painted **once on launch** (sync first paint).
 - Updated live from podman events (section 11), after the gateway popup's
-  actions, and on `r`. **No periodic poll.**
+  actions, and on `r`. **No periodic podman poll.**
+
+### Problems the gateway reports
+The gateway's controller writes `egress/gateway/logs/gateway_status.json`
+(projects it blocked, why it stopped itself, each with the problems and the
+next step) and `egress/gateway/logs/controller.log` (every update, retry and
+failure). `tui/controllers/gateway.py` reads both. One place shows the details:
+the gateway popup. The other places only point to it with `(g)`:
+
+| Where | Shows |
+|---|---|
+| Top bar, a project blocked | `● gateway: running · 1 project blocked (g)` (warning) |
+| Top bar, stopped by an error | `○ gateway: exited by an error (g)` (stopped) |
+| Sandbox list | `⊘` (error) instead of `●` on a running sandbox whose project is blocked: it runs, without network |
+| Gateway popup (`g`) | `Stopped by` + `Next step`, or per blocked project `Blocked` (name) + `Why` + `Next step`; `Log` (the path); `l: log` |
+| Gateway log popup (`l`) | the end of `controller.log`, ERROR lines (and their continuation lines) in the error colour, WARNING in the warning colour |
+
+A blocked project produces no podman event, so the app checks the report's
+modification time every 2 s (a stat, no podman; like the Network Log's timer)
+and reloads the gateway status and the sandbox rows when it changed. The
+sandbox info popup (`i`) is unchanged: the gateway popup is the one place.
 
 ### Bug encountered
 The original modal-skip guard `self.screen is not self` was always true
@@ -797,7 +818,8 @@ scroll natively and would be the right choice.
 | `tui/widgets/banner.py` | `InlineBanner` — the message line above the keybar (errors / warnings, next-step keys) |
 | `tui/screens/rule_form.py` | Create/edit rule form (both rules tables) |
 | `tui/screens/main_layout.py` | `SandboxList` (icon/NAME/HARNESS, wrapped) + `RightPane` (sub-tab bar with LEFT-exit) |
-| `tui/screens/overlays.py` | `SearchOverlay` / `HelpOverlay` / `GatewayPopup` popups |
+| `tui/screens/overlays.py` | `SearchOverlay` / `HelpOverlay` / `GatewayPopup` / `GatewayLogScreen` popups |
+| `tui/controllers/gateway.py` | The gateway's report (blocked projects, why it stopped) and the end of its log |
 | `tui/screens/network_rule_per_project.py` | Rules DataTable: bounds, expand/collapse, scroll-preserve, sort, wrapping, highlight |
 | `tui/screens/network_rule_global.py` | Global rules DataTable (FILE, sort, colours, placeholder) |
 | `tui/screens/build_images.py` | Build images table |
@@ -876,7 +898,8 @@ c: create • e: edit • d: delete • space: start/stop
 
 ### Status: ● / ○
 - Sandbox list: **`●` green** text = running, **`○` red** text = stopped,
-  `◐` orange = creating, `·` = status not loaded yet.
+  `◐` orange = creating, `·` = status not loaded yet, `⊘` error colour =
+  running but its project is blocked by the gateway (no network; `g` says why).
 - Gateway (top right, and its popup): `● gateway: running` (green),
   `○ gateway: stopped` (red), `? gateway: ?` (muted).
 

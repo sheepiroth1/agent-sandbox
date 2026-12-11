@@ -1,0 +1,70 @@
+# Protocol test servers for sandbox_protocols_test.py (run_network_tests.py
+# starts this image as the container nrt-protocols at 10.89.77.40 on the test
+# network). Real servers on their usual ports; the gateway must carry each
+# protocol, block unlisted ports and, for TLS protocols, check the name (SNI).
+#
+#   SSH 22 (+2222, not in the allowlist)     telnet 23
+#   FTP 21 (AUTH TLS too), FTPS 990, passive data 30000-30009
+#   SMTP 25, submission 587 (STARTTLS), SMTPS 465
+#   IMAP 143 (STARTTLS), IMAPS 993, POP3 110 (STLS), POP3S 995
+#   LDAP 389 (StartTLS), LDAPS 636           SMB 445
+#   MQTT 1883, MQTTS 8883                    PostgreSQL 5432 (TLS)
+#   Redis 6379                               HTTP/2 cleartext (h2c) 8080
+#   QUIC 443/udp and 8443/udp                TFTP 69/udp (data 30010-30019)
+FROM docker.io/library/debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+# slapd creates the directory dc=nrt,dc=test at install time.
+RUN printf '%s\n' \
+      "slapd slapd/no_configuration boolean false" \
+      "slapd slapd/domain string nrt.test" \
+      "slapd shared/organization string nrt" \
+      "slapd slapd/password1 password admin" \
+      "slapd slapd/password2 password admin" \
+    | debconf-set-selections \
+ && apt-get update && apt-get install -y --no-install-recommends \
+      openssh-server slapd ldap-utils dovecot-imapd dovecot-pop3d samba mosquitto \
+      postgresql redis-server tftpd-hpa nghttp2-server inetutils-telnetd \
+      inetutils-inetd vsftpd openssl python3 python3-pip ca-certificates procps \
+ && rm -rf /var/lib/apt/lists/*
+RUN pip3 install --no-cache-dir --break-system-packages aioquic aiosmtpd
+
+# One self-signed certificate for every TLS server (clients do not verify it).
+RUN mkdir -p /etc/nrt \
+ && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=proto.nrt.test \
+      -addext "subjectAltName=DNS:proto.nrt.test" \
+      -keyout /etc/nrt/key.pem -out /etc/nrt/cert.pem 2>/dev/null \
+ && chmod 644 /etc/nrt/key.pem /etc/nrt/cert.pem \
+ && install -m 600 -o postgres -g postgres /etc/nrt/key.pem /etc/nrt/pg-key.pem
+
+# User demo / password demo: SSH, FTP, IMAP, POP3.
+RUN useradd -m -s /bin/bash demo && echo demo:demo | chpasswd \
+ && install -d -o demo -g demo /home/demo/Maildir /home/demo/Maildir/cur \
+      /home/demo/Maildir/new /home/demo/Maildir/tmp \
+ && mkdir -p /run/sshd && ssh-keygen -A \
+ && printf '%s\n' "Port 22" "Port 2222" "PasswordAuthentication yes" \
+      > /etc/ssh/sshd_config.d/nrt.conf
+
+# LDAP: TLS for LDAPS and StartTLS (set once in cn=config).
+COPY slapd_tls.ldif /etc/nrt/
+RUN mkdir -p /var/run/slapd && chown openldap:openldap /var/run/slapd \
+ && slapd -h ldapi:/// -u openldap -g openldap && sleep 2 \
+ && ldapmodify -Q -Y EXTERNAL -H ldapi:/// -f /etc/nrt/slapd_tls.ldif \
+ && kill "$(cat /var/run/slapd/slapd.pid)" && sleep 2
+
+COPY dovecot.conf /etc/dovecot/conf.d/99-nrt.conf
+COPY smb.conf /etc/samba/smb.conf
+COPY mosquitto.conf vsftpd.conf vsftpd_implicit.conf inetd.conf \
+     smtp_server.py quic_server.py /etc/nrt/
+RUN mkdir -p /srv/public /srv/tftp /srv/www /var/run/vsftpd/empty \
+ && echo "hello from smb" > /srv/public/hello.txt \
+ && echo "tftp-ok" > /srv/tftp/hello.txt \
+ && echo "h2-ok" > /srv/www/ok.txt \
+ && printf '%s\n' "listen_addresses = '*'" "ssl = on" \
+      "ssl_cert_file = '/etc/nrt/cert.pem'" "ssl_key_file = '/etc/nrt/pg-key.pem'" \
+      >> /etc/postgresql/15/main/postgresql.conf \
+ && echo "hostssl all all 0.0.0.0/0 trust" >> /etc/postgresql/15/main/pg_hba.conf
+
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]

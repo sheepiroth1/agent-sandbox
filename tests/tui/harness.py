@@ -156,6 +156,12 @@ def isolate_rules():
     from tui.controllers import logs
     logs.DB_FILE = tmp.parent / "netlog.db"
     _rules["netlog_db"] = logs.DB_FILE
+    # Gateway report and log: temp files (absent until a suite creates them).
+    from tui.controllers import gateway
+    gateway.STATUS_FILE = tmp.parent / "gateway_status.json"
+    gateway.LOG_FILE = tmp.parent / "controller.log"
+    _rules["gateway_status"] = gateway.STATUS_FILE
+    _rules["gateway_log"] = gateway.LOG_FILE
     return tmp
 
 

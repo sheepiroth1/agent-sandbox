@@ -252,7 +252,7 @@ async def run(t: Checker) -> None:
         t.check("g opens the gateway popup", isinstance(app.screen, GatewayPopup))
         acts = str(app.screen.query_one("ActionPanel").render())
         t.check("running: s toggles to stop (standard style)",
-                acts == "s: stop • r: restart • c: clean up crashed", acts)
+                acts == "s: stop • r: restart • c: clean up crashed • l: log", acts)
         box = app.screen.query_one(".popup-box")
         t.check("gateway popup has the standard width", box.outer_size.width == 80, box.outer_size)
         await pilot.press("s"); await pilot.pause(0.3)

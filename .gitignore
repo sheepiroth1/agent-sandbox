@@ -99,3 +99,6 @@ Thumbs.db
 tui-python/.venv/
 tui-design/sandboxes.json
 tui-python/*.egg-info/
+
+# Network tests: files the test sandboxes read, made during a run
+tests/network/.deps/

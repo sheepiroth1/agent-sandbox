@@ -108,6 +108,18 @@ def _json(path: Path):
         return None
 
 
+def _publish(tmp: Path, final: Path) -> None:
+    """Rename the finished folder tmp to final. Two sandboxes that start at the
+    same time can both build it: final is named after its content, so if the
+    other one got there first, its folder is the same and ours is dropped."""
+    try:
+        os.rename(tmp, final)
+    except OSError:
+        if not final.is_dir():
+            raise
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def lower_dir(harness: str, *, image: str, global_dir: Path, cache_root: Path) -> Path:
     """The overlay's lower folder.
 
@@ -125,7 +137,7 @@ def lower_dir(harness: str, *, image: str, global_dir: Path, cache_root: Path) -
     if not img.is_dir():
         tmp = Path(tempfile.mkdtemp(dir=cache_root, prefix=".tmp-image-"))
         _extract(image, config_dir(harness), tmp)
-        os.rename(tmp, img)
+        _publish(tmp, img)
     if not any(img.iterdir()):
         return global_dir
     entries = sorted(global_dir.iterdir()) if global_dir.is_dir() else []
@@ -154,7 +166,7 @@ def lower_dir(harness: str, *, image: str, global_dir: Path, cache_root: Path) -
             shutil.copytree(p, target, symlinks=True)
         else:
             shutil.copy2(p, target, follow_symlinks=False)
-    os.rename(tmp, lower)
+    _publish(tmp, lower)
     return lower
 
 

@@ -5,11 +5,14 @@ action line in the keybar style. esc closes and returns focus to where it was.
 """
 from __future__ import annotations
 
+from rich.markup import escape
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Input, Static
+from textual.widgets import Input, RichLog, Static
 
 from .. import theme
+from ..controllers import gateway as gw_ctl
 from ..widgets.form import ActionPanel, row
 from ..widgets.popup import Popup
 
@@ -32,7 +35,7 @@ _HELP = """[b]Sandboxes[/b]
   click a heading: make it the primary sort (click again: flip)
 
 [b]Gateway (g)[/b]
-  s:start/stop • r:restart • c:clean up crashed
+  s:start/stop • r:restart • c:clean up crashed • l:log
 
 [b]Popups[/b]
   tab/shift+tab: next/previous field (tab accepts ghost text or the list first)
@@ -108,16 +111,30 @@ class HelpOverlay(Popup):
 class GatewayPopup(Popup):
     """`g` (anywhere): egress gateway status + actions. ``s`` toggles: stop
     when it's running, start otherwise. Stop / restart / clean ask for
-    confirmation."""
+    confirmation. What the gateway reported is shown here: why it stopped
+    itself, or which projects it blocked (their sandboxes have no network),
+    each with the next step; ``l`` opens the gateway log."""
 
     FIELD_NAV = False
 
-    def __init__(self, status: str, on_action) -> None:
+    def __init__(self, status: str, on_action, report: gw_ctl.Report | None = None,
+                 names: dict | None = None) -> None:
         super().__init__()
         self._status = status
-        self._on_action = on_action  # called with "start" | "stop" | "restart" | "clean"
+        self._report = report or gw_ctl.Report()
+        self._names = names or {}    # project id -> project name (the sandbox list)
+        self._on_action = on_action  # called with "start" | "stop" | "restart" | "clean" | "log"
         toggle = "stop" if status == "running" else "start"
-        self._KEYS = {"s": toggle, "r": "restart", "c": "clean"}
+        self._KEYS = {"s": toggle, "r": "restart", "c": "clean", "l": "log"}
+
+    def _problem_rows(self, label: str, problem: gw_ctl.Problem):
+        err = theme.c("error")
+        text = "\n".join(f"[{err}]{escape(p)}[/]" for p in problem.problems) or "-"
+        if problem.since:
+            text += f"\n[{theme.c('muted')}]since {escape(problem.since)}[/]"
+        yield row(label, Static(text, classes="value"))
+        if problem.next_step:
+            yield row("Next step", Static(escape(problem.next_step), classes="value"))
 
     def compose(self) -> ComposeResult:
         color = theme.c("running" if self._status == "running" else
@@ -126,7 +143,16 @@ class GatewayPopup(Popup):
             v.border_title = "egress gateway"
             icon = "●" if self._status == "running" else "?" if self._status == "?" else "○"
             yield row("Status", Static(f"[{color}]{icon} {self._status}[/]", classes="value"))
-            yield ActionPanel(("s", self._KEYS["s"]), ("r", "restart"), ("c", "clean up crashed"))
+            if self._status != "running" and self._report.stopped:
+                yield from self._problem_rows("Stopped by", self._report.stopped)
+            if self._status == "running":
+                for project, problem in sorted(self._report.blocked.items()):
+                    name = self._names.get(project, project)
+                    yield row("Blocked", Static(escape(name), classes="value"))
+                    yield from self._problem_rows("Why", problem)
+            yield row("Log", Static(escape(str(gw_ctl.log_file())), classes="value"))
+            yield ActionPanel(("s", self._KEYS["s"]), ("r", "restart"), ("c", "clean up crashed"),
+                              ("l", "log"))
 
     def on_key(self, event) -> None:
         action = self._KEYS.get(event.key)
@@ -134,3 +160,40 @@ class GatewayPopup(Popup):
             event.stop()
             self.dismiss()
             self._on_action(action)
+
+
+class GatewayLogScreen(Popup):
+    """`l` in the gateway popup: the end of the gateway's controller.log (every
+    policy update, retry, blocked project and why the gateway stopped, with
+    the details). Read once when it opens; errors in red, warnings in yellow."""
+
+    FIELD_NAV = False  # ↑/↓ scroll the log
+    DEFAULT_CSS = """
+    GatewayLogScreen .popup-box { width: 120; height: 80%; }
+    GatewayLogScreen #gwlog { height: 1fr; border: none; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="popup-box") as v:
+            v.border_title = f"gateway log — {gw_ctl.log_file()}"
+            yield RichLog(id="gwlog", wrap=True, markup=False)
+            yield ActionPanel(("↑↓", "scroll"))
+
+    def on_mount(self) -> None:
+        # Popup.on_mount runs as well (Textual calls each class's handler).
+        log = self.query_one("#gwlog", RichLog)
+        lines = gw_ctl.log_tail()
+        if lines is None:
+            log.write(Text("No gateway log yet (the gateway has not run with it).",
+                           style=theme.c("muted")))
+            return
+        style = None
+        for line in lines:
+            # A message's continuation lines (tracebacks, next steps) keep its colour.
+            if " ERROR " in line[:40]:
+                style = theme.c("error")
+            elif " WARNING " in line[:40]:
+                style = theme.c("warning")
+            elif line[:4].isdigit():
+                style = None
+            log.write(Text(line, style=style) if style else Text(line))

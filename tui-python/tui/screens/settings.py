@@ -96,8 +96,10 @@ SETTING_HELP = {
          ("light", "for a light terminal background")]),
     "set-dns": (
         "Resolves sandbox DNS and updates firewall accordingly.",
-        [("dnsmasq", "One process per sandbox (~5 MB RAM each)."),
-         ("builtin", "Single shared filter in gateway; constant memory.")]),
+        [("builtin", "custom-built. Better compatibility with the sandbox setup. May miss "
+                     "edge cases. Requires maintenance if there are changes to the DNS."),
+         ("dnsmasq", "widely used. Lesser compatibility with the sandbox setup. Handles most "
+                     "edge cases. Minimal maintenance.")]),
 }
 
 
@@ -127,9 +129,13 @@ class RestartNotice(Static):
 
 
 class SettingHelp(Static):
-    """The help panel: what the setting on the focused row does and what each
-    value means. Fixed height (the longest help fits), so the popup never
-    moves when focus changes."""
+    """The help panel: what the setting on the focused row does (normal text),
+    then each value as a borderless table: the value name in its own column
+    (key colour), its description in the next one (muted colour), wrapping
+    there, so the values line up and stand apart from the setting's text.
+
+    Height: that of the longest help at the panel's width, so every help fits
+    and the popup never moves when focus changes."""
 
     DEFAULT_CSS = """
     SettingHelp {
@@ -137,12 +143,43 @@ class SettingHelp(Static):
         border-left: thick $primary; background: $primary 8%; color: $text;
     }
     """
+    _field_id = None
+
+    @classmethod
+    def renderable(cls, field_id: str | None):
+        from rich.console import Group
+        from rich.table import Table
+        from rich.text import Text
+        summary, values = SETTING_HELP.get(field_id or "", ("", []))
+        grid = Table.grid(padding=(0, 1))
+        grid.add_column(no_wrap=True)
+        grid.add_column(ratio=1)
+        for value, text in values:
+            grid.add_row(Text(f"{value}:", style=f"bold {theme.c('key')}"),
+                         Text(text, style=theme.c("muted")))
+        return Group(Text(summary), grid)
 
     def show_for(self, field_id: str | None) -> None:
-        from ..widgets.form import actions_markup
-        summary, values = SETTING_HELP.get(field_id or "", ("", []))
-        lines = [escape(summary)] + [actions_markup([v]) for v in values]
-        self.update("\n".join(lines))
+        self._field_id = field_id
+        self.update(self.renderable(field_id))
+
+    def plain_text(self) -> str:
+        """What the panel shows, as lines of text at its width (for tests)."""
+        width = max(self.content_size.width, 1)
+        options = self.app.console.options.update_width(width)
+        lines = self.app.console.render_lines(self.renderable(self._field_id), options, pad=False)
+        return "\n".join("".join(seg.text for seg in line).rstrip() for line in lines)
+
+    def on_resize(self, event) -> None:
+        """Fit the longest help at this width (wrapping depends on it)."""
+        width = self.content_size.width
+        if width <= 0:
+            return
+        options = self.app.console.options.update_width(width)
+        lines = max(len(self.app.console.render_lines(self.renderable(f), options, pad=False))
+                    for f in SETTING_HELP)
+        if self.styles.height is None or self.styles.height.value != lines:
+            self.styles.height = lines
 
 
 class SettingsPopup(Popup):
